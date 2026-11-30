@@ -6,7 +6,8 @@ package PVE::Storage::Custom::ResticPlugin;
 use strict;
 use warnings;
 
-use IO::Socket::INET;
+use File::Path qw(remove_tree);
+use IO::Socket::IP;
 
 use PVE::INotify;
 use PVE::Storage::Plugin;
@@ -105,6 +106,13 @@ sub options {
 
 # ---------- hooks ----------
 
+# Values that end up in restic tags must be valid when saved, not at backup time.
+sub check_settings {
+    my ($scfg) = @_;
+    RS::check_value('namespace', $scfg->{namespace}) if defined($scfg->{namespace});
+    RS::check_value('extra tag', $_) for @{ RS::extra_tags($scfg) };
+}
+
 sub on_add_hook {
     my ($class, $storeid, $scfg, %param) = @_;
 
@@ -120,7 +128,7 @@ sub on_add_hook {
     if (!defined($scfg->{namespace})) {
         $scfg->{namespace} = PVE::INotify::nodename();
     }
-    RS::check_value('namespace', $scfg->{namespace});
+    check_settings($scfg);
 
     RS::setup_repository($scfg, $storeid, $action, $param{'restic-password'}, $param{password})
         if defined($action);
@@ -133,6 +141,7 @@ sub on_add_hook {
 
 sub on_update_hook {
     my ($class, $storeid, $scfg, %param) = @_;
+    check_settings($scfg);
     RS::set_secret($storeid, 'restic-pw', $param{'restic-password'})
         if exists($param{'restic-password'});
     RS::set_secret($storeid, 'rest-pw', $param{password}) if exists($param{password});
@@ -143,6 +152,7 @@ sub on_delete_hook {
     my ($class, $storeid, $scfg) = @_;
     # Only local secrets are removed; repository data is never touched.
     unlink RS::secret_path($storeid, $_) for qw(restic-pw rest-pw);
+    remove_tree("/var/cache/pve-restic/$storeid");
     return;
 }
 
@@ -248,7 +258,6 @@ sub forget_point {
 
 sub free_image {
     my ($class, $storeid, $scfg, $volname, $isBase, $format) = @_;
-    die "storage '$storeid' is append-only - deletion disabled\n" if $scfg->{'restic-append-only'};
     my $p = RS::find_point($scfg, $storeid, $volname);
     $class->forget_point($scfg, $storeid, $p);
     return undef;
@@ -305,7 +314,7 @@ sub check_connection {
         my ($host, $port) = $scfg->{'restic-repo'} =~ m!^rest:(?:https?)://([^/:]+|\[[^\]]+\])(?::(\d+))?!;
         $port //= $scfg->{'restic-repo'} =~ m!^rest:https! ? 443 : 80;
         $host =~ s/^\[|\]$//g;
-        my $sock = IO::Socket::INET->new(PeerAddr => $host, PeerPort => $port, Timeout => 3);
+        my $sock = IO::Socket::IP->new(PeerAddr => $host, PeerPort => $port, Timeout => 3);
         return 0 if !$sock;
         close($sock);
         return 1;

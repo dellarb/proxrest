@@ -33,8 +33,6 @@ my $SAFE_VALUE_RE = qr/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 my $UUID_RE = qr/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 my $COMPONENT_RE = qr/^[a-z][a-z0-9-]{0,63}$/;
 
-sub uuid_re { return $UUID_RE }
-
 sub safe_value {
     my ($v) = @_;
     return defined($v) && $v =~ $SAFE_VALUE_RE;
@@ -207,7 +205,7 @@ sub run {
     my $outfunc = $opts{outfunc} // sub { $out .= "$_[0]\n" };
     my $errfunc = sub {
         my $l = redact($_[0]);
-        $err .= "$l\n" if length($err) < 65536;
+        $err = substr($err . "$l\n", -65536); # keep the tail: the fatal line comes last
         $opts{errfunc}->($l) if $opts{errfunc};
     };
 
@@ -297,6 +295,11 @@ sub init_repo {
 }
 
 # ---------- tags ----------
+
+sub extra_tags {
+    my ($scfg) = @_;
+    return [grep { length } split(/[;\s]+/, $scfg->{'restic-extra-tags'} // '')];
+}
 
 sub tags_to_hash {
     my ($tags) = @_;

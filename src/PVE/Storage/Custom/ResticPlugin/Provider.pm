@@ -50,16 +50,14 @@ sub run_restic {
 
 sub namespace {
     my ($self) = @_;
-    my $ns = $self->{scfg}->{namespace} // PVE::INotify::nodename();
-    $ns =~ s!/!-!g;
-    return $ns;
+    return $self->{scfg}->{namespace} // PVE::INotify::nodename();
 }
 
 sub verify_mode { return $_[0]->{scfg}->{'restic-verify'} // 'enhanced' }
 
 sub extra_tags {
     my ($self) = @_;
-    return [grep { length } split(/[;\s]+/, $self->{scfg}->{'restic-extra-tags'} // '')];
+    return RS::extra_tags($self->{scfg});
 }
 
 # ---------------- job ----------------
@@ -78,22 +76,6 @@ sub job_init {
 sub job_cleanup { return }
 
 # ---------------- per guest ----------------
-
-sub guest_identity {
-    my ($self, $vmid, $vmtype, $raw_conf) = @_;
-    if ($vmtype eq 'qemu') {
-        if ($raw_conf =~ m/^smbios1:.*\buuid=([0-9a-fA-F-]{36})\b/m) {
-            return (lc($1), 'smbios1-uuid');
-        }
-        die "VM $vmid has no smbios1 uuid - cannot establish guest identity\n";
-    }
-    # containers: persistent marker in the description, created on first backup
-    my $marker_re = qr/\Q$ID_MARKER\E ([0-9a-f-]{36})/;
-    if ($raw_conf =~ $marker_re) {
-        return ($1, 'description-marker');
-    }
-    return (undef, 'description-marker');
-}
 
 sub ensure_ct_identity {
     my ($self, $vmid) = @_;
@@ -413,10 +395,19 @@ sub wait_for_file {
     my $end = time() + $timeout;
     while (time() < $end) {
         return 1 if -f $path;
-        return 0 if $alive && !$alive->();
+        return (-f $path ? 1 : 0) if $alive && !$alive->();
         usleep(200_000);
     }
     return -f $path ? 1 : 0;
+}
+
+# Works across users (the producer runs as the container root): no signal
+# permission needed, and a zombie counts as dead.
+sub pid_alive {
+    my ($pid) = @_;
+    open(my $fh, '<', "/proc/$pid/stat") or return 0;
+    my ($state) = (<$fh> // '') =~ m/\) (\S)/;
+    return defined($state) && $state ne 'Z';
 }
 
 sub ct_worker {
@@ -432,6 +423,8 @@ sub ct_worker {
     };
     my $err = $@;
     close($in);
+    # restic's own error is the root cause; the producer only sees a broken pipe
+    die $err if $err;
 
     # producer report (written after the producer closed its end)
     wait_for_file("$wd/st/producer.json", 120)
@@ -440,7 +433,6 @@ sub ct_worker {
         or die "malformed producer report\n";
     die "tar producer failed: exit $p->{exit}" . ($p->{error} ? " ($p->{error})" : '') . "\n"
         if $p->{exit} != 0;
-    die $err if $err;
     my $c = $b->{components}->[-1];
     die "byte count mismatch: producer wrote $p->{bytes}, restic read $c->{size}\n"
         if $p->{bytes} != $c->{size};
@@ -527,8 +519,9 @@ sub backup_container {
         if $report->{exit} != 0;
 
     # wait for the privileged worker to finish restic + commit
-    wait_for_file("$wd/result.json", 24 * 3600)
-        or die "timeout waiting for restic worker\n";
+    my $worker = $self->{ct_worker};
+    wait_for_file("$wd/result.json", 24 * 3600, $worker ? sub { pid_alive($worker) } : undef)
+        or die "restic worker ended without a result (killed?)\n";
     my $res = decode_json(PVE::Tools::file_get_contents("$wd/result.json", 65536));
     die "restic worker failed: $res->{error}\n" if !$res->{ok};
     return;
@@ -552,6 +545,9 @@ sub backup_cleanup {
             my $s = eval { decode_json(PVE::Tools::file_get_contents("$wd/summary.json", 65536)) };
             $b->{committed} = 1;
             $b->{total} = $s->{size} if $s;
+        } else {
+            my $r = eval { decode_json(PVE::Tools::file_get_contents("$wd/result.json", 65536)) };
+            $self->log('err', "restic worker: $r->{error}") if $r && !$r->{ok} && $r->{error};
         }
         remove_tree($wd);
     }

@@ -1,0 +1,70 @@
+#!/usr/bin/perl
+# Unit tests for the fail-closed checks: local mount guard and restore manifest validation.
+use strict;
+use warnings;
+use FindBin;
+use lib "$FindBin::Bin/../support";
+use ProxTest;
+use JSON;
+
+use PVE::Storage::Custom::ResticPlugin::Restic;
+my $R = 'PVE::Storage::Custom::ResticPlugin::Restic';
+
+my %mounted;
+my $manifest;
+{
+    no warnings 'redefine';
+    *PVE::Storage::Custom::ResticPlugin::Restic::mountpoints = sub { return {%mounted} };
+    *PVE::Storage::Custom::ResticPlugin::Restic::dump_file = sub { return encode_json($manifest) };
+}
+
+sub guard_ok {
+    my ($repo, $mp) = @_;
+    return eval { $R->can('check_mount_guard')->({ 'restic-repo' => $repo, is_mountpoint => $mp }, 's'); 1 };
+}
+
+case 'mount-guard' => sub {
+    %mounted = ('/mnt/usb' => 1, '/' => 1);
+    ok(guard_ok('/mnt/usb/repo', '/mnt/usb'), 'repo below mounted mount point');
+    ok(guard_ok('/mnt/usb/repo', '/mnt/usb/'), 'trailing slash on mount point');
+    ok(!guard_ok('/mnt/usb2/repo', '/mnt/usb'), 'sibling prefix is not below the mount point');
+    ok(!guard_ok('/srv/repo', '/'), 'root as mount point refused');
+    ok(!guard_ok('/srv/repo', 'no'), 'local repo without mount guard refused');
+    %mounted = ('/' => 1);
+    ok(!guard_ok('/mnt/usb/repo', '/mnt/usb'), 'mount point not mounted');
+    ok(eval { $R->can('check_mount_guard')->({ 'restic-repo' => 'rest:http://h:8000/r' }, 's'); 1 },
+        'REST repository needs no mount guard');
+};
+
+my $UUID = '11111111-1111-4111-8111-111111111111';
+sub point {
+    return { uuid => $UUID, type => 'qemu', ns => 'h1', guest => 'g1', commit => { id => 'a' x 64 },
+        components => { config => { id => 'b' x 64, summary => { total_bytes_processed => 10 } } } };
+}
+sub good_manifest {
+    return { schema => 1, backup_uuid => $UUID, type => 'qemu', vmid => 100, namespace => 'h1',
+        guest_id => 'g1', components => [{ name => 'config', file => '/qemu-server.conf', size => 10 }] };
+}
+sub manifest_err {
+    $manifest = shift;
+    return eval { $R->can('read_manifest')->({}, 's', point()); '' } // $@;
+}
+
+case 'manifest-validation' => sub {
+    is(manifest_err(good_manifest()), '', 'valid manifest accepted');
+    my $m = good_manifest(); $m->{components}[0]{file} = '/../../etc/shadow';
+    like(manifest_err($m), qr/unsafe/, 'path traversal in component file rejected');
+    $m = good_manifest(); $m->{components}[0]{size} = 11;
+    like(manifest_err($m), qr/size mismatch/, 'size mismatch rejected');
+    $m = good_manifest(); $m->{components} = [];
+    like(manifest_err($m), qr/missing from manifest/, 'component missing from manifest rejected');
+    $m = good_manifest(); push @{ $m->{components} }, { name => 'disk-x', file => '/x.raw' };
+    like(manifest_err($m), qr/not present in repository/, 'component unknown to repository rejected');
+    $m = good_manifest(); $m->{guest_id} = 'g2';
+    like(manifest_err($m), qr/does not match/, 'foreign guest rejected');
+};
+
+case 'extra-tags' => sub {
+    is_deeply($R->can('extra_tags')->({ 'restic-extra-tags' => 'a; b c;;' }), ['a', 'b', 'c'], 'split on ; and space');
+    ok(!eval { $R->can('check_value')->('extra tag', 'env:prod'); 1 }, 'tag with colon rejected');
+};
