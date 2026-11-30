@@ -274,10 +274,14 @@ sub setup_repository {
     my %opts = (timeout => 8, credentials => { file => $tmp->filename, rest => $rest_pw });
     my ($state) = probe($scfg, $storeid, %opts);
     return if $state eq 'ok' && $action eq 'attach';
-    die "restic setup: repository already exists\n" if $state eq 'ok';
-    die "restic setup: $state\n" if $state ne 'absent' || $action eq 'attach';
+    die "A Restic repository already exists here. Select attach to use it.\n" if $state eq 'ok';
+    die "The Restic repository password is incorrect.\n" if $state eq 'wrong-password';
+    die "No Restic repository found. Check the location or select initialize for a new destination.\n"
+        if $state eq 'absent' && $action eq 'attach';
+    die "Could not open the Restic repository. Check the location, network and REST credentials.\n"
+        if $state ne 'absent';
     eval { run($scfg, $storeid, ['init', '--no-cache'], %opts) };
-    die "restic setup: initialization failed\n" if $@;
+    die "Could not initialize the Restic repository. Check destination write access.\n" if $@;
 }
 
 # Explicit repository initialization. Refuses if anything already answers.

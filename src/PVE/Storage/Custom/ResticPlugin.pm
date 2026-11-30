@@ -50,9 +50,10 @@ sub properties {
         },
         'restic-setup' => {
             title => "Repository setup",
-            description => "Select attach to verify an existing repository, or initialize for a new destination.",
+            description => "Attach to an existing repository, or initialize an empty destination.",
             type => 'string',
             enum => ['attach', 'initialize'],
+            default => 'attach',
         },
         'restic-append-only' => {
             title => "Append-only server",
@@ -108,6 +109,7 @@ sub on_add_hook {
     my ($class, $storeid, $scfg, %param) = @_;
 
     my $action = delete $scfg->{'restic-setup'};
+    $action //= 'attach' if length($param{'restic-password'} // '');
     $scfg->{'restic-repo'} = "rest:$scfg->{'restic-repo'}"
         if ($scfg->{'restic-repo'} // '') =~ m!^https?://!;
     RS::repo_location($scfg); # validates, rejects embedded credentials
