@@ -1,0 +1,82 @@
+# shellcheck shell=bash
+# Common helpers for pve-restic integration tests. Runs ON the disposable PVE host.
+set -euo pipefail
+
+MARKER=/etc/pve-restic-disposable
+[ -f "$MARKER" ] || { echo "refusing: $MARKER missing (not a disposable test host)" >&2; exit 99; }
+
+RESULTS=${RESULTS:-/root/spike-results}
+FIX=$RESULTS/fixtures
+mkdir -p "$RESULTS" "$FIX"
+
+VM_SRC=9901
+CT_SRC=9902
+
+guard_id() {
+  local id=$1
+  [[ $id =~ ^99[0-9][0-9]$ ]] || { echo "refusing: VMID $id outside reserved test range 9900-9999" >&2; exit 98; }
+}
+
+log() { echo "[$(date -u +%H:%M:%S)] $*"; }
+
+# record a JSON result line: name status detail
+record() {
+  local name=$1 status=$2; shift 2
+  local detail=${*:-}
+  printf '{"time":"%s","test":"%s","status":"%s","detail":%s}\n' "$(date -u +%FT%TZ)" "$name" "$status" \
+    "$(printf '%s' "$detail" | python3 -c 'import json,sys;print(json.dumps(sys.stdin.read()))')" >> "$RESULTS/results.jsonl"
+  log "RESULT $name: $status ${detail:0:200}"
+}
+
+destroy_guest() {
+  local id=$1; guard_id "$id"
+  if qm status "$id" >/dev/null 2>&1; then qm stop "$id" --skiplock 1 >/dev/null 2>&1 || true; qm destroy "$id" --purge 1 --skiplock 1 >/dev/null; fi
+  if pct status "$id" >/dev/null 2>&1; then pct stop "$id" >/dev/null 2>&1 || true; pct destroy "$id" --purge 1 --force 1 >/dev/null; fi
+}
+
+vol_path() { pvesm path "$1"; }
+
+# sha256 of a VM disk by config key (e.g. scsi1) - raw block content
+vm_disk_sum() {
+  local id=$1 key=$2 vol
+  vol=$(qm config "$id" | awk -F'[ ,]' -v k="$key:" '$1==k{print $2}')
+  pvesm path "$vol" >/dev/null
+  local p; p=$(pvesm path "$vol")
+  lvchange -ay "$(echo "$p" | sed 's#/dev/##')" >/dev/null 2>&1 || true
+  sha256sum "$p" | cut -d' ' -f1
+}
+
+# wait for the guest serial console to show a login prompt
+wait_boot() {
+  local id=$1 timeout=${2:-300} sock=/var/run/qemu-server/$1.serial0 out
+  out=$(mktemp)
+  local end=$((SECONDS + timeout))
+  while [ $SECONDS -lt $end ]; do
+    timeout 20 socat -u "UNIX-CONNECT:$sock" - >>"$out" 2>/dev/null || true
+    if grep -qE 'login:' "$out"; then rm -f "$out"; return 0; fi
+    sleep 2
+  done
+  tail -c 2000 "$out" >&2; rm -f "$out"; return 1
+}
+
+newest_volid() {
+  local storage=$1 id=$2
+  pvesm list "$storage" --vmid "$id" | awk 'NR>1{print $1}' | tail -1
+}
+
+# metadata+content manifest of a container filesystem (container perspective)
+ct_manifest() {
+  local id=$1 out=$2
+  pct mount "$id" >/dev/null
+  local root=/var/lib/lxc/$id/rootfs
+  # shift host ids back to container perspective (unprivileged base 100000)
+  ( cd "$root" && find ./fixture ./data/fixture -xdev -printf '%p|%y|%m|%U|%G|%s|%l\n' 2>/dev/null | sort | \
+      awk -F'|' 'BEGIN{OFS="|"}{ if($4>=100000)$4-=100000; if($5>=100000)$5-=100000; print }' ) > "$out.meta"
+  ( cd "$root" && find ./fixture ./data/fixture -xdev -type f -print0 2>/dev/null | sort -z | xargs -0 sha256sum ) > "$out.sums"
+  ( cd "$root" && find ./fixture ./data/fixture -xdev -print0 | sort -z | xargs -0 getfattr -h -d -m '^user\.' 2>/dev/null | grep -v '^$' ) > "$out.xattr" || true
+  ( cd "$root" && find ./fixture ./data/fixture -xdev ! -type l -print0 | sort -z | xargs -0 getfacl -n -p 2>/dev/null ) | grep -v '^# owner\|^# group' | \
+      awk -F: 'BEGIN{OFS=":"} ($1=="user"||$1=="group") && $2 ~ /^[0-9]+$/ && $2>=100000 {$2-=100000} {print}' > "$out.acl" || true
+  # inode identity for hardlink check
+  ( cd "$root" && stat -c '%i' ./fixture/hardlink-a ./fixture/hardlink-b | uniq | wc -l ) > "$out.hardlinks"
+  pct unmount "$id" >/dev/null
+}

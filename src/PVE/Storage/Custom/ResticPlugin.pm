@@ -1,0 +1,322 @@
+package PVE::Storage::Custom::ResticPlugin;
+
+# pve-restic storage plugin: exposes logical recovery points stored in an
+# ordinary restic repository (local or REST) as PVE backup volumes.
+
+use strict;
+use warnings;
+
+use IO::Socket::INET;
+
+use PVE::INotify;
+use PVE::Storage::Plugin;
+use PVE::Tools;
+
+use PVE::Storage::Custom::ResticPlugin::Restic;
+use PVE::Storage::Custom::ResticPlugin::Provider;
+
+use base qw(PVE::Storage::Plugin);
+
+BEGIN { *RS:: = \*PVE::Storage::Custom::ResticPlugin::Restic:: }
+
+sub api { return 14 }
+
+sub type { return 'restic' }
+
+sub plugindata {
+    return {
+        content => [{ backup => 1, none => 1 }, { backup => 1 }],
+        features => { 'backup-provider' => 1 },
+        'sensitive-properties' => { password => 1, 'restic-password' => 1 },
+    };
+}
+
+sub properties {
+    return {
+        'restic-repo' => {
+            description => "Restic repository: absolute local path (requires is_mountpoint)"
+                . " or rest:http(s)://host:port/path (no embedded credentials).",
+            type => 'string',
+        },
+        'restic-password' => {
+            description => "Restic repository password (stored in /etc/pve/priv/storage).",
+            type => 'string',
+        },
+        'restic-append-only' => {
+            description => "Repository is append-only: disable deletion, retention pruning and"
+                . " destructive maintenance through this storage.",
+            type => 'boolean',
+            default => 0,
+        },
+        'restic-verify' => {
+            description => "Verification before/after commit.",
+            type => 'string',
+            enum => ['basic', 'enhanced'],
+            default => 'enhanced',
+        },
+        'restic-compression' => {
+            description => "Native restic compression mode.",
+            type => 'string',
+            enum => ['auto', 'off', 'max'],
+            default => 'auto',
+        },
+        'restic-extra-tags' => {
+            description => "Additional restic tags for every snapshot (separated by ';').",
+            type => 'string',
+            optional => 1,
+        },
+    };
+}
+
+sub options {
+    return {
+        'restic-repo' => { fixed => 1 },
+        'restic-password' => { optional => 1 },
+        'restic-append-only' => { optional => 1 },
+        'restic-verify' => { optional => 1 },
+        'restic-compression' => { optional => 1 },
+        'restic-extra-tags' => { optional => 1 },
+        namespace => { optional => 1 },
+        username => { optional => 1 },
+        password => { optional => 1 },
+        is_mountpoint => { optional => 1 },
+        nodes => { optional => 1 },
+        disable => { optional => 1 },
+        content => { optional => 1 },
+        'prune-backups' => { optional => 1 },
+        shared => { optional => 1 },
+    };
+}
+
+# ---------- hooks ----------
+
+sub on_add_hook {
+    my ($class, $storeid, $scfg, %param) = @_;
+
+    RS::repo_location($scfg); # validates, rejects embedded credentials
+    if (!RS::is_rest($scfg)) {
+        die "local restic repository requires 'is_mountpoint' (mount guard)\n"
+            if !RS::mount_guard_path($scfg);
+    }
+    if (!defined($scfg->{namespace})) {
+        $scfg->{namespace} = PVE::INotify::nodename();
+    }
+    RS::check_value('namespace', $scfg->{namespace});
+
+    RS::set_secret($storeid, 'restic-pw', $param{'restic-password'})
+        if defined($param{'restic-password'});
+    RS::set_secret($storeid, 'rest-pw', $param{password}) if defined($param{password});
+    return;
+}
+
+sub on_update_hook {
+    my ($class, $storeid, $scfg, %param) = @_;
+    RS::set_secret($storeid, 'restic-pw', $param{'restic-password'})
+        if exists($param{'restic-password'});
+    RS::set_secret($storeid, 'rest-pw', $param{password}) if exists($param{password});
+    return;
+}
+
+sub on_delete_hook {
+    my ($class, $storeid, $scfg) = @_;
+    # Only local secrets are removed; repository data is never touched.
+    unlink RS::secret_path($storeid, $_) for qw(restic-pw rest-pw);
+    return;
+}
+
+# ---------- volumes ----------
+
+sub parse_volname {
+    my ($class, $volname) = @_;
+    my $a = RS::parse_archive_name($volname);
+    return ('backup', "$a->{type}/$a->{vmid}/$a->{time}/$a->{uuid}", $a->{vmid},
+        undef, undef, undef, 'restic');
+}
+
+sub path {
+    my ($class, $scfg, $volname, $storeid, $snapname) = @_;
+    die "volume snapshots are not possible on restic storage\n" if defined($snapname);
+    my ($vtype, $name, $vmid) = $class->parse_volname($volname);
+    return ("restic://$storeid/$name", $vmid, $vtype);
+}
+
+sub filesystem_path { my ($class, @a) = @_; return $class->path(@a) }
+
+sub create_base { die "not supported on restic storage\n" }
+sub clone_image { die "not supported on restic storage\n" }
+sub alloc_image { die "not supported on restic storage\n" }
+sub list_images { return [] }
+
+sub point_info {
+    my ($storeid, $p) = @_;
+    my $notes = "ns=$p->{ns}";
+    $notes .= " name=$p->{name}" if $p->{name};
+    $notes .= " node=$p->{node}" if $p->{node};
+    return {
+        volid => "$storeid:$p->{volname}",
+        format => 'restic',
+        size => $p->{size},
+        content => 'backup',
+        vmid => $p->{vmid},
+        ctime => $p->{ctime},
+        subtype => $p->{type},
+        notes => $notes,
+    };
+}
+
+sub list_volumes {
+    my ($class, $storeid, $scfg, $vmid, $content_types) = @_;
+    return [] if !grep { $_ eq 'backup' } @$content_types;
+
+    # Discovery deliberately covers all namespaces in the repository, so a new
+    # host sees historical backups of other hosts / deleted guests.
+    my ($points) = RS::recovery_points($scfg, $storeid);
+    my $res = [];
+    for my $p (@$points) {
+        next if defined($vmid) && $p->{vmid} != $vmid;
+        push @$res, point_info($storeid, $p);
+    }
+    return $res;
+}
+
+sub volume_size_info {
+    my ($class, $scfg, $storeid, $volname, $timeout) = @_;
+    my $p = RS::find_point($scfg, $storeid, $volname);
+    return wantarray ? ($p->{size}, 'restic', $p->{size}, undef) : $p->{size};
+}
+
+sub get_volume_attribute {
+    my ($class, $scfg, $storeid, $volname, $attribute) = @_;
+    if ($attribute eq 'notes') {
+        my $p = eval { RS::find_point($scfg, $storeid, $volname) } or return undef;
+        return point_info($storeid, $p)->{notes};
+    }
+    # protection cannot be persisted without rewriting tags (append-only)
+    return 0 if $attribute eq 'protected';
+    return undef;
+}
+
+sub update_volume_attribute {
+    my ($class, $scfg, $storeid, $volname, $attribute, $value) = @_;
+    die "attribute '$attribute' is not supported on restic storage (snapshot metadata is"
+        . " immutable)\n";
+}
+
+sub forget_point {
+    my ($class, $scfg, $storeid, $p, $logfunc) = @_;
+    die "storage '$storeid' is append-only - deletion disabled\n" if $scfg->{'restic-append-only'};
+    $logfunc //= sub { print "$_[1]\n" };
+    # commit first: an interruption leaves orphans, never a damaged visible point
+    RS::run($scfg, $storeid, ['forget', $p->{commit}->{id}]);
+    $logfunc->('info', "removed commit $p->{commit}->{id} of recovery point $p->{uuid}");
+    my @ids = sort map { $_->{id} } values %{ $p->{components} };
+    RS::run($scfg, $storeid, ['forget', @ids]) if @ids;
+    $logfunc->('info', "removed " . scalar(@ids) . " component snapshot(s); run 'restic prune'"
+        . " manually to reclaim space");
+}
+
+sub free_image {
+    my ($class, $storeid, $scfg, $volname, $isBase, $format) = @_;
+    die "storage '$storeid' is append-only - deletion disabled\n" if $scfg->{'restic-append-only'};
+    my $p = RS::find_point($scfg, $storeid, $volname);
+    $class->forget_point($scfg, $storeid, $p);
+    return undef;
+}
+
+sub prune_backups {
+    my ($class, $scfg, $storeid, $keep, $vmid, $type, $dryrun, $logfunc) = @_;
+    $logfunc //= sub { print "$_[1]\n" };
+
+    my ($points) = RS::recovery_points($scfg, $storeid);
+    my $ns = $scfg->{namespace} // PVE::INotify::nodename();
+
+    # retention is scoped to this storage's namespace and a guest lineage
+    my %groups;
+    for my $p (@$points) {
+        next if $p->{ns} ne $ns;
+        next if defined($vmid) && $p->{vmid} != $vmid;
+        next if defined($type) && $p->{type} ne $type;
+        push @{ $groups{"$p->{type}/$p->{vmid}/$p->{guest}"} }, {
+            volid => "$storeid:$p->{volname}",
+            ctime => $p->{ctime},
+            vmid => $p->{vmid},
+            type => $p->{type},
+            _point => $p,
+        };
+    }
+
+    my $res = [];
+    for my $g (sort keys %groups) {
+        my $list = $groups{$g};
+        PVE::Storage::prune_mark_backup_group($list, $keep);
+        for my $e (@$list) {
+            my $p = delete $e->{_point};
+            if ($e->{mark} eq 'remove' && !$dryrun) {
+                if ($scfg->{'restic-append-only'}) {
+                    $logfunc->('warn', "append-only: not removing $e->{volid}");
+                    $e->{mark} = 'keep';
+                } else {
+                    eval { $class->forget_point($scfg, $storeid, $p, $logfunc) };
+                    $logfunc->('err', "removing $e->{volid} failed: $@") if $@;
+                }
+            }
+            push @$res, $e;
+        }
+    }
+    return $res;
+}
+
+# ---------- storage state ----------
+
+sub check_connection {
+    my ($class, $storeid, $scfg) = @_;
+    if (RS::is_rest($scfg)) {
+        my ($host, $port) = $scfg->{'restic-repo'} =~ m!^rest:(?:https?)://([^/:]+|\[[^\]]+\])(?::(\d+))?!;
+        $port //= $scfg->{'restic-repo'} =~ m!^rest:https! ? 443 : 80;
+        $host =~ s/^\[|\]$//g;
+        my $sock = IO::Socket::INET->new(PeerAddr => $host, PeerPort => $port, Timeout => 3);
+        return 0 if !$sock;
+        close($sock);
+        return 1;
+    }
+    eval { RS::check_mount_guard($scfg, $storeid) };
+    return $@ ? 0 : 1;
+}
+
+sub activate_storage {
+    my ($class, $storeid, $scfg, $cache) = @_;
+    # mount guard only; the password is checked by every restic invocation
+    RS::check_mount_guard($scfg, $storeid);
+    return 1;
+}
+
+sub deactivate_storage { return 1 }
+sub activate_volume { return 1 }
+sub deactivate_volume { return 1 }
+
+sub status {
+    my ($class, $storeid, $scfg, $cache) = @_;
+    if (!RS::is_rest($scfg)) {
+        my $ok = eval { RS::check_mount_guard($scfg, $storeid); 1 };
+        return (0, 0, 0, 0) if !$ok;
+        my $res = PVE::Tools::df(RS::mount_guard_path($scfg), 2);
+        return ($res->{total}, $res->{avail}, $res->{used}, 1);
+    }
+    # REST: no portable capacity query; report reachability only
+    my $up = $class->check_connection($storeid, $scfg);
+    return (0, 0, 0, $up ? 1 : 0);
+}
+
+sub volume_resize { die "not supported on restic storage\n" }
+sub volume_snapshot { die "not supported on restic storage\n" }
+sub volume_snapshot_rollback { die "not supported on restic storage\n" }
+sub volume_snapshot_delete { die "not supported on restic storage\n" }
+sub volume_has_feature { return undef }
+
+sub new_backup_provider {
+    my ($class, $scfg, $storeid, $log_function) = @_;
+    return PVE::Storage::Custom::ResticPlugin::Provider->new($class, $scfg, $storeid,
+        $log_function);
+}
+
+1;

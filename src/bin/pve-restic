@@ -1,0 +1,99 @@
+#!/usr/bin/perl
+
+# pve-restic - maintenance and recovery helper for restic storages.
+# Native PVE workflows (vzdump, qmrestore, pct restore, GUI) are the primary
+# interface; this covers explicit/optional operations only.
+
+use strict;
+use warnings;
+
+use JSON;
+use POSIX qw(strftime);
+
+use PVE::Storage;
+use PVE::Storage::Custom::ResticPlugin;
+use PVE::Storage::Custom::ResticPlugin::Restic;
+
+BEGIN { *RS:: = \*PVE::Storage::Custom::ResticPlugin::Restic:: }
+
+sub usage {
+    print STDERR <<'EOF';
+usage: pve-restic <command> ...
+  status <storage>                  probe repository (never initializes)
+  init <storage>                    explicitly initialize a NEW repository
+  set-secret <storage> repo|rest    read secret from stdin and store it
+  list <storage> [--json]           recovery points (all namespaces), rejected and incomplete groups
+  forget <volid>                    delete one logical recovery point (commit first)
+  check <storage> [restic check args...]   native 'restic check' (whole repository!)
+EOF
+    exit 2;
+}
+
+my $cmd = shift @ARGV // usage();
+
+sub storage {
+    my ($storeid) = @_;
+    usage() if !defined($storeid);
+    my $cfg = PVE::Storage::config();
+    my $scfg = PVE::Storage::storage_config($cfg, $storeid);
+    die "storage '$storeid' is not a restic storage\n" if $scfg->{type} ne 'restic';
+    return ($scfg, $storeid);
+}
+
+if ($cmd eq 'status') {
+    my ($scfg, $storeid) = storage(shift @ARGV);
+    my ($state, $detail) = RS::probe($scfg, $storeid);
+    print "repository: " . RS::repo_display($scfg) . "\nstate: $state\n";
+    print "detail: " . RS::redact($detail) . "\n" if $detail && $state ne 'ok';
+    exit($state eq 'ok' ? 0 : 1);
+} elsif ($cmd eq 'init') {
+    my ($scfg, $storeid) = storage(shift @ARGV);
+    RS::init_repo($scfg, $storeid);
+    print "initialized new restic repository " . RS::repo_display($scfg) . "\n";
+} elsif ($cmd eq 'set-secret') {
+    my ($scfg, $storeid) = storage(shift @ARGV);
+    my $kind = shift @ARGV // usage();
+    my $map = { repo => 'restic-pw', rest => 'rest-pw' };
+    usage() if !$map->{$kind};
+    my $v = <STDIN>;
+    die "no secret on stdin\n" if !defined($v);
+    chomp $v;
+    RS::set_secret($storeid, $map->{$kind}, $v);
+    print "stored $kind secret for '$storeid'\n";
+} elsif ($cmd eq 'list') {
+    my ($scfg, $storeid) = storage(shift @ARGV);
+    my $json = grep { $_ eq '--json' } @ARGV;
+    my ($points, $rejected, $incomplete) = RS::recovery_points($scfg, $storeid);
+    if ($json) {
+        my @p = map { my %h = %$_; $h{commit} = $h{commit}->{id};
+            $h{components} = { map { $_ => $h{components}->{$_}->{id} } keys %{ $h{components} } };
+            \%h } @$points;
+        print JSON->new->canonical->pretty->encode({
+            points => \@p, rejected => $rejected,
+            incomplete => [map { { uuid => $_->{uuid}, snapshots => $_->{snapshots}, newest => $_->{newest} } } @$incomplete],
+        });
+    } else {
+        printf "%-20s %-5s %-6s %-14s %-16s %s\n", 'TIME', 'TYPE', 'VMID', 'NAMESPACE', 'NAME', 'VOLID';
+        for my $p (@$points) {
+            printf "%-20s %-5s %-6s %-14s %-16s %s:%s\n", strftime('%F %T', localtime($p->{ctime})),
+                $p->{type}, $p->{vmid}, $p->{ns}, $p->{name} // '-', $storeid, $p->{volname};
+        }
+        print "rejected: $_->{uuid} ($_->{reason})\n" for @$rejected;
+        print "incomplete (uncommitted): $_->{uuid} (" . scalar(@{ $_->{snapshots} })
+            . " snapshot(s), newest $_->{newest})\n" for @$incomplete;
+    }
+} elsif ($cmd eq 'forget') {
+    my $volid = shift @ARGV // usage();
+    my ($sid, $volname) = PVE::Storage::parse_volume_id($volid);
+    my ($scfg, $storeid) = storage($sid);
+    my $p = RS::find_point($scfg, $storeid, $volname);
+    PVE::Storage::Custom::ResticPlugin->forget_point($scfg, $storeid, $p);
+} elsif ($cmd eq 'check') {
+    my ($scfg, $storeid) = storage(shift @ARGV);
+    print "WARNING: 'restic check' covers the WHOLE repository (all namespaces, unrelated backups)\n";
+    my @extra = grep { m/^--(read-data|read-data-subset=[0-9.\/%]+[KMGT]?|with-cache)$/ or die "unsupported check option '$_'\n" } @ARGV;
+    RS::run($scfg, $storeid, ['check', @extra], outfunc => sub { print "$_[0]\n" },
+        errfunc => sub { print STDERR "$_[0]\n" });
+} else {
+    usage();
+}
