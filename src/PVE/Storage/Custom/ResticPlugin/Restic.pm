@@ -220,7 +220,7 @@ sub run {
     $rc{input} = untaint($rc{input}) if defined($rc{input}) && $rc{input} =~ m/^<&\d+$/;
     eval { run_command(\@cmd, %rc) };
     if (my $e = $@) {
-        if ($e =~ m/^exit code (\d+)$/m) {
+        if ($e =~ m/\bfailed: exit code (\d+)$/m || $e =~ m/^exit code (\d+)$/m) {
             $code = $1;
         } else {
             die "restic $args->[0] failed: " . redact($e);

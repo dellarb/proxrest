@@ -485,6 +485,7 @@ sub backup_container {
         }
         binmode($tarfh);
         my $buf;
+        my $tail = '';
         while (1) {
             my $n = sysread($tarfh, $buf, 1024 * 1024);
             die "read from tar: $!\n" if !defined($n);
@@ -496,9 +497,20 @@ sub backup_container {
                 $off += $w;
             }
             $report->{bytes} += $n;
+            $tail = substr($tail . substr($buf, 0, $n), -1024);
         }
         close($tarfh);
-        $report->{exit} = $? >> 8;
+        my $status = $?;
+        # a signal-killed producer must never look like success
+        $report->{exit} = $status == 0 ? 0 : (($status & 127) ? 128 + ($status & 127) : ($status >> 8) || 255);
+        $report->{error} = "tar killed by signal " . ($status & 127) if $status & 127;
+        # independent end-of-archive check: complete tar streams are 512-byte
+        # aligned and end with (at least) two zero blocks
+        if ($report->{exit} == 0
+            && ($report->{bytes} % 512 != 0 || length($tail) != 1024 || $tail ne ("\0" x 1024))) {
+            $report->{exit} = 254;
+            $report->{error} = "tar stream lacks end-of-archive marker (truncated)";
+        }
         close($out) or die "close stream: $!\n";
     };
     if (my $err = $@) {
