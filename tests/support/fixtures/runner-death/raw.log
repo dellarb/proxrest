@@ -1,0 +1,4 @@
+@@PT BEGIN delta/p tests/unit/delta.t
+@@PT TEST PASS delta/p 1
+@@PT BEGIN delta/q tests/unit/delta.t
+half a line of output

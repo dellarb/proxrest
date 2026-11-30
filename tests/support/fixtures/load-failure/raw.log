@@ -1,0 +1,4 @@
+Can't locate JSON.pm in @INC at src/PVE/Restic.pm line 12.
+BEGIN failed--compilation aborted at tests/unit/gamma.t line 9.
+@@PT CRASH tests/unit/gamma.t no test cases ran (load failure?) exit=2
+@@PT SUMMARY tests/unit/gamma.t cases=0 pass=0 fail=0 asserts=0

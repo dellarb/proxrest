@@ -1,0 +1,13 @@
+@@PT BEGIN beta/x tests/unit/beta.t
+@@PT TEST PASS beta/x 1
+@@PT BEGIN beta/y tests/unit/beta.t
+partial output from y
+Can't call method "foo" on undefined at tests/unit/beta.t line 12.
+helper trace at /usr/share/perl5/Other.pm line 99.
+@@PT BEGIN beta/z tests/unit/beta.t
+@@PT ASSERT tests/unit/beta.t:30: z compares | expected '1' got '2'
+@@PT NOTE beta/z z note text
+@@PT TEST FAIL beta/z 3
+@@PT BEGIN beta/w tests/unit/beta.t
+@@PT TEST PASS beta/w 1
+@@PT SUMMARY tests/unit/beta.t cases=4 pass=2 fail=1 asserts=4

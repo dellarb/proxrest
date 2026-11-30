@@ -1,0 +1,8 @@
+some stray banner
+@@PT BEGIN alpha/one tests/unit/alpha.t
+ok 1 - thing
+@@PT TEST PASS alpha/one 5
+@@PT BEGIN alpha/two tests/unit/alpha.t
+@@PT NOTE alpha/two a diagnostic
+@@PT TEST PASS alpha/two 7
+@@PT SUMMARY tests/unit/alpha.t cases=2 pass=2 fail=0 asserts=3

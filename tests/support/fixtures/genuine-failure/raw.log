@@ -1,0 +1,76 @@
+@@PT BEGIN catalogue/complete-point tests/unit/catalogue.t
+ok 1 - complete point listed
+ok 2 - volname reconstructed from repository alone
+ok 3 - size = sum of components
+@@PT TEST PASS catalogue/complete-point 0
+@@PT BEGIN catalogue/uncommitted-not-listed tests/unit/catalogue.t
+ok 4 - uncommitted not listed
+ok 5 - uncommitted reported as incomplete
+@@PT TEST PASS catalogue/uncommitted-not-listed 0
+@@PT BEGIN catalogue/missing-component tests/unit/catalogue.t
+ok 6 - missing component rejected
+ok 7 - reason
+@@PT TEST PASS catalogue/missing-component 0
+@@PT BEGIN catalogue/duplicate-component tests/unit/catalogue.t
+ok 8 - duplicate component rejected
+@@PT TEST PASS catalogue/duplicate-component 0
+@@PT BEGIN catalogue/duplicate-commit tests/unit/catalogue.t
+ok 9 - duplicate commit rejected
+@@PT TEST PASS catalogue/duplicate-commit 0
+@@PT BEGIN catalogue/foreign-component tests/unit/catalogue.t
+ok 10 - foreign component rejected
+@@PT TEST PASS catalogue/foreign-component 0
+@@PT BEGIN catalogue/unknown-schema tests/unit/catalogue.t
+ok 11 - unknown schema rejected
+@@PT TEST PASS catalogue/unknown-schema 0
+@@PT BEGIN catalogue/malformed-part tests/unit/catalogue.t
+ok 12 - malformed part rejected
+@@PT TEST PASS catalogue/malformed-part 0
+@@PT BEGIN catalogue/malformed-vmid tests/unit/catalogue.t
+ok 13 - malformed vmid rejected
+@@PT TEST PASS catalogue/malformed-vmid 0
+@@PT BEGIN catalogue/unrelated-ignored tests/unit/catalogue.t
+ok 14 - unrelated snapshots ignored
+@@PT TEST PASS catalogue/unrelated-ignored 0
+@@PT BEGIN catalogue/colliding-vmid-time tests/unit/catalogue.t
+ok 15 - same vmid/time from two namespaces both listed
+ok 16 - volnames unique despite vmid/time collision
+@@PT TEST PASS catalogue/colliding-vmid-time 0
+@@PT BEGIN catalogue/archive-name-parsing tests/unit/catalogue.t
+ok 17 - parse archive name
+ok 18 - reject archive name 'qemu/100/x/11111111-1111-4111-8111-111111111111'
+ok 19 - reject archive name 'qemu/12/2026-01-01T00:00:00Z/11111111-1111-4111-8111-111111111111'
+ok 20 - reject archive name 'qemu/100/2026-01-01T00:00:00Z/../../x'
+ok 21 - reject archive name 'vm/100/2026-01-01T00:00:00Z/11111111-1111-4111-8111-111111111111'
+@@PT TEST PASS catalogue/archive-name-parsing 3
+@@PT BEGIN catalogue/tag-value-validation tests/unit/catalogue.t
+ok 22 - plain namespace ok
+ok 23 - reject tag value 'a,b'
+ok 24 - reject tag value 'a b'
+ok 25 - reject tag value ''
+ok 26 - reject tag value 'x:y'
+ok 27 - reject tag value 'a
+# b'
+ok 28 - reject tag value '-lead'
+@@PT TEST PASS catalogue/tag-value-validation 0
+@@PT BEGIN catalogue/repo-location tests/unit/catalogue.t
+ok 29 - reject credentials in URL
+ok 30 - reject relative path
+ok 31 - accept https REST
+@@PT TEST PASS catalogue/repo-location 0
+@@PT BEGIN catalogue/redaction tests/unit/catalogue.t
+ok 32 - redact URL credentials
+@@PT TEST PASS catalogue/redaction 0
+@@PT SUMMARY tests/unit/catalogue.t cases=15 pass=15 fail=0 asserts=32
+1..32
+@@PT BEGIN zz-probe/assert-fail tests/unit/zz-probe.t
+@@PT NOTE zz-probe/assert-fail probe note
+not ok 1 - sum is three
+#   Failed test 'sum is three'
+#   at ./tests/unit/../support/ProxTest.pm line 61.
+#          got: '2'
+#     expected: '3'
+@@PT ASSERT tests/unit/zz-probe.t:10: sum is three | expected '3' got '2'
+@@PT TEST FAIL zz-probe/assert-fail 0
+@@PT BEGIN zz-probe/abort tests/unit/zz-probe.t
+about to abort at tests/unit/zz-probe.t line 14.
