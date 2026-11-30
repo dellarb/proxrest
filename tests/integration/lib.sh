@@ -31,7 +31,7 @@ record() {
 destroy_guest() {
   local id=$1; guard_id "$id"
   if qm status "$id" >/dev/null 2>&1; then qm stop "$id" --skiplock 1 >/dev/null 2>&1 || true; qm destroy "$id" --purge 1 --skiplock 1 >/dev/null; fi
-  if pct status "$id" >/dev/null 2>&1; then pct stop "$id" >/dev/null 2>&1 || true; pct destroy "$id" --purge 1 --force 1 >/dev/null; fi
+  if pct status "$id" >/dev/null 2>&1; then pct unmount "$id" >/dev/null 2>&1 || true; pct stop "$id" >/dev/null 2>&1 || true; pct destroy "$id" --purge 1 --force 1 >/dev/null; fi
 }
 
 vol_path() { pvesm path "$1"; }
@@ -53,7 +53,7 @@ wait_boot() {
   local end=$((SECONDS + timeout))
   while [ $SECONDS -lt $end ]; do
     timeout 20 socat -u "UNIX-CONNECT:$sock" - >>"$out" 2>/dev/null || true
-    if grep -qE 'login:' "$out"; then rm -f "$out"; return 0; fi
+    if grep -qE 'login:|Starting syslogd: OK' "$out"; then rm -f "$out"; return 0; fi
     sleep 2
   done
   tail -c 2000 "$out" >&2; rm -f "$out"; return 1
@@ -67,6 +67,7 @@ newest_volid() {
 # metadata+content manifest of a container filesystem (container perspective)
 ct_manifest() {
   local id=$1 out=$2
+  set +e +o pipefail
   pct mount "$id" >/dev/null
   local root=/var/lib/lxc/$id/rootfs
   # shift host ids back to container perspective (unprivileged base 100000)
@@ -79,4 +80,14 @@ ct_manifest() {
   # inode identity for hardlink check
   ( cd "$root" && stat -c '%i' ./fixture/hardlink-a ./fixture/hardlink-b | uniq | wc -l ) > "$out.hardlinks"
   pct unmount "$id" >/dev/null
+  set -e -o pipefail
+}
+
+# Plain-restic environment for a storage (mirrors the manual DR procedure; no plugin code).
+restic_env() {
+  local s=$1 repo user
+  repo=$(awk -v s="restic: $s" '$0==s{f=1;next} /^[a-z]+: /{f=0} f&&$1=="restic-repo"{print $2}' /etc/pve/storage.cfg)
+  user=$(awk -v s="restic: $s" '$0==s{f=1;next} /^[a-z]+: /{f=0} f&&$1=="username"{print $2}' /etc/pve/storage.cfg)
+  export RESTIC_REPOSITORY=$repo RESTIC_PASSWORD_FILE=/etc/pve/priv/storage/$s.restic-pw RESTIC_CACHE_DIR=/var/cache/pve-restic/$s
+  if [ -n "$user" ]; then export RESTIC_REST_USERNAME=$user; RESTIC_REST_PASSWORD=$(cat "/etc/pve/priv/storage/$s.rest-pw"); export RESTIC_REST_PASSWORD; fi
 }

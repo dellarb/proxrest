@@ -27,7 +27,7 @@ log "VM disks: scsi0 $(cat "$FIX/vm-scsi0.sha256") scsi1 $(cat "$FIX/vm-scsi1.sh
 log "creating CT $CT_SRC from $TEMPLATE"
 destroy_guest $CT_SRC
 pct create $CT_SRC "$TEMPLATE" --hostname spike-ct --unprivileged 1 --memory 128 --swap 0 \
-  --rootfs "$STORE:1" --mp0 "$STORE:1,mp=/data" --net0 name=eth0,bridge=vmbr0,ip=manual >/dev/null
+  --rootfs "$STORE:1" --mp0 "$STORE:1,mp=/data,backup=1" --net0 name=eth0,bridge=vmbr0,ip=manual >/dev/null
 
 pct mount $CT_SRC >/dev/null
 R=/var/lib/lxc/$CT_SRC/rootfs

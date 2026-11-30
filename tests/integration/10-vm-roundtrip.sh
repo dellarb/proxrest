@@ -1,0 +1,43 @@
+#!/bin/bash
+# Native VM backup (vzdump) + native restore (qmrestore) round trip.
+# usage: 10-vm-roundtrip.sh <storage> <target-vmid> [mode] [restore-storage]
+. "$(dirname "$0")/lib.sh"
+STORAGE=$1; TARGET=$2; MODE=${3:-snapshot}; RSTORE=${4:-local-lvm}
+guard_id "$TARGET"
+NAME="vm-roundtrip-$STORAGE-$MODE-$RSTORE"
+
+if [ "$MODE" = stop ]; then qm stop $VM_SRC >/dev/null 2>&1 || true; else qm status $VM_SRC | grep -q running || qm start $VM_SRC; fi
+log "vzdump $VM_SRC -> $STORAGE ($MODE)"
+START=$(date +%s)
+if ! vzdump $VM_SRC --storage "$STORAGE" --mode "$MODE" --fleecing enabled=1,storage=local-lvm > "$RESULTS/$NAME.backup.log" 2>&1; then
+  record "$NAME" FAIL "vzdump failed: $(tail -3 "$RESULTS/$NAME.backup.log")"; exit 1
+fi
+BDUR=$(( $(date +%s) - START ))
+VOLID=$(newest_volid "$STORAGE" $VM_SRC)
+log "backup volid $VOLID (${BDUR}s)"
+
+destroy_guest "$TARGET"
+START=$(date +%s)
+if ! qmrestore "$VOLID" "$TARGET" --storage "$RSTORE" --unique 1 > "$RESULTS/$NAME.restore.log" 2>&1; then
+  record "$NAME" FAIL "qmrestore failed: $(tail -3 "$RESULTS/$NAME.restore.log")"; exit 1
+fi
+RDUR=$(( $(date +%s) - START ))
+qm status "$TARGET" | grep -q stopped || { record "$NAME" FAIL "restored guest not stopped"; exit 1; }
+
+S1=$(vm_disk_sum "$TARGET" scsi1)
+S0=$(vm_disk_sum "$TARGET" scsi0)
+# expected scsi0 = bytes captured in the backup (boot disk changes while running)
+P0=$(pve-restic list "$STORAGE" --json | python3 -c "
+import json,sys; d=json.load(sys.stdin); u='${VOLID##*/}'
+p=[x for x in d['points'] if x['uuid']==u][0]; print(p['components']['disk-drive-scsi0'])")
+E0=$( (restic_env "$STORAGE"; restic dump "$P0" /drive-scsi0.raw) | sha256sum | cut -d" " -f1)
+OK=1; DETAIL="backup ${BDUR}s restore ${RDUR}s"
+[ "$S1" = "$(cat "$FIX/vm-scsi1.sha256")" ] && DETAIL="$DETAIL; scsi1 fixture match" || { OK=0; DETAIL="$DETAIL; scsi1 MISMATCH"; }
+[ "$S0" = "$E0" ] && DETAIL="$DETAIL; scsi0 == backed-up stream" || { OK=0; DETAIL="$DETAIL; scsi0 MISMATCH"; }
+if [ "$MODE" = stop ]; then
+  [ "$S0" = "$(cat "$FIX/vm-scsi0.sha256")" ] && DETAIL="$DETAIL; scsi0 fixture match" || DETAIL="$DETAIL; scsi0 differs from pristine image (guest booted before)"
+fi
+qm start "$TARGET"
+if wait_boot "$TARGET" 400; then DETAIL="$DETAIL; boots"; else OK=0; DETAIL="$DETAIL; BOOT FAILED"; fi
+qm stop "$TARGET" >/dev/null
+[ $OK = 1 ] && record "$NAME" PASS "$DETAIL ($VOLID)" || { record "$NAME" FAIL "$DETAIL ($VOLID)"; exit 1; }

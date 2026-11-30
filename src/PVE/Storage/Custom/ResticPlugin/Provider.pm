@@ -236,7 +236,7 @@ sub backup_config_components {
     my $b = $self->{backup};
     my $cfgname = $b->{type} eq 'qemu' ? 'qemu-server.conf' : 'pct.conf';
     $self->backup_stream('config', $cfgname, $guest_config, length($guest_config), {});
-    if (defined($firewall_config)) {
+    if (defined($firewall_config) && length($firewall_config)) {
         $self->backup_stream('firewall', 'firewall.conf', $firewall_config,
             length($firewall_config), {});
     }
@@ -365,13 +365,17 @@ sub backup_vm {
 # reports its exit status and byte count; the worker commits only if both
 # ends agree.
 
-sub workdir { my ($self) = @_; return "$RUNDIR/$self->{backup}->{uuid}" }
+sub workdir {
+    my ($self) = @_;
+    my ($u) = ($self->{backup}->{uuid} // '') =~ m/^([0-9a-f-]{36})$/ or die "no backup uuid\n";
+    return "$RUNDIR/$u";
+}
 
 sub backup_container_prepare {
     my ($self, $vmid, $info) = @_;
     my $b = $self->{backup} or die "backup_init not called\n";
     my $uid = $info->{'backup-user-id'} // 0;
-    die "bad backup user id\n" if $uid !~ m/^\d+$/;
+    ($uid) = $uid =~ m/^(\d+)$/ or die "bad backup user id\n";
 
     my $wd = $self->workdir();
     make_path($RUNDIR, { mode => 0711 });
@@ -603,9 +607,19 @@ sub start_mount {
     return $self->{mount} if $self->{mount};
 
     make_path($RUNDIR, { mode => 0711 });
-    my $mnt = "$RUNDIR/mnt-$$-" . substr($p->{uuid}, 0, 8);
-    remove_tree($mnt) if -d $mnt && !RS::mountpoints()->{$mnt};
-    make_path($mnt, { mode => 0700 });
+    # private parent (0700, root): with allow_other the FUSE mount must not be
+    # reachable by other local users; PVE's userns tar only reads via an
+    # inherited file descriptor.
+    my ($short) = $p->{uuid} =~ m/^([0-9a-f]{8})/ or die "bad uuid\n";
+    my $priv = "$RUNDIR/mnt-$$-$short";
+    my $mnt = "$priv/m";
+    if (-d $priv) {
+        die "stale mount at $mnt\n" if RS::mountpoints()->{$mnt};
+        remove_tree($priv);
+    }
+    mkdir($priv, 0700) or die "mkdir $priv: $!\n";
+    chmod(0700, $priv);
+    mkdir($mnt, 0700) or die "mkdir $mnt: $!\n";
 
     RS::check_mount_guard($self->{scfg}, $self->{storeid});
     my $env = RS::untaint_env(RS::restic_env($self->{scfg}, $self->{storeid}));
@@ -616,19 +630,19 @@ sub start_mount {
         @ENV{ keys %$env } = values %$env;
         delete $ENV{RESTIC_PASSWORD};
         open(STDIN, '<', '/dev/null');
-        open(STDOUT, '>', "$mnt.log");
+        open(STDOUT, '>', "$priv/mount.log");
         open(STDERR, '>&', \*STDOUT);
         $ENV{PATH} = '/usr/sbin:/usr/bin:/sbin:/bin';
-        exec(map { RS::untaint($_) } ($RS::RESTIC, 'mount', '--tag', "$RS::APP_TAG,backup:$p->{uuid}", $mnt))
+        exec(map { RS::untaint($_) } ($RS::RESTIC, 'mount', '--allow-other', '--tag', "$RS::APP_TAG,backup:$p->{uuid}", $mnt))
             or POSIX::_exit(255);
     }
-    $self->{mount} = { pid => $pid, dir => $mnt };
+    $self->{mount} = { pid => $pid, dir => $mnt, priv => $priv };
 
     my $end = time() + 120;
     while (time() < $end) {
         last if !grep { !-d "$mnt/ids/" . substr($_, 0, 8) } @snapids;
         if (waitpid($pid, WNOHANG) != 0) {
-            my $log = eval { PVE::Tools::file_get_contents("$mnt.log", 8192) } // '';
+            my $log = eval { PVE::Tools::file_get_contents("$priv/mount.log", 8192) } // '';
             delete $self->{mount};
             die "restic mount exited early: " . RS::redact($log) . "\n";
         }
@@ -646,14 +660,16 @@ sub stop_mount {
     kill('TERM', $m->{pid});
     for (1 .. 100) { last if waitpid($m->{pid}, WNOHANG) != 0; usleep(100_000) }
     if (waitpid($m->{pid}, WNOHANG) == 0) { kill('KILL', $m->{pid}); waitpid($m->{pid}, 0); }
-    rmdir($m->{dir});
-    unlink("$m->{dir}.log");
+    remove_tree($m->{priv}) if !RS::mountpoints()->{ $m->{dir} };
 }
 
 sub component_path {
     my ($self, $c) = @_;
     my $m = $self->{mount} or die "not mounted\n";
-    my $path = "$m->{dir}/ids/" . substr($c->{snapshot_id}, 0, 8) . $c->{file};
+    my ($short) = ($c->{snapshot_id} // '') =~ m/^([0-9a-f]{8})/ or die "bad snapshot id\n";
+    my ($file) = ($c->{file} // '') =~ m!^(/[A-Za-z0-9][A-Za-z0-9._-]{0,127})$! or die "bad component path\n";
+    my ($dir) = $m->{dir} =~ m!^(/run/pve-restic/mnt-[0-9]+-[0-9a-f]{8}/m)$! or die "bad mount dir\n";
+    my $path = "$dir/ids/$short$file";
     die "component file '$c->{file}' not found in mounted snapshot\n" if !-f $path;
     if (defined($c->{size})) {
         my $got = -s $path;

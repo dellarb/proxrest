@@ -50,7 +50,8 @@ sub new_uuid {
     my $u = <$fh>;
     close($fh);
     chomp $u;
-    die "bad uuid\n" if $u !~ $UUID_RE;
+    ($u) = $u =~ m/^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/
+        or die "bad uuid\n";
     return $u;
 }
 
