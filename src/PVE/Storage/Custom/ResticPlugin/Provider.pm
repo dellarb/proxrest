@@ -224,7 +224,7 @@ sub backup_stream {
         name => $component,
         file => "/$filename",
         snapshot_id => $snap,
-        size => $bytes,
+        size => $bytes + 0,
         role => ($component =~ m/^disk-/ ? 'disk' : $component),
         %{ $info->{extra} // {} },
     };

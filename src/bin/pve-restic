@@ -25,6 +25,7 @@ usage: pve-restic <command> ...
   list <storage> [--json]           recovery points (all namespaces), rejected and incomplete groups
   forget <volid>                    delete one logical recovery point (commit first)
   check <storage> [restic check args...]   native 'restic check' (whole repository!)
+  unlock <storage>                  remove STALE restic locks only (never --remove-all)
 EOF
     exit 2;
 }
@@ -93,6 +94,10 @@ if ($cmd eq 'status') {
     print "WARNING: 'restic check' covers the WHOLE repository (all namespaces, unrelated backups)\n";
     my @extra = grep { m/^--(read-data|read-data-subset=[0-9.\/%]+[KMGT]?|with-cache)$/ or die "unsupported check option '$_'\n" } @ARGV;
     RS::run($scfg, $storeid, ['check', @extra], outfunc => sub { print "$_[0]\n" },
+        errfunc => sub { print STDERR "$_[0]\n" });
+} elsif ($cmd eq 'unlock') {
+    my ($scfg, $storeid) = storage(shift @ARGV);
+    RS::run($scfg, $storeid, ['unlock'], outfunc => sub { print "$_[0]\n" },
         errfunc => sub { print STDERR "$_[0]\n" });
 } else {
     usage();
