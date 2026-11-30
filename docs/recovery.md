@@ -1,16 +1,43 @@
 # Recovery runbook
 
-## A. Fresh / replaced PVE host (native restore through the plugin)
+## A. Fresh or replacement PVE host
 
 Needs only: the repository location, the restic repository password, and the REST credentials (if any).
 It does **not** need the original host's `/etc/pve`, storage config, cache or guest definitions.
 
 ```sh
-# 1. dependencies (PVE 9.x, Debian 13)
-apt install restic fuse3 libnbd-bin
-dpkg -i pve-restic_<version>_all.deb
+# Install on the Proxmox node
+apt install ./pve-restic_<version>_all.deb
+```
 
-# 2. attach the EXISTING repository (non-destructive; never initializes)
+1. Sign in to the node's Proxmox web UI with permission to add storage.
+2. On the same host and port, open `https://<pve-host>:8006/pve-docs/pve-restic.html`.
+3. Enter a storage ID, repository location and passwords. For a REST endpoint,
+   enter its HTTP(S) URL. For a local repository, give the repository path and
+   the path where the backup filesystem is mounted on this node.
+4. Click **Check and add storage**, then open **Datacenter → Storage** in
+   Proxmox. Select the storage's **Backups** view to browse and restore.
+
+To schedule backups, go to **Datacenter → Backup → Add** and select the new
+storage. For VM backups, enable **Fleecing** in the job's advanced options
+and select a suitable local storage for the write cache.
+
+Setup checks the repository before saving and attaches to it by default.
+For an empty destination, explicitly select **Initialize a new repository**
+under **Repository options**. Only select **Server enforces append-only access**
+when the REST server is configured to enforce it.
+
+On PVE 9.2.2, the setup page opens at a direct URL on Proxmox's HTTPS port.
+The installed PVE version has a fixed list of storage types in its Add menu.
+On builds with native custom storage forms, open **Datacenter → Storage → Add**
+and select **Restic** under **Custom Plugins**. Choose **attach** or
+**initialize** in the **Repository setup** field to check the repository
+before saving.
+
+### Command-line reference
+
+```sh
+# Attach the existing repository
 pvesm add restic restic-dr --restic-repo rest:http://<host>:<port>/<path> --username <rest-user> \
      --content backup [--restic-append-only 1] [--namespace <new-host-namespace>]
 pve-restic set-secret restic-dr repo   # paste restic password, Enter

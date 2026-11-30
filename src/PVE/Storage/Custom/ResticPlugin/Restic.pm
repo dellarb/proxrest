@@ -8,6 +8,7 @@ use strict;
 use warnings;
 
 use Fcntl qw(:mode);
+use File::Temp;
 use JSON;
 use POSIX qw(strftime);
 
@@ -140,9 +141,9 @@ sub check_mount_guard {
 # ---------- restic invocation ----------
 
 sub restic_env {
-    my ($scfg, $storeid) = @_;
+    my ($scfg, $storeid, $credentials) = @_;
 
-    my $pwfile = secret_path($storeid, 'restic-pw');
+    my $pwfile = $credentials ? $credentials->{file} : secret_path($storeid, 'restic-pw');
     die "$storeid: restic repository password not configured\n" if !-f $pwfile;
 
     my $env = {
@@ -153,7 +154,8 @@ sub restic_env {
         HOME => '/root',
     };
     if (is_rest($scfg) && defined($scfg->{username})) {
-        my $restpw = file_read_firstline(secret_path($storeid, 'rest-pw'));
+        my $restpw = $credentials ? $credentials->{rest}
+            : file_read_firstline(secret_path($storeid, 'rest-pw'));
         die "$storeid: REST username set but no REST password configured\n"
             if !defined($restpw);
         $env->{RESTIC_REST_USERNAME} = $scfg->{username};
@@ -194,7 +196,7 @@ sub run {
 
     check_mount_guard($scfg, $storeid) if !$opts{skip_guard};
 
-    my $env = untaint_env(restic_env($scfg, $storeid));
+    my $env = untaint_env(restic_env($scfg, $storeid, $opts{credentials}));
     local @ENV{ keys %$env } = values %$env;
     local $ENV{PATH} = '/usr/sbin:/usr/bin:/sbin:/bin';
     local $ENV{RESTIC_PASSWORD}; # never inherit
@@ -239,8 +241,10 @@ sub run {
 # Probe the repository and classify the result. Never initializes anything.
 # Returns 'ok', 'absent', 'wrong-password', 'locked', 'unavailable'.
 sub probe {
-    my ($scfg, $storeid) = @_;
-    my ($code, undef, $err) = eval { run($scfg, $storeid, ['cat', 'config', '--no-lock'], noerr => 1, timeout => 60) };
+    my ($scfg, $storeid, %opts) = @_;
+    my ($code, undef, $err) = eval {
+        run($scfg, $storeid, ['cat', 'config', '--no-lock'], noerr => 1, timeout => 60, %opts);
+    };
     if (my $e = $@) {
         return ('unavailable', $e);
     }
@@ -249,6 +253,31 @@ sub probe {
     return ('wrong-password', $err) if $code == 12;
     return ('locked', $err) if $code == 11;
     return ('unavailable', $err);
+}
+
+# PVE's storage-create hook runs under the storage configuration lock. Use
+# temporary credentials and bound network operations before saving anything.
+sub setup_repository {
+    my ($scfg, $storeid, $action, $repo_pw, $rest_pw) = @_;
+    die "invalid repository setup action\n" if $action ne 'attach' && $action ne 'initialize';
+    die "repository password is required\n" if !defined($repo_pw) || $repo_pw eq '';
+    die "passwords must not contain newlines or NUL bytes\n"
+        if $repo_pw =~ /[\r\n\0]/ || ($rest_pw // '') =~ /[\r\n\0]/;
+    die "REST username and password are both required for authentication\n"
+        if is_rest($scfg) && !!length($scfg->{username} // '') != !!length($rest_pw // '');
+    check_mount_guard($scfg, $storeid);
+
+    my $tmp = File::Temp->new(TMPDIR => 1, TEMPLATE => 'pve-restic-XXXXXX');
+    print {$tmp} "$repo_pw\n" or die "could not write temporary repository password\n";
+    close($tmp) or die "could not close temporary repository password\n";
+
+    my %opts = (timeout => 8, credentials => { file => $tmp->filename, rest => $rest_pw });
+    my ($state) = probe($scfg, $storeid, %opts);
+    return if $state eq 'ok' && $action eq 'attach';
+    die "restic setup: repository already exists\n" if $state eq 'ok';
+    die "restic setup: $state\n" if $state ne 'absent' || $action eq 'attach';
+    eval { run($scfg, $storeid, ['init', '--no-cache'], %opts) };
+    die "restic setup: initialization failed\n" if $@;
 }
 
 # Explicit repository initialization. Refuses if anything already answers.

@@ -27,22 +27,35 @@ sub plugindata {
     return {
         content => [{ backup => 1, none => 1 }, { backup => 1 }],
         features => { 'backup-provider' => 1 },
+        meta => { 'display-name' => 'Restic' },
         'sensitive-properties' => { password => 1, 'restic-password' => 1 },
+        'advanced-properties' => {
+            'restic-verify' => 1, 'restic-compression' => 1, 'restic-extra-tags' => 1,
+            namespace => 1, shared => 1,
+        },
     };
 }
 
 sub properties {
     return {
         'restic-repo' => {
-            description => "Restic repository: absolute local path (requires is_mountpoint)"
-                . " or rest:http(s)://host:port/path (no embedded credentials).",
+            title => "Repository URL or path",
+            description => "HTTP(S) repository URL or an absolute path on a mounted filesystem.",
             type => 'string',
         },
         'restic-password' => {
+            title => "Repository password",
             description => "Restic repository password (stored in /etc/pve/priv/storage).",
             type => 'string',
         },
+        'restic-setup' => {
+            title => "Repository setup",
+            description => "Select attach to verify an existing repository, or initialize for a new destination.",
+            type => 'string',
+            enum => ['attach', 'initialize'],
+        },
         'restic-append-only' => {
+            title => "Append-only server",
             description => "Repository is append-only: disable deletion, retention pruning and"
                 . " destructive maintenance through this storage.",
             type => 'boolean',
@@ -72,6 +85,7 @@ sub options {
     return {
         'restic-repo' => { fixed => 1 },
         'restic-password' => { optional => 1 },
+        'restic-setup' => { fixed => 1, optional => 1 },
         'restic-append-only' => { optional => 1 },
         'restic-verify' => { optional => 1 },
         'restic-compression' => { optional => 1 },
@@ -93,6 +107,9 @@ sub options {
 sub on_add_hook {
     my ($class, $storeid, $scfg, %param) = @_;
 
+    my $action = delete $scfg->{'restic-setup'};
+    $scfg->{'restic-repo'} = "rest:$scfg->{'restic-repo'}"
+        if ($scfg->{'restic-repo'} // '') =~ m!^https?://!;
     RS::repo_location($scfg); # validates, rejects embedded credentials
     if (!RS::is_rest($scfg)) {
         die "local restic repository requires 'is_mountpoint' (mount guard)\n"
@@ -102,6 +119,9 @@ sub on_add_hook {
         $scfg->{namespace} = PVE::INotify::nodename();
     }
     RS::check_value('namespace', $scfg->{namespace});
+
+    RS::setup_repository($scfg, $storeid, $action, $param{'restic-password'}, $param{password})
+        if defined($action);
 
     RS::set_secret($storeid, 'restic-pw', $param{'restic-password'})
         if defined($param{'restic-password'});
