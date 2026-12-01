@@ -136,3 +136,26 @@ case 'enhanced-reads-guest-configuration' => sub {
     ok(!eval { $p->verify_components(); 1 }, 'different guest configuration blocks commit');
     like($@, qr/guest configuration mismatch/, 'mismatch is reported');
 };
+
+case 'privileged-container-backup-refused' => sub {
+    ok(!eval { 'PVE::Storage::Custom::ResticPlugin::Restic'->can('require_unprivileged_ct')->(9902, {}); 1 }, 'config without unprivileged flag is refused');
+    like($@, qr/privileged.*refused/s, 'refusal says why');
+    ok(!eval { 'PVE::Storage::Custom::ResticPlugin::Restic'->can('require_unprivileged_ct')->(9902, { unprivileged => 0 }); 1 }, 'explicit privileged is refused');
+    ok('PVE::Storage::Custom::ResticPlugin::Restic'->can('require_unprivileged_ct')->(9902, { unprivileged => 1 }), 'unprivileged container is accepted');
+};
+
+case 'restore-rejects-hostile-manifest-paths-and-roles' => sub {
+    my $p = bless { mount => { dir => '/tmp/not-the-private-mount' }, restore_cache => {} }, $P;
+    my $snap = 'a' x 64;
+    for my $file ('/../../etc/shadow', '/a/b', '/.hidden', '../x', '', "/x\nrm", '/' . ('a' x 200)) {
+        ok(!eval { $p->component_path({ name => 'x', file => $file, snapshot_id => $snap, size => 1 }); 1 },
+            'component path ' . (length($file) > 20 ? 'overlong' : "'" . ($file =~ s/\n/\\n/r) . "'") . ' rejected');
+    }
+    ok(!eval { $p->component_path({ name => 'x', file => '/ok.raw', snapshot_id => '../..', size => 1 }); 1 }, 'bad snapshot id rejected');
+    ok(!eval { $p->component_path({ name => 'x', file => '/ok.raw', snapshot_id => $snap, size => 1 }); 1 }, 'mount outside the private run directory rejected');
+    # a config component must never be served as a disk, even with a matching device name
+    my $m = { components => [{ name => 'config', role => 'config', device => 'scsi0', file => '/qemu-server.conf', snapshot_id => $snap }] };
+    $p->{restore_cache}{vol} = [{ type => 'qemu' }, $m];
+    ok(!eval { $p->restore_vm_volume_init('vol', 'scsi0', {}); 1 }, 'non-disk component cannot supply a disk');
+    like($@, qr/no disk component/, 'refusal reason');
+};

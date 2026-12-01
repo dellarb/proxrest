@@ -121,6 +121,7 @@ sub backup_init {
         $config_class = 'PVE::LXC::Config';
     }
     my $conf = $config_class->load_config($vmid);
+    RS::require_unprivileged_ct($vmid, $conf) if $vmtype eq 'lxc';
     $b->{name} = $conf->{ $vmtype eq 'qemu' ? 'name' : 'hostname' };
     my $identity = $config_class->can('get_identity') && $config_class->get_identity($conf);
     if ($identity) {

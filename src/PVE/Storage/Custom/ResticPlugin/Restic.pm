@@ -39,6 +39,17 @@ sub safe_value {
     return defined($v) && $v =~ $SAFE_VALUE_RE;
 }
 
+# Fail closed: PVE (pve-container 6.1.x) refuses to restore a privileged container from
+# external backup-provider storage, so a backup that cannot be recovered natively is not created.
+sub require_unprivileged_ct {
+    my ($vmid, $conf) = @_;
+    die "container $vmid is privileged: PVE cannot natively restore privileged container backups from"
+        . " a backup-provider storage, so this backup was refused (convert it to an unprivileged"
+        . " container or back it up to a different storage)\n"
+        if !$conf->{unprivileged};
+    return 1;
+}
+
 sub check_value {
     my ($what, $v) = @_;
     die "invalid $what '" . ($v // '') . "'\n" if !safe_value($v);

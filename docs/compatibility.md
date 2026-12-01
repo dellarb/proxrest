@@ -29,3 +29,9 @@ Recorded pve-dev evidence includes local, HTTP, append-only and pinned HTTPS rou
 - Only PVE 9.3.1 / Debian 13 / Restic 0.18.0 has current environment-level compatibility evidence. Other PVE, Restic and storage combinations are unvalidated.
 
 Do not treat these gaps as passed. Before a public beta, rerun the complete regression with the candidate package, complete a clean-host recovery drill, and close the remaining Phase 4 checklist in the project-level progress report.
+
+## Storage API advisory
+
+PVE prints "Plugin ... is implementing an older storage API" because the plugin declares `api() = 14` and libpve-storage-perl 9.1.26 has `APIVER 17`. Plugins are accepted from `APIVER - APIAGE` (9 on 9.1.26) up to `APIVER`. On that host the only version gates in PVE's code that touch a plugin are at 10, 13 and 17. The one at 17 changes the volume type returned for guest volumes. This plugin provides no volumes, only backup-provider storage. The advisory is therefore cosmetic.
+
+The plugin stays at 14 on purpose. A plugin that declares a newer API than the host's `APIVER` is rejected outright, and `APIVER` on libpve-storage-perl 9.1.24 (the minimum) was not verified. Raising it needs a test on every supported libpve-storage-perl. Re-evaluate when PVE raises `APIVER` past 22, which makes version 14 too old to load.

@@ -1,11 +1,10 @@
 #!/bin/bash
-# Exercise a privileged LXC, including an extra mounted volume, through native PVE.
+# A privileged LXC must be refused at backup time (native restore is impossible); nothing may be published.
 . "$(dirname "$0")/lib.sh"
 NAME=privileged-ct-roundtrip
 SOURCE=9907
-TARGET=9938
 TEMPLATE=local:vztmpl/alpine-3.24-default_20261105_amd64.tar.xz
-for id in "$SOURCE" "$TARGET"; do
+for id in "$SOURCE"; do
   guard_id "$id"
   if qm status "$id" >/dev/null 2>&1 || pct status "$id" >/dev/null 2>&1; then
     echo "fixture ID $id already exists" >&2
@@ -14,7 +13,7 @@ for id in "$SOURCE" "$TARGET"; do
 done
 finish() {
   local status=$?
-  for id in "$TARGET" "$SOURCE"; do destroy_guest "$id" || status=1; done
+  for id in "$SOURCE"; do destroy_guest "$id" || status=1; done
   if (( status )); then record "$NAME" FAIL "see $RESULTS/$NAME.*"; fi
   exit "$status"
 }
@@ -37,28 +36,17 @@ pct create "$SOURCE" "$TEMPLATE" --hostname restic-privileged-fixture --unprivil
   setfattr -n user.restic-fixture -v baseline "$root/fixture/hello.txt"
   setfacl -m u:1000:r-- "$root/fixture/hello.txt"
 )
-ct_manifest "$SOURCE" "$RESULTS/$NAME.baseline"
 pct start "$SOURCE"
-vzdump "$SOURCE" --storage restic-local --mode snapshot > "$RESULTS/$NAME.backup" 2>&1
-VOL=$(newest_volid restic-local "$SOURCE")
-[ -n "$VOL" ]
-record privileged-ct-backup PASS "native snapshot backup committed a discoverable privileged CT"
-if ! pct restore "$TARGET" "$VOL" --storage local-lvm --unprivileged 0 > "$RESULTS/$NAME.restore" 2>&1; then
-  if grep -q 'refusing to restore privileged container backup from external source' "$RESULTS/$NAME.restore"; then
-    echo "PVE refuses a native privileged restore from backup-provider storage" >&2
-    record "$NAME-restore-policy" INFO "PVE refused privileged LXC restore from external backup-provider storage"
-    exit 0
-  fi
+# Fail closed: PVE cannot natively restore a privileged container from provider storage, so the
+# backup must be refused up front and publish nothing.
+before=$(pvesm list restic-local --vmid "$SOURCE" | awk 'NR>1' | wc -l)
+if vzdump "$SOURCE" --storage restic-local --mode snapshot > "$RESULTS/$NAME.backup" 2>&1; then
+  echo "privileged container backup unexpectedly succeeded" >&2
   exit 1
 fi
-pct config "$TARGET" > "$RESULTS/$NAME.target-config"
-if grep -qx 'unprivileged: 1' "$RESULTS/$NAME.target-config"; then exit 1; fi
-grep -q '^mp0:' "$RESULTS/$NAME.target-config"
-ct_manifest "$TARGET" "$RESULTS/$NAME.restored"
-for k in meta sums xattr acl hardlinks; do
-  diff -u "$RESULTS/$NAME.baseline.$k" "$RESULTS/$NAME.restored.$k" > "$RESULTS/$NAME.diff.$k"
-done
-pct start "$TARGET"
-pct exec "$TARGET" -- sh -c 'cat /fixture/hello.txt /data/fixture/mp-file' > "$RESULTS/$NAME.live"
-printf 'hello from pve-restic\non mount point\n' | diff -u - "$RESULTS/$NAME.live"
-record "$NAME" PASS "privileged snapshot backup restored root and extra mount metadata; guest started and both files matched"
+grep -q 'is privileged' "$RESULTS/$NAME.backup"
+after=$(pvesm list restic-local --vmid "$SOURCE" | awk 'NR>1' | wc -l)
+[ "$before" = "$after" ]
+restic_env restic-local
+[ "$(restic snapshots --no-lock --tag "pve-restic,vmid:$SOURCE" --json | python3 -c 'import json,sys;print(len(json.load(sys.stdin)))')" = 0 ]
+record "$NAME" PASS "privileged container backup refused with explanation; no recovery point or component snapshot published"
