@@ -48,14 +48,18 @@ vm_disk_sum() {
 
 # wait for the guest serial console to show a login prompt
 wait_boot() {
-  local id=$1 timeout=${2:-300} prompt=${3:-'login:|Starting syslogd: OK'} sock=/var/run/qemu-server/$1.serial0 out
+  local id=$1 timeout=${2:-300} prompt=${3:-'login:|Starting syslogd: OK'} sock=/var/run/qemu-server/$1.serial0 out pid
   out=$(mktemp)
+  # One continuous capture: the QEMU serial socket discards output while no client is attached, so
+  # reconnecting periodically can lose the prompt. Reconnect only if the socket is not yet there.
+  ( while :; do socat -u "UNIX-CONNECT:$sock" - >>"$out" 2>/dev/null; sleep 1; done ) &
+  pid=$!
   local end=$((SECONDS + timeout))
   while [ $SECONDS -lt $end ]; do
-    timeout 20 socat -u "UNIX-CONNECT:$sock" - >>"$out" 2>/dev/null || true
-    if grep -qE "$prompt" "$out"; then rm -f "$out"; return 0; fi
+    if grep -aqE "$prompt" "$out"; then { kill "$pid" 2>/dev/null || true; }; pkill -P "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; rm -f "$out"; return 0; fi
     sleep 2
   done
+  { kill "$pid" 2>/dev/null || true; }; pkill -P "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true
   tail -c 2000 "$out" >&2; rm -f "$out"; return 1
 }
 
