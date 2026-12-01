@@ -17,8 +17,10 @@ my $manifest;
     no warnings 'redefine';
     *PVE::Storage::Custom::ResticPlugin::Restic::mountpoints = sub { return {%mounted} };
     *PVE::Storage::Custom::ResticPlugin::Restic::run = sub {
-        my (undef, undef, $args) = @_;
-        return (0, $args->[-1] eq '/manifest.json' ? encode_json($manifest) : "rootfs: local:vol\n", '');
+        my (undef, undef, $args, %opts) = @_;
+        my $out = $args->[-1] eq '/manifest.json' ? encode_json($manifest) : "rootfs: local:vol\n";
+        $opts{outfunc}->($out) if $opts{outfunc};
+        return (0, $out, '');
     };
 }
 
@@ -107,12 +109,18 @@ case 'manifest-validation' => sub {
 
 case 'dump-file-size-limit' => sub {
     no warnings 'redefine';
-    my $content = 'a' x (1024 * 1024);
-    local *PVE::Storage::Custom::ResticPlugin::Restic::run = sub { return $content };
-    is(length($R->can('dump_file')->({}, 's', 'a' x 64, '/config')), 1024 * 1024,
+    my $content = 'a' x (1024 * 1024 - 1);
+    my $snapshot = { id => 'a' x 64, summary => { total_bytes_processed => 1024 * 1024 } };
+    local *PVE::Storage::Custom::ResticPlugin::Restic::run = sub {
+        my %opts = @_[3 .. $#_];
+        $opts{outfunc}->($content);
+        return (0, '', '');
+    };
+    is(length($R->can('dump_file')->({}, 's', $snapshot, '/config')), 1024 * 1024,
         'configuration at the limit is accepted');
-    $content .= 'a';
-    ok(!eval { $R->can('dump_file')->({}, 's', 'a' x 64, '/config'); 1 }, 'oversized configuration rejected');
+    $content .= 'aa';
+    $snapshot->{summary}->{total_bytes_processed} = 1024 * 1024;
+    ok(!eval { $R->can('dump_file')->({}, 's', $snapshot, '/config'); 1 }, 'oversized configuration rejected');
     like($@, qr/too large/, 'size failure is reported');
 };
 

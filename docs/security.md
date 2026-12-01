@@ -21,6 +21,8 @@ Recovery does not restore external passthrough devices, bind mounts excluded fro
 ## Known limitations
 
 - A compromised writer can exhaust repository capacity or publish fake metadata; append-only is not an authenticity mechanism.
+- PVE 9.3.1 refuses native restores of privileged LXC backups from external backup-provider storage. Such backups can be created, but restore is blocked by PVE policy.
+- Guest configuration and firewall dumps are limited to 1 MiB using snapshot metadata and bounded capture. PVE 9.3.1 buffers output by line before invoking callbacks, so a malformed oversized single-line dump can temporarily exceed the capture limit.
 - Local repository safety depends on the configured mountpoint being the intended mounted filesystem.
 - Host-config capture reads live PVE configuration and is not atomic.
 - Current release-candidate security review is incomplete. See [compatibility and verification status](compatibility.md) for unresolved Phase 4 checks. Do not treat this candidate as having passed the release security gate.

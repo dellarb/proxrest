@@ -18,12 +18,14 @@ print(p[-1]["uuid"])' "$CT_SRC"; }
 case_network() {
   local S=restic-rest NAME=gap-network-drop-before-commit LOG BG P0 I0 P1 I1 P2 rc
   LOG=$RESULTS/$NAME.backup.log
+  GAP_NETWORK_NAME=$NAME
+  GAP_NETWORK_LOG=$LOG
   restic_env "$S"
   [ "$RESTIC_REPOSITORY" = rest:http://127.0.0.1:8001/spike/repo ]
   finish() {
     local status=$?
     iptables -D OUTPUT -o lo -p tcp --dport 8001 -j DROP 2>/dev/null || true
-    if (( status )); then record "$NAME" FAIL "see $LOG"; fi
+    if (( status )); then record "${GAP_NETWORK_NAME:-gap-network-drop-before-commit}" FAIL "see ${GAP_NETWORK_LOG:-$RESULTS/gap-network-drop-before-commit.backup.log}"; fi
     exit "$status"
   }
   trap finish EXIT
@@ -51,8 +53,9 @@ case_network() {
   log "network to REST server dropped before commit"
   for _ in $(seq 1 240); do kill -0 "$BG" 2>/dev/null || break; sleep 1; done
   if kill -0 "$BG" 2>/dev/null; then pkill -KILL -x restic || true; log "restic killed after 240 s of dropped network"; fi
+  # Restore access before waiting: vzdump cleanup verifies the repository state.
+  iptables -D OUTPUT -o lo -p tcp --dport 8001 -j DROP 2>/dev/null || true
   rc=0; wait "$BG" || rc=$?
-  iptables -D OUTPUT -o lo -p tcp --dport 8001 -j DROP
   read -r P1 I1 <<<"$(counts "$S")"
   point_uuids "$S" > "$RESULTS/$NAME.after"
   if [ "$rc" = 0 ]; then record "$NAME" FAIL "vzdump reported success while the network was down"

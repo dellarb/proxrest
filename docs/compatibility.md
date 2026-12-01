@@ -15,15 +15,15 @@ PVE 8.x is unsupported. Later PVE versions are a policy target, not a verified c
 
 ## Current candidate verification
 
-The `0.1.0~spike27` candidate package is `build/pve-restic_0.1.0~spike27_all.deb`, SHA-256 `a1c5f16e496afcba3539cfeb4a0a104bfee6512a27071a569d6808f269c8156e`. Two consecutive builds produced identical checksums using the builder's fixed `SOURCE_DATE_EPOCH`. The exact package installed as an upgrade on pve-dev. VM backup/restore passed with matching disks and a boot; LXC backup/restore passed with matching data, metadata, xattrs, ACLs and hardlinks and the container started. Both used the local test repository. PVE emitted its older storage API advisory.
+The current package is `0.1.0~spike28`, `build/pve-restic_0.1.0~spike28_all.deb`, SHA-256 `0e48962741ca4b0b39c9a30e1e635850269b4f6a2b56e1581143a84e292242e5`. It was installed over spike27 on the disposable pve-dev host. Native local VM and LXC round trips passed with matching payloads; the VM booted, and the container started. PVE emitted its older storage API advisory.
 
-At repository commit `542edfe`, the offline suite passed 42 cases and 148 assertions; runner self-test passed 69 checks. On the disposable host, the Phase 4 spike19 full regression recorded 47 passes and one failure. The firmware test passed when run alone after correcting its image path, but the full suite was not rerun. Therefore the previous full-regression result remains failed.
+The offline suite passed 42 cases and 148 assertions after the spike28 restore-read hardening. On the disposable host, the first spike28 full regression recorded 43 passes and 7 failure records. The firmware guest did not reach the serial login prompt after restore. The rate/compression and secret-notification tests used an unactivated disk path; they passed when rerun against the valid performance VM after adding an LVM activation and block-device guard. The compression fixture now fills the full disk. The network-drop test initially exposed cleanup-order and trap-state bugs; after fixing those, the backup failed without changing visible points and the retry added one point. A separate privileged-LXC test confirmed that PVE 9.3.1 refuses privileged restores from external backup-provider storage. The full suite has not been rerun after these test fixes, and the firmware boot timeout remains unresolved.
 
-Recorded pve-dev evidence includes local, HTTP, append-only and pinned HTTPS round trips, failure injection, package lifecycle, manual extraction, streaming and deduplication measurements. The latest evidence predates this release candidate package build.
+Recorded pve-dev evidence includes local, HTTP, append-only and pinned HTTPS round trips, package installation, failure injection, manual extraction, streaming and deduplication measurements. Most evidence is from a populated test host, not a clean recovery node.
 
 ## Open release verification items
 
-- Phase 4 is not passed. The full failure matrix has gaps, including the commit-response network loss test being offline-only and several host-loss, cross-host and privilege checks not rerun on current code.
+- Phase 4 is not passed. The current full regression remains incomplete after test-fixture corrections; the firmware guest's post-restore serial login was not confirmed, and a clean second-host and version-matrix run remain outstanding.
 - The fresh-host HTTPS recovery drill is blocked because the former `pve-dr` host is unavailable. The accessible pve-dev has existing fixtures and is not a clean host.
 - The exact candidate package has not yet been installed and exercised on a clean replacement host.
 - Only PVE 9.3.1 / Debian 13 / Restic 0.18.0 has current environment-level compatibility evidence. Other PVE, Restic and storage combinations are unvalidated.

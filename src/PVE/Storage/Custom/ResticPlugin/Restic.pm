@@ -717,11 +717,9 @@ sub find_point {
 }
 
 sub dump_file {
-    my ($scfg, $storeid, $snapid, $path, %opts) = @_;
-    die "bad snapshot id\n" if $snapid !~ m/^[0-9a-f]{8,64}$/;
-    my $out = run($scfg, $storeid, ['dump', $snapid, $path], timeout => 300, %opts);
-    # guest configuration and firewall files are small; a larger manifest entry is not trusted
-    die "$path is too large\n" if length($out) > 1024 * 1024;
+    my ($scfg, $storeid, $snap, $path) = @_;
+    my ($out, $err) = catalogue_file($scfg, $storeid, $snap, $path);
+    die "$err\n" if defined($err);
     return $out;
 }
 
@@ -730,13 +728,27 @@ sub catalogue_file {
     my ($scfg, $storeid, $snap, $path) = @_;
     return (undef, "invalid snapshot ID for $path") if ($snap->{id} // '') !~ /\A[0-9a-f]{64}\z/;
     return (undef, "$path is too large") if snapshot_size($snap) > 1024 * 1024;
-    my ($code, $raw, $err) = run($scfg, $storeid,
-        ['dump', '--no-lock', $snap->{id}, $path], noerr => 1, timeout => 300);
+    my $raw = '';
+    my $limit = 1024 * 1024;
+    my $too_large = 0;
+    my ($code, $ignored_output, $err) = run($scfg, $storeid,
+        ['dump', '--no-lock', $snap->{id}, $path], noerr => 1, timeout => 300,
+        outfunc => sub {
+            my $line = $_[0];
+            my $remaining = $limit + 1 - length($raw);
+            my $line_size = length($line) + 1;
+            if ($line_size > $remaining) {
+                $raw .= substr($line, 0, $remaining) if $remaining > 0;
+                $too_large = 1;
+            } elsif ($remaining > 0) {
+                $raw .= "$line\n";
+            }
+        });
     if ($code) {
         return (undef, "$path missing from snapshot") if $err =~ /not found in snapshot/;
         die "unable to read $path: $err\n";
     }
-    return (undef, "$path is too large") if length($raw) > 1024 * 1024 + 1;
+    return (undef, "$path is too large") if $too_large || length($raw) > $limit + 1;
     return ($raw, undef);
 }
 

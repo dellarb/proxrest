@@ -8,6 +8,8 @@ guard_id "$VM"
 [ "$(qm status "$VM")" = 'status: stopped' ]
 DISK=$(qm config "$VM" | awk -F'[ ,:]+' '$1=="scsi1"{print $3}')
 DEV=$(pvesm path "local-lvm:$DISK")
+lvchange -ay "$(echo "$DEV" | sed 's#/dev/##')" >/dev/null 2>&1 || true
+[ -b "$DEV" ] || { echo "guest disk $DEV is not a block device" >&2; exit 1; }
 W=$(mktemp -d)
 finish() {
   local status=$?
@@ -46,12 +48,18 @@ run() {
 dd if=/dev/urandom of="$DEV" bs=1M count=64 conv=fsync status=none
 run unlimited auto
 run limited-4MiBs auto --bwlimit 4096
-# B: compressible 64 MiB -> stored size depends on compression mode
-python3 - "$DEV" <<'PY'
-import sys
-line = (b'pve-restic compressible fixture line 0123456789abcdef\n') * 20000
-with open(sys.argv[1], 'r+b') as f:
-    f.write((line * 64)[:64 * 1024 * 1024]); f.flush()
+# B: fully compressible guest disk -> stored size depends on compression mode
+python3 - "$DEV" "$(blockdev --getsize64 "$DEV")" <<'PY'
+import os, sys
+pattern = b'pve-restic compressible fixture line 0123456789abcdef\n'
+chunk = (pattern * (1024 * 1024 // len(pattern) + 1))[:1024 * 1024]
+remaining = int(sys.argv[2])
+with open(sys.argv[1], 'r+b', buffering=0) as f:
+    while remaining:
+        block = chunk[:min(len(chunk), remaining)]
+        f.write(block)
+        remaining -= len(block)
+    os.fsync(f.fileno())
 PY
 run compress-off off
 run compress-max max

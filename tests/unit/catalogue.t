@@ -149,9 +149,11 @@ case 'catalogue-validates-manifest-and-config' => sub {
     my $config = "#qmdump#map:scsi0:drive-scsi0:local-lvm:raw:\n#qmdump#map:scsi1:drive-scsi1:local-lvm:raw:\n";
     no warnings 'redefine';
     local *PVE::Storage::Custom::ResticPlugin::Restic::run = sub {
-        my (undef, undef, $args) = @_;
+        my (undef, undef, $args, %opts) = @_;
         return encode_json([@snaps, $commit]) if $args->[0] eq 'snapshots';
-        return (0, $args->[-1] eq '/manifest.json' ? encode_json($m) : $config, '');
+        my $out = $args->[-1] eq '/manifest.json' ? encode_json($m) : $config;
+        $opts{outfunc}->($out) if $opts{outfunc};
+        return (0, $out, '');
     };
     my $catalogue = $R->can('recovery_points');
     my ($points, $rejected) = $catalogue->({}, 'test');

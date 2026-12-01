@@ -46,6 +46,8 @@ record privileged-ct-backup PASS "native snapshot backup committed a discoverabl
 if ! pct restore "$TARGET" "$VOL" --storage local-lvm --unprivileged 0 > "$RESULTS/$NAME.restore" 2>&1; then
   if grep -q 'refusing to restore privileged container backup from external source' "$RESULTS/$NAME.restore"; then
     echo "PVE refuses a native privileged restore from backup-provider storage" >&2
+    record "$NAME-restore-policy" INFO "PVE refused privileged LXC restore from external backup-provider storage"
+    exit 0
   fi
   exit 1
 fi

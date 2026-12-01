@@ -702,7 +702,7 @@ sub archive_get_guest_config {
     my ($self, $volname) = @_;
     my ($p, $m) = $self->point_and_manifest($volname);
     my $c = component_by_name($m, 'config') or die "recovery point has no config component\n";
-    my $raw = RS::dump_file($self->{scfg}, $self->{storeid}, $c->{snapshot_id}, $c->{file});
+    my $raw = RS::dump_file($self->{scfg}, $self->{storeid}, $p->{components}->{config}, $c->{file});
     # Replacement restore keeps the lineage: make sure the CT identity marker
     # travels with the restored config (first backup predates the marker).
     if ($p->{type} eq 'lxc' && ($m->{guest_id_source} // '') eq 'description-marker'
@@ -716,7 +716,7 @@ sub archive_get_firewall_config {
     my ($self, $volname) = @_;
     my ($p, $m) = $self->point_and_manifest($volname);
     my $c = component_by_name($m, 'firewall') or return undef;
-    return RS::dump_file($self->{scfg}, $self->{storeid}, $c->{snapshot_id}, $c->{file});
+    return RS::dump_file($self->{scfg}, $self->{storeid}, $p->{components}->{firewall}, $c->{file});
 }
 
 # restic mount (FUSE) gives PVE a seekable, sized path without staging.
