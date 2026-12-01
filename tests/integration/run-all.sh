@@ -38,6 +38,7 @@ run_case 88-verification-modes.sh
 run_case 89-orphan-cleanup.sh
 run_case 90-privileged-ct.sh
 run_case 91-host-config-export.sh
+run_case 92-hostile-restore-paths.sh
 run_case 93-tls-pinning.sh
 run_case 94-rate-compression.sh
 run_case 95-secrets-notification.sh
