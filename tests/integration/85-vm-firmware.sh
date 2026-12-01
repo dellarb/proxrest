@@ -4,7 +4,7 @@
 ID=9906
 NAME=vm-firmware-and-excluded-volume
 S=restic-local
-IMAGE=${PROXREST_EFI_IMAGE:-/mnt/restic-local/fixtures/debian-13-genericcloud-amd64.qcow2}
+IMAGE=${PROXREST_EFI_IMAGE:-/var/lib/vz/fixtures/debian-13-genericcloud-amd64.qcow2}
 guard_id "$ID"
 [ -s "$IMAGE" ]
 if qm status "$ID" >/dev/null 2>&1 || pct status "$ID" >/dev/null 2>&1; then

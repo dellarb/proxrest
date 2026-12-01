@@ -723,14 +723,18 @@ sub start_mount {
 
     my $pid = fork() // die "fork failed: $!\n";
     if (!$pid) {
-        @ENV{ keys %$env } = values %$env;
-        delete $ENV{RESTIC_PASSWORD};
-        open(STDIN, '<', '/dev/null');
-        open(STDOUT, '>', "$priv/mount.log");
-        open(STDERR, '>&', \*STDOUT);
-        $ENV{PATH} = '/usr/sbin:/usr/bin:/sbin:/bin';
-        exec(map { RS::untaint($_) } ($RS::RESTIC, 'mount', '--allow-other', '--tag', "$RS::APP_TAG,backup:$p->{uuid}", $mnt))
-            or POSIX::_exit(255);
+        # a failure before exec must never return into the PVE worker
+        eval {
+            @ENV{ keys %$env } = values %$env;
+            delete $ENV{RESTIC_PASSWORD};
+            open(STDIN, '<', '/dev/null');
+            open(STDOUT, '>', "$priv/mount.log");
+            open(STDERR, '>&', \*STDOUT);
+            $ENV{PATH} = '/usr/sbin:/usr/bin:/sbin:/bin';
+            exec(map { RS::untaint($_) } ($RS::RESTIC, 'mount', '--allow-other', '--tag', "$RS::APP_TAG,backup:$p->{uuid}", $mnt))
+                or die "exec failed: $!\n";
+        };
+        POSIX::_exit(255);
     }
     $self->{mount} = { pid => $pid, dir => $mnt, priv => $priv, anchor => $anchor };
 
@@ -740,12 +744,15 @@ sub start_mount {
         if (waitpid($pid, WNOHANG) != 0) {
             my $log = eval { PVE::Tools::file_get_contents("$priv/mount.log", 8192) } // '';
             delete $self->{mount};
+            remove_tree($priv);
             die "restic mount exited early: " . RS::redact($log) . "\n";
         }
         usleep(250_000);
     }
-    die "restic mount did not expose the recovery point in time\n"
-        if grep { !-d "$mnt/ids/" . substr($_, 0, 8) } @snapids;
+    if (grep { !-d "$mnt/ids/" . substr($_, 0, 8) } @snapids) {
+        $self->stop_mount();
+        die "restic mount did not expose the recovery point in time\n";
+    }
     return $self->{mount};
 }
 
@@ -794,7 +801,8 @@ sub restore_vm_init {
 sub restore_vm_volume_init {
     my ($self, $volname, $device_name, $info) = @_;
     my ($p, $m) = $self->point_and_manifest($volname);
-    my ($c) = grep { ($_->{device} // '') eq $device_name } @{ $m->{components} };
+    # only disk components may supply a disk: a config or firewall component must never shadow one
+    my ($c) = grep { ($_->{role} // '') eq 'disk' && ($_->{device} // '') eq $device_name } @{ $m->{components} };
     die "no disk component for device '$device_name'\n" if !$c;
     return { 'qemu-img-path' => $self->component_path($c) };
 }
@@ -804,6 +812,8 @@ sub restore_vm_volume_cleanup { return }
 sub restore_vm_cleanup {
     my ($self, $volname) = @_;
     $self->stop_mount();
+    # a killed mount leaves its read lock behind; clear it now, not at the next backup
+    $self->release_stale_locks();
     return;
 }
 
@@ -820,6 +830,7 @@ sub restore_container_init {
 sub restore_container_cleanup {
     my ($self, $volname, @rest) = @_;
     $self->stop_mount();
+    $self->release_stale_locks();
     return;
 }
 
