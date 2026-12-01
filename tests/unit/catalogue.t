@@ -156,6 +156,8 @@ case 'catalogue-validates-manifest-and-config' => sub {
     my $catalogue = $R->can('recovery_points');
     my ($points, $rejected) = $catalogue->({}, 'test');
     is(scalar(@$points), 1, 'copied recovery point still discoverable');
+    my ($hidden) = $catalogue->({}, 'test', namespace => 'other-host');
+    is(scalar(@$hidden), 0, 'optional browse filter hides other namespaces');
     is($points->[0]{manifest}{components}[0]{snapshot_id}, $snaps[0]{id}, 'restore uses current snapshot ID');
     $m->{guest_id_source} = 'pve-uid';
     ($points, $rejected) = $catalogue->({}, 'test');

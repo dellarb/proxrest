@@ -581,6 +581,9 @@ sub recovery_points {
     my ($points, $rejected, $incomplete) = group_points($snaps);
     my @valid;
     for my $p (@$points) {
+        next if defined($opts{namespace}) && $p->{ns} ne $opts{namespace};
+        next if defined($opts{vmid}) && $p->{vmid} != $opts{vmid};
+        next if defined($opts{type}) && $p->{type} ne $opts{type};
         my ($manifest, $error) = validate_point($scfg, $storeid, $p);
         if ($error) {
             push @$rejected, { uuid => $p->{uuid}, reason => $error };

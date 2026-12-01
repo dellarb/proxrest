@@ -32,6 +32,7 @@ sub plugindata {
         'sensitive-properties' => { password => 1, 'restic-password' => 1 },
         'advanced-properties' => {
             'restic-verify' => 1, 'restic-compression' => 1, 'restic-extra-tags' => 1,
+            'restic-list-namespace' => 1,
             namespace => 1, shared => 1,
         },
     };
@@ -75,6 +76,11 @@ sub properties {
             enum => ['auto', 'off', 'max'],
             default => 'auto',
         },
+        'restic-list-namespace' => {
+            title => "Browse namespace",
+            description => "Show only this namespace in the native backup list. Leave empty to show all.",
+            type => 'string',
+        },
         'restic-extra-tags' => {
             description => "Additional restic tags for every snapshot (separated by ';').",
             type => 'string',
@@ -92,6 +98,7 @@ sub options {
         'restic-verify' => { optional => 1 },
         'restic-compression' => { optional => 1 },
         'restic-extra-tags' => { optional => 1 },
+        'restic-list-namespace' => { optional => 1 },
         namespace => { optional => 1 },
         username => { optional => 1 },
         password => { optional => 1 },
@@ -110,6 +117,8 @@ sub options {
 sub check_settings {
     my ($scfg) = @_;
     RS::check_value('namespace', $scfg->{namespace}) if defined($scfg->{namespace});
+    RS::check_value('browse namespace', $scfg->{'restic-list-namespace'})
+        if defined($scfg->{'restic-list-namespace'});
     RS::check_value('extra tag', $_) for @{ RS::extra_tags($scfg) };
 }
 
@@ -200,15 +209,10 @@ sub list_volumes {
     my ($class, $storeid, $scfg, $vmid, $content_types) = @_;
     return [] if !grep { $_ eq 'backup' } @$content_types;
 
-    # Discovery deliberately covers all namespaces in the repository, so a new
-    # host sees historical backups of other hosts / deleted guests.
-    my ($points) = RS::recovery_points($scfg, $storeid);
-    my $res = [];
-    for my $p (@$points) {
-        next if defined($vmid) && $p->{vmid} != $vmid;
-        push @$res, point_info($storeid, $p);
-    }
-    return $res;
+    # The write namespace must never filter discovery on a fresh host.
+    my ($points) = RS::recovery_points($scfg, $storeid,
+        vmid => $vmid, namespace => $scfg->{'restic-list-namespace'});
+    return [map { point_info($storeid, $_) } @$points];
 }
 
 sub volume_size_info {
@@ -243,9 +247,10 @@ sub forget_point {
     # restic forget can exit 0 although the backend refused the removal (e.g. an
     # append-only server answering 403) - verify before touching components.
     my $left = RS::list_snapshots($scfg, $storeid, $p->{uuid});
-    die "commit $p->{commit}->{id} still present after forget - backend refused deletion?"
-        . " components left untouched\n"
-        if grep { $_->{id} eq $p->{commit}->{id} } @$left;
+    die "a commit for $p->{uuid} remains after forget; components left untouched\n"
+        if grep {
+            $_->{id} eq $p->{commit}->{id} || grep { $_ eq 'component:commit' } @{ $_->{tags} // [] }
+        } @$left;
     $logfunc->('info', "removed commit $p->{commit}->{id} of recovery point $p->{uuid}");
     my @ids = sort map { $_->{id} } values %{ $p->{components} };
     RS::run($scfg, $storeid, ['forget', @ids]) if @ids;
@@ -269,16 +274,13 @@ sub prune_backups {
     my ($class, $scfg, $storeid, $keep, $vmid, $type, $dryrun, $logfunc) = @_;
     $logfunc //= sub { print "$_[1]\n" };
 
-    my ($points) = RS::recovery_points($scfg, $storeid);
     my $ns = $scfg->{namespace} // PVE::INotify::nodename();
+    my ($points) = RS::recovery_points($scfg, $storeid, namespace => $ns, vmid => $vmid, type => $type);
 
-    # retention is scoped to this storage's namespace and a guest lineage
+    # A guest can retain its identity when restored to a different VMID.
     my %groups;
     for my $p (@$points) {
-        next if $p->{ns} ne $ns;
-        next if defined($vmid) && $p->{vmid} != $vmid;
-        next if defined($type) && $p->{type} ne $type;
-        push @{ $groups{"$p->{type}/$p->{vmid}/$p->{guest}"} }, {
+        push @{ $groups{"$p->{type}/$p->{guest}"} }, {
             volid => "$storeid:$p->{volname}",
             ctime => $p->{ctime},
             vmid => $p->{vmid},

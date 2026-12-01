@@ -29,7 +29,8 @@ storage. For VM backups, enable **Fleecing** in the job's advanced options
 and select a suitable local storage for the write cache.
 
 The write namespace defaults to this host's name. The **Backups** view
-includes all namespaces. Restored guests keep their identity. Check the
+includes all namespaces by default. Set **Browse namespace** to restrict the native list without
+changing the write namespace. Restored guests keep their identity. Check the
 bridges and storage referenced in the guest configuration before starting it.
 
 ## B. Without the plugin (stock restic only)
