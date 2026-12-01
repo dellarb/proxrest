@@ -1,0 +1,60 @@
+#!/usr/bin/perl
+use strict;
+use warnings;
+use FindBin;
+use lib "$FindBin::Bin/../support";
+use ProxTest;
+
+BEGIN {
+    $PVE::BackupProvider::Plugin::Base::VERSION = 1;
+    $INC{'PVE/BackupProvider/Plugin/Base.pm'} = 1;
+    $INC{'PVE/INotify.pm'} = 1;
+}
+use PVE::Storage::Custom::ResticPlugin::Provider;
+
+my $P = 'PVE::Storage::Custom::ResticPlugin::Provider';
+sub provider {
+    my ($mode) = @_;
+    my $p = $P->new(undef, { 'restic-verify' => $mode, 'restic-compression' => 'max' }, 'test', sub {});
+    $p->{backup} = { node => 'node', ns => 'test', type => 'qemu', vmid => 100,
+        guest => 'guest', uuid => '11111111-1111-4111-8111-111111111111', components => [] };
+    return $p;
+}
+
+case 'backup-options' => sub {
+    my $p = provider('basic');
+    is_deeply([$p->common_backup_args({ 'bandwidth-limit' => 1048576 })],
+        ['--json', '--host', 'node', '--limit-upload', 1024, '--compression', 'max'],
+        'PVE bytes per second become Restic KiB per second with native compression');
+};
+
+case 'partial-source-rejected-in-both-modes' => sub {
+    no warnings 'redefine';
+    local *PVE::Storage::Custom::ResticPlugin::Provider::run_restic = sub { return (3, '', 'partial source read') };
+    local *PVE::Storage::Custom::ResticPlugin::Provider::release_stale_locks = sub {};
+    for my $mode (qw(basic enhanced)) {
+        my $p = provider($mode);
+        my $ok = eval { $p->backup_stream('config', 'config', 'data', 4, {}); 1 };
+        ok(!$ok, "$mode rejects Restic partial source read");
+        like($@, qr/partial source read/, "$mode reports the cause");
+        is(scalar(@{ $p->{backup}->{components} }), 0, "$mode records no successful component");
+    }
+};
+
+case 'enhanced-reads-guest-configuration' => sub {
+    no warnings 'redefine';
+    my $snapshot = { id => 'a' x 64, tags => ['component:config',
+        'backup:11111111-1111-4111-8111-111111111111'], summary => { total_bytes_processed => 4 } };
+    my $readback = "test\n";
+    local *PVE::Storage::Custom::ResticPlugin::Restic::list_snapshots = sub { return [$snapshot] };
+    local *PVE::Storage::Custom::ResticPlugin::Restic::catalogue_file = sub { return ($readback, undef) };
+    my $p = provider('enhanced');
+    $p->{backup}->{expected_config} = 'test';
+    $p->{backup}->{components} = [{ name => 'config', file => '/qemu-server.conf',
+        snapshot_id => $snapshot->{id}, size => 4 }];
+    ok(eval { $p->verify_components(); 1 }, 'matching guest configuration is read before commit');
+    $p->{backup}->{expected_config} = 'test';
+    $readback = "changed\n";
+    ok(!eval { $p->verify_components(); 1 }, 'different guest configuration blocks commit');
+    like($@, qr/guest configuration mismatch/, 'mismatch is reported');
+};

@@ -283,6 +283,7 @@ sub backup_config_components {
     my $b = $self->{backup};
     my $cfgname = $b->{type} eq 'qemu' ? 'qemu-server.conf' : 'pct.conf';
     $self->backup_stream('config', $cfgname, $guest_config, length($guest_config), {});
+    $b->{expected_config} = $guest_config if $self->verify_mode() eq 'enhanced';
     if (defined($firewall_config) && length($firewall_config)) {
         $self->backup_stream('firewall', 'firewall.conf', $firewall_config,
             length($firewall_config), {});
@@ -298,6 +299,7 @@ sub verify_components {
     my $snaps = RS::list_snapshots($self->{scfg}, $self->{storeid},
         $b->{uuid});
     my %by_id = map { $_->{id} => $_ } @$snaps;
+    my $verified_config = 0;
     for my $c (@{ $b->{components} }) {
         my $s = $by_id{ $c->{snapshot_id} }
             or die "verification: component '$c->{name}' snapshot not found in repository\n";
@@ -307,7 +309,17 @@ sub verify_components {
         my $sz = RS::snapshot_size($s);
         die "verification: component '$c->{name}' size mismatch ($sz vs $c->{size})\n"
             if $sz && $sz != $c->{size};
+        if ($c->{name} eq 'config') {
+            my ($config, $error) = RS::catalogue_file($self->{scfg}, $self->{storeid}, $s, $c->{file});
+            die "verification: cannot read guest configuration: $error\n" if defined($error);
+            my $expected = $b->{expected_config};
+            die "verification: guest configuration mismatch\n"
+                if !defined($expected) || ($config ne $expected && $config ne "$expected\n");
+            delete $b->{expected_config};
+            $verified_config = 1;
+        }
     }
+    die "verification: missing guest configuration\n" if !$verified_config;
     $self->log('info', sprintf("enhanced verification of %d components ok (%ds)",
         scalar(@{ $b->{components} }), time() - $t0));
 }

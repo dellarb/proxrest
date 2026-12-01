@@ -43,4 +43,16 @@ for mode in structural sample full; do
 done
 if pve-restic check "$S" --no-lock > "$RESULTS/$NAME.rejected" 2>&1; then exit 1; fi
 grep -q 'unsupported check option' "$RESULTS/$NAME.rejected"
-record "$NAME" PASS "structural, sample and full checks succeeded; unsupported option rejected"
+PACK=$(find "$W/repo/test/data" -type f -print -quit)
+[ -n "$PACK" ]
+python3 - "$PACK" <<'PY'
+import sys
+with open(sys.argv[1], 'r+b') as pack:
+    byte = pack.read(1)
+    assert byte
+    pack.seek(0)
+    pack.write(bytes([byte[0] ^ 1]))
+PY
+if pve-restic check "$S" --read-data > "$RESULTS/$NAME.corrupt" 2>&1; then exit 1; fi
+grep -qiE 'error|invalid|corrupt' "$RESULTS/$NAME.corrupt"
+record "$NAME" PASS "structural, sample and full checks succeeded; unsupported option and corrupt pack rejected"

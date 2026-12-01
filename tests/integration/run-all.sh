@@ -33,6 +33,7 @@ run_case 84-tls-rejection.sh
 run_case 85-vm-firmware.sh
 run_case 86-repository-copy.sh
 run_case 87-check-modes.sh
+run_case 88-verification-modes.sh
 for id in "${targets[@]}"; do
   destroy_guest "$id" >/dev/null 2>&1 || record "cleanup-$id" FAIL "could not remove test guest"
 done

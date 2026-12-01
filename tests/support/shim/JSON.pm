@@ -3,4 +3,6 @@ use strict; use warnings;
 use JSON::PP ();
 our @ISA = ('JSON::PP');
 sub import { my $c = caller; no strict 'refs'; *{"${c}::$_"} = \&{"JSON::PP::$_"} for qw(encode_json decode_json) }
+sub true () { JSON::PP::true() }
+sub false () { JSON::PP::false() }
 1;
