@@ -91,4 +91,6 @@ restic_env() {
   user=$(awk -v s="restic: $s" '$0==s{f=1;next} /^[a-z]+: /{f=0} f&&$1=="username"{print $2}' /etc/pve/storage.cfg)
   export RESTIC_REPOSITORY=$repo RESTIC_PASSWORD_FILE=/etc/pve/priv/storage/$s.restic-pw RESTIC_CACHE_DIR=/var/cache/pve-restic/$s
   if [ -n "$user" ]; then export RESTIC_REST_USERNAME=$user; RESTIC_REST_PASSWORD=$(cat "/etc/pve/priv/storage/$s.rest-pw"); export RESTIC_REST_PASSWORD; fi
+  # Pinned HTTPS endpoints (restic-fingerprint) need the stored certificate as the only trusted CA.
+  if [ -f "/etc/pve/priv/storage/$s.ca.pem" ]; then export RESTIC_CACERT=/etc/pve/priv/storage/$s.ca.pem; fi
 }
