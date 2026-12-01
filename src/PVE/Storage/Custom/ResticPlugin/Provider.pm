@@ -184,6 +184,57 @@ sub parse_summary {
     return $summary;
 }
 
+# Clear a lock left by a restic process that was killed or failed. Never fatal: the
+# original backup error is what the operator needs to see.
+sub release_stale_locks {
+    my ($self) = @_;
+    eval {
+        RS::clear_stale_locks($self->{scfg}, $self->{storeid}, sub { $self->log(@_) });
+        1;
+    } or $self->log('warn', "lock cleanup skipped: " . ($@ =~ s/\s+$//r));
+    return;
+}
+
+# Pass an interrupt on to restic (our children) so it can release its repository lock, and
+# wait for it to exit. Zombies count as exited.
+sub child_pids {
+    my ($ppid) = @_;
+    my @pids;
+    opendir(my $dh, '/proc') or return ();
+    # PIDs from /proc are tainted (PVE runs with -T): untaint by matching the digits
+    for my $raw (readdir($dh)) {
+        next if $raw !~ /^(\d+)$/;
+        my $e = $1;
+        open(my $fh, '<', "/proc/$e/stat") or next;
+        my $stat = <$fh> // '';
+        close($fh);
+        my ($state, $pp) = $stat =~ m/\)\s+(\S)\s+(\d+)/;
+        push @pids, $e if defined($pp) && $pp == $ppid && ($state // '') ne 'Z';
+    }
+    closedir($dh);
+    return @pids;
+}
+
+sub interrupt_children {
+    my @kids = child_pids($$);
+    kill('INT', @kids) if @kids;
+    for (1 .. 200) { # up to 20 s for restic to unlock and exit
+        last if !grep { my $st = child_state($_); $st ne 'gone' && $st ne 'Z' } @kids;
+        usleep(100_000);
+    }
+    return;
+}
+
+sub child_state {
+    my ($pid) = @_;
+    ($pid) = $pid =~ /^(\d+)$/ or return 'gone';
+    open(my $fh, '<', "/proc/$pid/stat") or return 'gone';
+    my $stat = <$fh> // '';
+    close($fh);
+    my ($state) = $stat =~ m/\)\s+(\S)/;
+    return $state // 'gone';
+}
+
 # Back up one stream from stdin (string or '<&FD') as a component snapshot.
 sub backup_stream {
     my ($self, $component, $filename, $input, $expected_size, $info) = @_;
@@ -192,7 +243,15 @@ sub backup_stream {
         $self->common_backup_args($info), $self->component_tags($component));
 
     my $t0 = time();
-    my ($code, $out, $err) = $self->run_restic(\@args, input => $input, noerr => 1);
+    my ($code, $out, $err);
+    eval { ($code, $out, $err) = $self->run_restic(\@args, input => $input, noerr => 1); 1 } or do {
+        my $e = $@;
+        $self->release_stale_locks();
+        die $e;
+    };
+    if ($code != 0) {
+        $self->release_stale_locks();
+    }
     die "component '$component': restic reported partial source read (exit 3) - failing\n"
         if $code == 3;
     die "component '$component': restic backup failed (exit $code): $err\n" if $code != 0;
@@ -381,7 +440,7 @@ sub backup_container_prepare {
     if (!$pid) {
         my $rc = 1;
         eval {
-            $SIG{TERM} = $SIG{INT} = sub { die "worker interrupted\n" };
+            $SIG{TERM} = $SIG{INT} = sub { interrupt_children(); die "worker interrupted\n" };
             $self->ct_worker($info);
             $rc = 0;
         };
@@ -542,7 +601,7 @@ sub backup_cleanup {
     if (my $pid = delete $self->{ct_worker}) {
         if (waitpid($pid, WNOHANG) == 0) {
             kill('TERM', $pid);
-            for (1 .. 50) { last if waitpid($pid, WNOHANG) != 0; usleep(100_000) }
+            for (1 .. 300) { last if waitpid($pid, WNOHANG) != 0; usleep(100_000) } # worker waits up to 20 s for restic
             if (waitpid($pid, WNOHANG) == 0) { kill('KILL', $pid); waitpid($pid, 0); }
         }
         my $wd = $self->workdir();

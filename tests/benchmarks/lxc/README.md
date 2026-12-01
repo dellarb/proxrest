@@ -17,10 +17,11 @@ Reserved VMIDs: 9950 (benchmark guest), 9951 (restore target), 9952 (clone for L
 ## Procedure
 
 ```sh
-# storage: dedicated restic storage with an empty repository (L01 aborts otherwise)
-export PVE_ASKPASS=/path/to/helper-that-prints-the-root-password   # never commit this
+# access: SSH key only (PVE_KEY, default ~/.ssh/pve-dev-bench). No password is used anywhere, and
+# scripts refuse to run under shell tracing (bash -x / set -x) so arguments cannot be echoed.
 tests/benchmarks/lxc/run-remote.sh push
-tests/benchmarks/lxc/run-remote.sh start restic-bench            # all scenarios, in order
+tests/benchmarks/lxc/run-remote.sh start restic-bench            # one storage, all scenarios
+tests/benchmarks/lxc/run-remote.sh matrix                        # A/B: baseline vs sorted, 3 repeats
 tests/benchmarks/lxc/run-remote.sh status                        # poll
 tests/benchmarks/lxc/run-remote.sh fetch tests/results/lxc-benchmark.jsonl
 python3 tests/benchmarks/lxc/summarize.py

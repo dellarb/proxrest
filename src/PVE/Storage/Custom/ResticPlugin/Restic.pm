@@ -11,6 +11,7 @@ use Fcntl qw(:DEFAULT :mode);
 use File::Temp;
 use JSON;
 use POSIX qw(strftime);
+use Sys::Hostname qw(hostname);
 
 use PVE::Tools qw(run_command file_read_firstline);
 
@@ -247,6 +248,8 @@ sub run {
     }
     die "$storeid: repository mount changed while running restic\n"
         if defined($mountpoint) && (mountpoints()->{$mountpoint} // '') ne $mount_id;
+    # exit 11: name the holders so the operator can see what blocks the repository
+    $err .= lock_summary($scfg, $storeid) if $code == 11 && !$opts{noerr} && $args->[0] ne 'unlock';
     if ($code != 0 && !$opts{noerr}) {
         my $why = $EXIT{$code} // "exit code $code";
         my $tail = $err;
@@ -255,6 +258,75 @@ sub run {
         die "restic $args->[0] failed ($why): $tail\n";
     }
     return wantarray ? ($code, $out, $err) : $out;
+}
+
+# ---------- repository locks ----------
+# restic records each lock holder as JSON (hostname, pid, time, exclusive). Holders are only
+# classified here; nothing is removed by this code path except through `restic unlock`, which
+# (without --remove-all) removes exactly the locks restic itself considers stale.
+#   stale   same host, pid no longer running (left by a killed process)
+#   active  same host, pid running (another operation: never touched)
+#   remote  recorded by another host (cannot be checked here: reported, never removed)
+sub classify_lock {
+    my ($lock, $localhost, $alive) = @_;
+    return 'remote' if ($lock->{hostname} // '') ne $localhost;
+    return 'unknown' if !defined($lock->{pid}) || $lock->{pid} !~ m/^\d+$/;
+    return $alive->($lock->{pid}) ? 'active' : 'stale';
+}
+
+sub pid_alive {
+    my ($pid) = @_;
+    # tainted input (lock JSON, /proc): kill() refuses it under -T, so untaint digits only
+    ($pid) = ($pid // '') =~ /^(\d+)$/ or return 0;
+    return 1 if kill(0, $pid) || $!{EPERM};
+    return 0;
+}
+
+sub lock_holders {
+    my ($scfg, $storeid) = @_;
+    my $ids = eval { run($scfg, $storeid, ['list', 'locks', '--no-lock'], noerr => 1, timeout => 60) } // '';
+    my @holders;
+    for my $id (grep { m/^[0-9a-f]{64}$/ } split(/\n/, $ids)) {
+        my $raw = eval { run($scfg, $storeid, ['cat', 'lock', '--no-lock', $id], noerr => 1, timeout => 60) };
+        my $l = defined($raw) ? (eval { decode_json($raw) }) : undef;
+        next if ref($l) ne 'HASH';
+        push @holders, { %$l, id => $id, state => classify_lock($l, hostname(), \&pid_alive) };
+    }
+    return @holders;
+}
+
+# One line per holder, for error messages (ids shortened, no credentials involved).
+sub lock_summary {
+    my ($scfg, $storeid) = @_;
+    my @h = eval { lock_holders($scfg, $storeid) };
+    return join('', map {
+        sprintf("\n  lock %s: %s%s, pid %s on %s since %s", substr($_->{id}, 0, 8), $_->{state},
+            $_->{exclusive} ? ' (exclusive)' : '', $_->{pid} // '?', $_->{hostname} // '?', $_->{time} // '?')
+    } @h);
+}
+
+# Report every holder and remove stale ones with `restic unlock` (never --remove-all).
+# Returns the number of stale locks found. $logfunc->(level, message).
+sub clear_stale_locks {
+    my ($scfg, $storeid, $logfunc) = @_;
+    my @holders = eval { lock_holders($scfg, $storeid) };
+    for my $h (@holders) {
+        $logfunc->($h->{state} eq 'stale' ? 'warn' : 'info', sprintf(
+            "repository lock %s: %s%s by pid %s on %s since %s", substr($h->{id}, 0, 8), $h->{state},
+            $h->{exclusive} ? ' (exclusive)' : '', $h->{pid} // '?', $h->{hostname} // '?', $h->{time} // '?'));
+    }
+    my $stale = grep { $_->{state} eq 'stale' } @holders;
+    return 0 if !$stale;
+    my ($code, undef, $err) = eval { run($scfg, $storeid, ['unlock'], noerr => 1, timeout => 120) };
+    if (defined($code) && $code == 0) {
+        $logfunc->('warn', "removed $stale stale repository lock(s) left by an interrupted process");
+    } else {
+        my $why = $err // $@ // '';
+        $why =~ s/\s+$//;
+        $why = (split(/\n/, $why))[-1] // '';
+        $logfunc->('err', "stale repository lock(s) not removed ($why); an operator with delete access must run 'restic unlock'");
+    }
+    return $stale;
 }
 
 # Probe the repository and classify the result. Never initializes anything.

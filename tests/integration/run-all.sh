@@ -23,6 +23,7 @@ done
 run_case 30-failures.sh restic-rest
 pve-restic unlock restic-rest >/dev/null 2>&1 || record stale-lock-cleanup FAIL "could not unlock restic-rest"
 run_case 35-mount-loss.sh
+run_case 36-stale-locks.sh
 run_case 40-retention.sh
 run_case 50-restore-variants.sh
 run_case 60-staging.sh

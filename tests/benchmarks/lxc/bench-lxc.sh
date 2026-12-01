@@ -9,6 +9,9 @@
 # Output: $RESULTS/bench.jsonl (one JSON object per measurement). Payload, sizes and manifests stay on the host.
 # The guest is BCT (9950); clone CLONE (9952) and restore target RCT (9951) are reserved test VMIDs.
 set -uo pipefail
+# Shell tracing (bash -x / set -x) prints every command line, including secrets passed as arguments.
+# This harness never needs credentials, but refuse to run traced so that cannot change silently.
+case $- in *x*) echo "refusing to run with shell tracing enabled (bash -x / set -x)" >&2; exit 5 ;; esac
 HERE=$(cd "$(dirname "$0")" && pwd)
 export RESULTS=${RESULTS:-/root/pve-restic-bench/out}
 . "$HERE/lib.sh"           # marker check, guard_id, destroy_guest, ct_manifest, newest_volid (sets -euo)
@@ -61,7 +64,7 @@ for a in sys.argv[1:]:
         try: v = conv(v); break
         except ValueError: pass
     d[k] = v
-print(json.dumps(d))' "$@" >> "$JSONL"
+print(json.dumps(d))' "$@" impl="${IMPL:-A-tar}" rep="${REP:-0}" >> "$JSONL"
 }
 
 mount_rootfs() { pct mount "$BCT" >/dev/null; }
@@ -239,6 +242,15 @@ restore_check() {
     fidelity_differs="${diffs:-none}" starts="$starts" volid="$volid"
   destroy_guest "$RCT"
 }
+
+# ---- compatibility mode ----
+# COMPAT_DIR=<run dir>: restore that run's L01/L10 points with the currently installed plugin and
+# compare them with the manifests recorded by that run. Writes compat.jsonl, changes nothing else.
+if [ -n "${COMPAT_DIR:-}" ]; then
+  OUT=$COMPAT_DIR; JSONL=$RESULTS/compat.jsonl; mkdir -p "$RESULTS"
+  for scn in L01 L10; do restore_check "$scn"; done
+  exit 0
+fi
 
 # ---- main ----
 if [ "${SKIP_DESTROY:-0}" != 1 ] || ! pct status "$BCT" >/dev/null 2>&1; then
