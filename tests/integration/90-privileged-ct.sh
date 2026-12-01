@@ -39,6 +39,12 @@ pct create "$SOURCE" "$TEMPLATE" --hostname restic-privileged-fixture --unprivil
 pct start "$SOURCE"
 # Fail closed: PVE cannot natively restore a privileged container from provider storage, so the
 # backup must be refused up front and publish nothing.
+restic_env restic-local
+snapshot_ids() {
+  restic snapshots --no-lock --tag "pve-restic,vmid:$SOURCE" --json |
+    python3 -c 'import json,sys; print("\n".join(sorted(s["id"] for s in json.load(sys.stdin))))'
+}
+snapshot_ids > "$RESULTS/$NAME.snapshots-before"
 before=$(pvesm list restic-local --vmid "$SOURCE" | awk 'NR>1' | wc -l)
 if vzdump "$SOURCE" --storage restic-local --mode snapshot > "$RESULTS/$NAME.backup" 2>&1; then
   echo "privileged container backup unexpectedly succeeded" >&2
@@ -47,6 +53,6 @@ fi
 grep -q 'is privileged' "$RESULTS/$NAME.backup"
 after=$(pvesm list restic-local --vmid "$SOURCE" | awk 'NR>1' | wc -l)
 [ "$before" = "$after" ]
-restic_env restic-local
-[ "$(restic snapshots --no-lock --tag "pve-restic,vmid:$SOURCE" --json | python3 -c 'import json,sys;print(len(json.load(sys.stdin)))')" = 0 ]
+snapshot_ids > "$RESULTS/$NAME.snapshots-after"
+cmp "$RESULTS/$NAME.snapshots-before" "$RESULTS/$NAME.snapshots-after"
 record "$NAME" PASS "privileged container backup refused with explanation; no recovery point or component snapshot published"

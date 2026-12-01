@@ -67,6 +67,6 @@ python3 - "$RESULTS/$NAME.summary" <<'PY'
 import re, sys
 r = {m.group(1): (int(m.group(2)), int(m.group(3))) for m in re.finditer(r'^(\S+) seconds=(\d+) repo_data_bytes=(\d+)', open(sys.argv[1]).read(), re.M)}
 assert r['limited-4MiBs'][0] >= r['unlimited'][0] + 8, r      # 64 MiB at 4 MiB/s needs >= ~16 s
-assert r['compress-max'][1] * 3 < r['compress-off'][1], r     # compressible data shrinks clearly
+assert r['compress-max'][1] * 2 < r['compress-off'][1], r     # the other guest disk also contributes data
 PY
 record "$NAME" PASS "$(tr '\n' ';' < "$RESULTS/$NAME.summary")"
