@@ -67,6 +67,7 @@ newest_volid() {
 # metadata+content manifest of a container filesystem (container perspective)
 ct_manifest() (
   local id=$1 out=$2
+  export LC_ALL=C
   pct mount "$id" >/dev/null
   trap 'pct unmount "$id" >/dev/null' EXIT
   local root=/var/lib/lxc/$id/rootfs

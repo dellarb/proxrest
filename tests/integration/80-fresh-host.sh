@@ -6,6 +6,7 @@
 S=restic-dr
 VM_TARGET=9961
 CT_TARGET=9962
+BOOT_TIMEOUT=${PROXREST_BOOT_TIMEOUT:-400}
 SOURCE=pve-dev
 REPO=rest:http://backup.example.net:8000/backups/proxrest
 VM_UUID=06d18b99-776f-4728-90c3-e3f52227ee1f
@@ -23,6 +24,7 @@ finish() {
   exit "$status"
 }
 trap finish EXIT
+[[ "$BOOT_TIMEOUT" =~ ^[1-9][0-9]{0,3}$ ]] || fail "invalid boot timeout"
 
 for f in vm-scsi1.sha256 ct.meta ct.sums ct.xattr ct.acl ct.hardlinks; do
   [ -s "$FIX/$f" ] || fail "baseline missing: $FIX/$f"
@@ -99,7 +101,7 @@ E0=$(restic dump --no-lock "$BOOT_DISK" /drive-scsi0.raw | sha256sum | cut -d' '
 [ "$(vm_disk_sum "$VM_TARGET" scsi1)" = "$(cat "$FIX/vm-scsi1.sha256")" ] || fail "VM data disk differs from fixture"
 RUNNING_VM=1
 qm start "$VM_TARGET"
-wait_boot "$VM_TARGET" 400 'login:'
+wait_boot "$VM_TARGET" "$BOOT_TIMEOUT" 'login:'
 qm status "$VM_TARGET" | grep -qx 'status: running'
 qm stop "$VM_TARGET"
 RUNNING_VM=0
