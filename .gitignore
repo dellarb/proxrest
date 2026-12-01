@@ -1,1 +1,13 @@
 build/
+
+# State, progress and research artifacts are kept outside the repo (see AGENTS.md, ../docs/).
+# These guard against re-adding them by accident.
+docs/progress.md
+docs/decisions.md
+docs/plan.md
+docs/spike.md
+docs/phase*-gate.md
+docs/spikes/
+docs/evidence/
+docs/*.png
+tests/results/

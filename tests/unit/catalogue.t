@@ -132,7 +132,7 @@ case 'inconsistent-component-metadata' => sub {
 
 case 'catalogue-validates-manifest-and-config' => sub {
     local $/;
-    open my $sample, '<', "$FindBin::Bin/../results/sample-manifest-qemu.json" or die $!;
+    open my $sample, '<', "$FindBin::Bin/../fixtures/sample-manifest-qemu.json" or die $!;
     my $m = decode_json(<$sample>);
     my @components = @{ $m->{components} };
     my %identity = (ns => $m->{namespace}, guest => $m->{guest_id}, name => $m->{name}, vmid => $m->{vmid});

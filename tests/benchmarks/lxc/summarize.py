@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Summarise tests/results/lxc-benchmark.jsonl as Markdown.
+"""Summarise results/lxc-benchmark.jsonl as Markdown.
 
 Backup records are grouped by (implementation, scenario); numeric metrics are reported as the
 median over repeats (rep field). Records without an implementation label (single runs) are
@@ -8,13 +8,17 @@ grouped under 'A-tar'. Only values present in the JSONL are printed; nothing is 
 usage: summarize.py [path/to/lxc-benchmark.jsonl]
 """
 import json
+import os
 import statistics
 import sys
 from collections import defaultdict
 from pathlib import Path
 
-path = Path(sys.argv[1] if len(sys.argv) > 1 else
-            Path(__file__).resolve().parents[2] / "results" / "lxc-benchmark.jsonl")
+# Raw benchmark results are project state and are kept outside the repo, in the project's
+# top-level docs/ directory. Pass the file explicitly, or point PROXREST_RESULTS at that directory.
+_default = Path(os.environ.get("PROXREST_RESULTS",
+                               Path(__file__).resolve().parents[4] / "docs" / "results"))
+path = Path(sys.argv[1] if len(sys.argv) > 1 else _default / "lxc-benchmark.jsonl")
 rows = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
 
 SCEN_ORDER = ["L01", "L02", "L02w", "L03", "L04", "L05", "L06", "L07", "L08", "L09", "L10", "L11", "L12"]

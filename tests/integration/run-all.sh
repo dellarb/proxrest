@@ -1,7 +1,8 @@
 #!/bin/bash
 # Full single-host spike regression. Run ON the disposable PVE host as root:
 #   RESULTS=/root/spike-results bash tests/integration/run-all.sh
-# Prereqs: /etc/pve-restic-disposable marker, storages restic-local/-rest/-remote (see docs/test-runbook.md),
+# Prereqs: /etc/pve-restic-disposable marker, storages restic-local/-rest/-remote
+# (spike runbook is kept outside the repo: ../docs/progress.md and ../docs/spike.md),
 # fixtures from 01-fixtures.sh (VM 9901, CT 9902).
 D=$(dirname "$0")
 . "$D/lib.sh"
@@ -38,6 +39,7 @@ run_case 89-orphan-cleanup.sh
 run_case 91-host-config-export.sh
 run_case 93-tls-pinning.sh
 run_case 94-rate-compression.sh
+run_case 95-secrets-notification.sh
 for id in "${targets[@]}"; do
   destroy_guest "$id" >/dev/null 2>&1 || record "cleanup-$id" FAIL "could not remove test guest"
 done

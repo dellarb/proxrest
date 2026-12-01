@@ -49,11 +49,22 @@ if pve-restic prune "$S" --apply --yes > "$RESULTS/$NAME.appendonly-prune" 2>&1;
 [ "$(count)" = 3 ]
 pvesm set "$S" --delete restic-append-only
 
+# an active writer (repository lock) blocks removal
+(sleep 20 | restic backup --stdin --stdin-filename holder --tag lock-holder >/dev/null 2>&1) &
+HOLDER=$!
+for _ in $(seq 1 40); do [ -n "$(restic list locks 2>/dev/null)" ] && break; sleep 0.5; done
+[ -n "$(restic list locks)" ]
+if pve-restic cleanup "$S" --apply --yes > "$RESULTS/$NAME.active-writer" 2>&1; then exit 1; fi
+grep -q 'lock holder' "$RESULTS/$NAME.active-writer"
+[ "$(count)" = 3 ]
+wait "$HOLDER" || true
+[ "$(count)" = 4 ]
+
 pve-restic cleanup "$S" --apply --yes > "$RESULTS/$NAME.apply" 2>&1
-[ "$(count)" = 2 ]
+[ "$(count)" = 3 ]
 restic snapshots --json | grep -q "backup:$NEW"      # young orphan kept
 restic snapshots --json | grep -q foreign-unknown    # foreign snapshot untouched
 ! restic snapshots --json | grep -q "backup:$OLD"
 pve-restic prune "$S" > "$RESULTS/$NAME.prune-preview" 2>&1
 pve-restic prune "$S" --apply --yes > "$RESULTS/$NAME.prune" 2>&1
-record "$NAME" PASS "preview, age check, confirmation, append-only refusal, scoped removal and prune"
+record "$NAME" PASS "preview, age check, confirmation, append-only and active-writer refusal, scoped removal and prune"

@@ -12,9 +12,12 @@ initially empty restic storage. Live repositories are never touched.
 | `bench-matrix.sh` | PVE host | A/B matrix: baseline vs sorted plugin, 3 repeats on fresh repositories, then cross-version restores |
 | `make-variants.sh` | workstation | Builds the `baseline` and `sorted` plugin variants from a git ref |
 | `run-remote.sh` | workstation | Copies the scripts to the host, starts the run detached, fetches `bench.jsonl` |
-| `summarize.py` | workstation | Renders `tests/results/lxc-benchmark.jsonl` as Markdown tables |
+| `summarize.py` | workstation | Renders `lxc-benchmark.jsonl` as Markdown tables (results live outside the repo, see below) |
 
 Reserved VMIDs: 9950 (benchmark guest), 9951 (restore target), 9952 (clone for L11). `lib.sh` only allows 9900–9999.
+
+Raw results are project state, so they are kept **outside** the repository. Set `PROXREST_RESULTS` to the
+project's top-level `docs/results` directory (default: four levels up from this file, i.e. `<project>/docs/results`).
 
 ## Procedure
 
@@ -28,7 +31,7 @@ VARIANTS=/tmp/variants tests/benchmarks/lxc/run-remote.sh push
 tests/benchmarks/lxc/run-remote.sh start restic-bench            # one storage, all scenarios
 tests/benchmarks/lxc/run-remote.sh matrix                        # A/B: baseline vs sorted, 3 repeats
 tests/benchmarks/lxc/run-remote.sh status                        # poll
-tests/benchmarks/lxc/run-remote.sh fetch tests/results/lxc-benchmark.jsonl
+tests/benchmarks/lxc/run-remote.sh fetch "$PROXREST_RESULTS/lxc-benchmark.jsonl"
 python3 tests/benchmarks/lxc/summarize.py
 ```
 

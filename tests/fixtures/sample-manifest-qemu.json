@@ -1,0 +1,41 @@
+{
+   "application" : "pve-restic",
+   "backup_time" : 1796053955,
+   "backup_uuid" : "06d18b99-776f-4728-90c3-e3f52227ee1f",
+   "components" : [
+      {
+         "device" : "drive-scsi0",
+         "file" : "/drive-scsi0.raw",
+         "name" : "disk-drive-scsi0",
+         "role" : "disk",
+         "size" : 117440512,
+         "snapshot_id" : "fd3e9a9eb65c6d469902144fe47a7cffcccc3489ab739c056b393ccd9c0f0fe1"
+      },
+      {
+         "device" : "drive-scsi1",
+         "file" : "/drive-scsi1.raw",
+         "name" : "disk-drive-scsi1",
+         "role" : "disk",
+         "size" : 1073741824,
+         "snapshot_id" : "eb6a09d4363553836b3e19481637f66dd09df4ca42de279526b4e6580a31d7b5"
+      },
+      {
+         "file" : "/qemu-server.conf",
+         "name" : "config",
+         "role" : "config",
+         "size" : 476,
+         "snapshot_id" : "d792c9f1a2b295dea1f49c9352ef7dc803d57d497ff8c14dd5ebaa9028b922fc"
+      }
+   ],
+   "consistency" : "pve-snapshot-access",
+   "exclusions" : [],
+   "guest_id" : "6c19ceeb-a513-4e9b-a252-ba76976b4a5a",
+   "guest_id_source" : "smbios1-uuid",
+   "name" : "spike-vm",
+   "namespace" : "pve-dev",
+   "provider_version" : "0.1.0~spike1",
+   "schema" : 1,
+   "source_node" : "pve-dev",
+   "type" : "qemu",
+   "vmid" : 9901
+}

@@ -1,6 +1,14 @@
 # proxrest
 
-Proxmox VE storage plugin backing vzdump to restic repositories. See `docs/` (start with `docs/progress.md`).
+Proxmox VE storage plugin backing vzdump to restic repositories.
+
+Committed documentation (product-facing):
+
+* `docs/recovery.md` — fresh-host recovery and native PVE restore runbook
+* `docs/repository-format.md` — repository schema, tags and manual extraction
+
+Planning notes, progress logs, phase-gate reports, spike write-ups and screenshots are kept **outside** this
+repository in the project's top-level `../docs/` directory, so they are not committed here.
 
 ## Testing
 
