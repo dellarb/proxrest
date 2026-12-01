@@ -10,9 +10,15 @@ run_case() {
   local script=$1; shift
   bash "$D/$script" "$@" || record "script-${script%.sh}" FAIL "nonzero exit ($*)"
 }
+targets=(9913 9915)
+vm_target=9910
+ct_target=9920
 for s in restic-local restic-rest restic-remote; do
-  run_case 10-vm-roundtrip.sh "$s" "$((9910 + RANDOM % 5))"
-  run_case 20-ct-roundtrip.sh "$s" "$((9920 + RANDOM % 5))"
+  targets+=("$vm_target" "$ct_target")
+  run_case 10-vm-roundtrip.sh "$s" "$vm_target"
+  run_case 20-ct-roundtrip.sh "$s" "$ct_target"
+  vm_target=$((vm_target + 1))
+  ct_target=$((ct_target + 1))
 done
 run_case 30-failures.sh restic-rest
 pve-restic unlock restic-rest >/dev/null 2>&1 || record stale-lock-cleanup FAIL "could not unlock restic-rest"
@@ -20,7 +26,9 @@ run_case 40-retention.sh
 run_case 50-restore-variants.sh
 run_case 60-staging.sh
 run_case 70-manual-extract.sh restic-remote
-for id in $(seq 9910 9949); do destroy_guest $id >/dev/null 2>&1 || true; done
+for id in "${targets[@]}"; do
+  destroy_guest "$id" >/dev/null 2>&1 || record "cleanup-$id" FAIL "could not remove test guest"
+done
 python3 - "$RESULTS/results.jsonl" <<'PY'
 import json,sys
 rows=[json.loads(l) for l in open(sys.argv[1])]

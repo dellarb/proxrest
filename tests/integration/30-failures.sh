@@ -2,6 +2,8 @@
 # Failure injection on a single host. usage: 30-failures.sh [storage]
 . "$(dirname "$0")/lib.sh"
 STORAGE=${1:-restic-rest}
+[ "$STORAGE" = restic-rest ]
+(restic_env "$STORAGE"; [ "$RESTIC_REPOSITORY" = rest:http://127.0.0.1:8001/spike/repo ])
 
 points() { pve-restic list "$1" --json | python3 -c 'import json,sys; d=json.load(sys.stdin); print(len(d["points"]), len(d["incomplete"]), len(d["rejected"]))'; }
 
@@ -47,6 +49,7 @@ else record fail-ct-producer-killed PASS "task failed: $(grep -m1 'ERROR: Backup
 
 # --- 3. local mount guard ---
 umount /mnt/restic-local
+trap 'mountpoint -q /mnt/restic-local || mount /mnt/restic-local' EXIT
 if vzdump $VM_SRC --storage restic-local --mode snapshot --fleecing enabled=1,storage=local-lvm > "$RESULTS/fail-mountguard.log" 2>&1; then
   record fail-mount-guard FAIL "backup succeeded with repository unmounted"
 else
@@ -56,6 +59,7 @@ else
     || record fail-mount-guard FAIL "$STRAY entries written to unmounted path"
 fi
 mount /mnt/restic-local
+trap - EXIT
 
 # --- 4. wrong repository password: classified, no init ---
 cp /etc/pve/priv/storage/$STORAGE.restic-pw /root/pw.bak

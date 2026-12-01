@@ -1,15 +1,24 @@
 #!/bin/bash
-# Stop-mode backup, cross-storage restore (lvmthin -> dir/qcow2), overwrite needs explicit force.
+# Stop-mode backup, cross-storage restore and native overwrite/identity guards.
 . "$(dirname "$0")/lib.sh"
-bash "$(dirname "$0")/10-vm-roundtrip.sh" restic-local 9913 stop local || true
+trap 'qm status "$VM_SRC" | grep -q running || qm start "$VM_SRC"' EXIT
+bash "$(dirname "$0")/10-vm-roundtrip.sh" restic-local 9913 stop local
 
-# overwrite: restoring onto an existing VMID must be refused without --force
-V=$(newest_volid restic-local $VM_SRC)
-if qmrestore "$V" 9913 --storage local-lvm > "$RESULTS/overwrite-noforce.log" 2>&1; then
-  record restore-overwrite-guard FAIL "restore over existing VMID succeeded without --force"
-else
-  qmrestore "$V" 9913 --storage local-lvm --force 1 > "$RESULTS/overwrite-force.log" 2>&1 \
-    && record restore-overwrite-guard PASS "refused without --force ($(grep -m1 -oE 'already exists|exists' "$RESULTS/overwrite-noforce.log")); succeeded with --force 1; status $(qm status 9913)" \
-    || record restore-overwrite-guard FAIL "forced restore failed: $(tail -2 "$RESULTS/overwrite-force.log")"
+V=$(newest_volid restic-local "$VM_SRC")
+if qmrestore "$V" 9913 --storage local-lvm > "$RESULTS/overwrite-noforce.log" 2>&1 \
+  || ! grep -q 'already exists' "$RESULTS/overwrite-noforce.log"; then
+  record restore-overwrite-guard FAIL "missing existing-VMID refusal; see overwrite-noforce.log"
+  exit 1
 fi
-qm status $VM_SRC | grep -q running || qm start $VM_SRC
+if qmrestore "$V" 9913 --storage local-lvm --force 1 > "$RESULTS/overwrite-identity.log" 2>&1 \
+  || ! grep -q 'backup belongs to another guest' "$RESULTS/overwrite-identity.log"; then
+  record restore-overwrite-guard FAIL "missing guest identity refusal; see overwrite-identity.log"
+  exit 1
+fi
+if ! qmrestore "$V" 9913 --storage local-lvm --force 1 --allow-identity-mismatch 1 > "$RESULTS/overwrite-force.log" 2>&1 \
+  || ! qm status 9913 | grep -qx 'status: stopped' \
+  || [ "$(vm_disk_sum 9913 scsi1)" != "$(cat "$FIX/vm-scsi1.sha256")" ]; then
+  record restore-overwrite-guard FAIL "explicit override failed, guest started or data disk changed"
+  exit 1
+fi
+record restore-overwrite-guard PASS "existing-VMID and identity guards enforced; explicit override restored a stopped VM with matching data"
