@@ -6,6 +6,11 @@ S=restic-verification-test
 VM=${VM_SRC_OVERRIDE:-9901}
 KIND=${GUEST_KIND:-qemu}
 guard_id "$VM"
+# The fixture is shared by earlier cases in run-all.sh, which may leave it running; stop it first.
+case "$KIND" in
+  qemu) qm stop "$VM" --skiplock 1 >/dev/null 2>&1 || true ;;
+  lxc) pct stop "$VM" >/dev/null 2>&1 || true ;;
+esac
 case "$KIND" in
   qemu) [ "$(qm status "$VM")" = 'status: stopped' ]; FLEECE=(--fleecing enabled=1,storage=local-lvm) ;;
   lxc) [ "$(pct status "$VM")" = 'status: stopped' ]; FLEECE=() ;;
