@@ -16,6 +16,9 @@ use PVE::Tools;
 use PVE::Storage::Custom::ResticPlugin::Restic;
 use PVE::Storage::Custom::ResticPlugin::Provider;
 
+use Fcntl qw(O_WRONLY O_CREAT O_EXCL O_NOFOLLOW);
+use File::Temp;
+
 use base qw(PVE::Storage::Plugin);
 
 BEGIN { *RS:: = \*PVE::Storage::Custom::ResticPlugin::Restic:: }
@@ -309,6 +312,66 @@ sub prune_repository {
     die "storage '$storeid' is append-only - prune disabled\n" if $scfg->{'restic-append-only'};
     my $out = sub { print "$_[0]\n" };
     RS::run($scfg, $storeid, ['prune', $o{apply} ? () : '--dry-run'], outfunc => $out, errfunc => sub { print STDERR "$_[0]\n" });
+}
+
+# ---------- optional host configuration backup and recovery export ----------
+
+# Explicit inclusion list; never the whole root filesystem or /etc/pve/priv.
+our @HOST_CONFIG_PATHS = qw(
+    /etc/pve/storage.cfg /etc/pve/datacenter.cfg /etc/pve/user.cfg /etc/pve/domains.cfg /etc/pve/jobs.cfg
+    /etc/pve/vzdump.cron /etc/pve/corosync.conf /etc/pve/firewall /etc/pve/nodes
+    /etc/network/interfaces /etc/hosts /etc/hostname /etc/resolv.conf /etc/fstab
+);
+# Key material and secrets are excluded even inside included directories.
+our @HOST_CONFIG_EXCLUDES = ('/etc/pve/priv', '/etc/pve/nodes/*/priv', '/etc/pve/nodes/*/pve-ssl.key',
+    '/etc/pve/nodes/*/pve-ssl.pem', '/etc/pve/nodes/*/pveproxy-ssl.*', '/etc/pve/nodes/*/lrm_status*',
+    '*.key', '*.pem', '*.crt', 'authkey*', 'shadow.cfg', 'tfa.cfg', 'token.cfg', '*.pw', '*.pwd');
+
+sub host_config_args {
+    my ($class, $scfg, $inventory) = @_;
+    my $ns = $scfg->{namespace} // PVE::INotify::nodename();
+    my @paths = ((grep { -e $_ } @HOST_CONFIG_PATHS), $inventory);
+    return ('backup', '--tag', join(',', 'pve-restic-host', 'type:host-config', "ns:$ns"),
+        (map { ('--exclude', $_) } @HOST_CONFIG_EXCLUDES), @paths);
+}
+
+# Back up selected host configuration as a separate, non-guest restic snapshot.
+sub host_config_backup {
+    my ($class, $scfg, $storeid, %o) = @_;
+    my $dir = File::Temp->newdir('/tmp/pve-restic-host-XXXXXX', CLEANUP => 1);
+    chmod 0700, "$dir";
+    my $inv = "$dir/pve-restic-inventory.txt";
+    my $text = '';
+    eval { PVE::Tools::run_command(['/usr/bin/pveversion', '-v'], outfunc => sub { $text .= "$_[0]\n" }) };
+    PVE::Tools::file_set_contents($inv, $text, 0600);
+    my @args = $class->host_config_args($scfg, $inv);
+    if ($o{preview}) { print join("\n", @args[ 0 .. $#args ]), "\n"; return }
+    RS::run($scfg, $storeid, \@args, outfunc => sub { print "$_[0]\n" }, errfunc => sub { print STDERR "$_[0]\n" });
+}
+
+# Write connection details to a new 0600 file. Secrets only with explicit confirmation.
+sub export_recovery {
+    my ($class, $scfg, $storeid, $path, $secrets) = @_;
+    die "output path must be absolute\n" if ($path // '') !~ m!^/!;
+    my @lines = ("# pve-restic recovery export for storage '$storeid'",
+        "# Enter these values in Datacenter > Storage > Add > Restic on the replacement host.",
+        "repository: " . RS::repo_display($scfg));
+    for my $k (qw(namespace username restic-verify restic-compression restic-append-only is_mountpoint)) {
+        push @lines, "$k: $scfg->{$k}" if defined($scfg->{$k}) && $scfg->{$k} ne '';
+    }
+    if ($secrets) {
+        push @lines, '', 'WARNING: SENSITIVE - the repository password below decrypts every backup.';
+        my $pw = PVE::Tools::file_read_firstline(RS::secret_path($storeid, 'restic-pw'));
+        push @lines, "restic-password: $pw" if defined($pw);
+        my $rpw = PVE::Tools::file_read_firstline(RS::secret_path($storeid, 'rest-pw'));
+        push @lines, "rest-password: $rpw" if defined($rpw);
+    } else {
+        push @lines, '', 'Secrets (repository password, REST password) are NOT included.';
+    }
+    sysopen(my $fh, $path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600)
+        or die "cannot create '$path' (must not exist): $!\n";
+    print $fh join("\n", @lines), "\n";
+    close($fh) or die "write failed: $!\n";
 }
 
 sub free_image {

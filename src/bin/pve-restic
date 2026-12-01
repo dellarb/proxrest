@@ -27,6 +27,8 @@ usage: pve-restic <command> ...
   check <storage> [restic check args...]   native 'restic check' (whole repository!)
   cleanup <storage> [--min-age-hours N] [--apply --yes]   preview/remove old uncommitted groups
   prune <storage> [--apply --yes]   repository-wide restic prune (exclusive access required)
+  host-config <storage> [--preview]   optional backup of selected host config (not guest backups)
+  export <storage> <new-file> [--include-secrets --yes]   recovery connection details (0600)
   unlock <storage>                  remove STALE restic locks only (never --remove-all)
 EOF
     exit 2;
@@ -121,6 +123,18 @@ if ($cmd eq 'status') {
     } else {
         PVE::Storage::Custom::ResticPlugin->prune_repository($scfg, $storeid, apply => $apply);
     }
+} elsif ($cmd eq 'host-config') {
+    my ($scfg, $storeid) = storage(shift @ARGV);
+    my $preview = grep { $_ eq '--preview' } @ARGV;
+    PVE::Storage::Custom::ResticPlugin->host_config_backup($scfg, $storeid, preview => $preview);
+} elsif ($cmd eq 'export') {
+    my ($scfg, $storeid) = storage(shift @ARGV);
+    my $path = shift @ARGV // usage();
+    my %f = map { $_ => 1 } @ARGV;
+    die "--include-secrets requires --yes (explicit confirmation)\n" if $f{'--include-secrets'} && !$f{'--yes'};
+    print STDERR "WARNING: export contains the repository password; protect or delete it.\n" if $f{'--include-secrets'};
+    PVE::Storage::Custom::ResticPlugin->export_recovery($scfg, $storeid, $path, $f{'--include-secrets'});
+    print "wrote $path (mode 0600)\n";
 } else {
     usage();
 }
