@@ -41,6 +41,25 @@ case 'partial-source-rejected-in-both-modes' => sub {
     }
 };
 
+case 'incomplete-inventory-cannot-commit' => sub {
+    no warnings 'redefine';
+    my $published = 0;
+    local *PVE::Storage::Custom::ResticPlugin::Provider::run_restic = sub { $published++; die 'unexpected publication' };
+    for my $mode (qw(basic enhanced)) {
+        for my $type (qw(qemu lxc)) {
+            my $p = provider($mode);
+            $p->{backup}->{type} = $type;
+            $p->{backup}->{components} = [{ name => 'config' }];
+            ok(!eval { $p->commit(); 1 }, "$mode rejects $type with missing data");
+            like($@, qr/missing (?:disks|rootfs)/, 'missing data identified before publication');
+            $p->{backup}->{components} = [{ name => $type eq 'qemu' ? 'disk-scsi0' : 'rootfs' }];
+            ok(!eval { $p->commit(); 1 }, "$mode rejects $type with missing configuration");
+            like($@, qr/missing guest configuration/, 'missing configuration identified before publication');
+        }
+    }
+    is($published, 0, 'no commit was published');
+};
+
 case 'enhanced-reads-guest-configuration' => sub {
     no warnings 'redefine';
     my $snapshot = { id => 'a' x 64, tags => ['component:config',

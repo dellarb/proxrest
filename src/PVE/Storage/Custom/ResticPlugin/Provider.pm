@@ -327,12 +327,14 @@ sub verify_components {
 sub commit {
     my ($self) = @_;
     my $b = $self->{backup};
-
-    $self->verify_components();
-
     my @parts = map { $_->{name} } @{ $b->{components} };
     my %seen;
     die "duplicate component names\n" if grep { $seen{$_}++ } @parts;
+    die "backup missing guest configuration\n" if !$seen{config};
+    die "VM backup missing disks\n" if $b->{type} eq 'qemu' && !grep { /^disk-/ } @parts;
+    die "container backup missing rootfs\n" if $b->{type} eq 'lxc' && !$seen{rootfs};
+
+    $self->verify_components();
 
     my $manifest = {
         schema => $RS::SCHEMA + 0,
