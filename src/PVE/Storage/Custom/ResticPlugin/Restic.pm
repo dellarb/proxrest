@@ -261,12 +261,22 @@ sub run {
 }
 
 # ---------- repository locks ----------
-# restic records each lock holder as JSON (hostname, pid, time, exclusive). Holders are only
-# classified here; nothing is removed by this code path except through `restic unlock`, which
-# (without --remove-all) removes exactly the locks restic itself considers stale.
-#   stale   same host, pid no longer running (left by a killed process)
-#   active  same host, pid running (another operation: never touched)
-#   remote  recorded by another host (cannot be checked here: reported, never removed)
+# restic records each lock holder as JSON (hostname, pid, time, exclusive). Holders are classified
+# here for reporting; the plugin removes locks only through `restic unlock` (never --remove-all).
+#
+# Native `restic unlock` removes every lock restic itself considers stale:
+#   - recorded by THIS host and the recorded PID is no longer running, or
+#   - not refreshed for more than 30 minutes (restic refreshes held locks every 5 minutes). For a lock
+#     recorded by another host this age rule is the only test: its PID cannot be checked, so a live but
+#     stalled or clock-skewed remote holder can be judged stale and removed.
+# The classes below are the plugin's view, narrower than restic's:
+#   stale   same host, PID no longer running
+#   active  same host, PID running
+#   remote  recorded by another host (state unknown to us)
+#   unknown unreadable or without a usable PID
+# Because `restic unlock` also applies the remote age rule, the plugin runs it automatically only when
+# every observed holder is `stale` and the repository is private and local (see clear_stale_locks).
+# Anything else is reported and left to the operator.
 sub classify_lock {
     my ($lock, $localhost, $alive) = @_;
     return 'remote' if ($lock->{hostname} // '') ne $localhost;
@@ -307,8 +317,10 @@ sub lock_summary {
     } @h);
 }
 
-# Report every holder and remove stale ones with `restic unlock` (never --remove-all).
-# Returns the number of stale locks found. $logfunc->(level, message).
+# Report every holder. Run `restic unlock` automatically only for a private local repository where
+# all observed holders are known stale; then re-list and log success only if every one of those lock
+# IDs is really gone. Returns the number of stale locks removed and verified, else 0.
+# $logfunc->(level, message).
 sub clear_stale_locks {
     my ($scfg, $storeid, $logfunc) = @_;
     my @holders = lock_holders($scfg, $storeid);
@@ -317,23 +329,36 @@ sub clear_stale_locks {
             "repository lock %s: %s%s by pid %s on %s since %s", substr($h->{id}, 0, 8), $h->{state},
             $h->{exclusive} ? ' (exclusive)' : '', $h->{pid} // '?', $h->{hostname} // '?', $h->{time} // '?'));
     }
-    my $stale = grep { $_->{state} eq 'stale' } @holders;
-    return 0 if !$stale;
-    if (is_rest($scfg) || $scfg->{shared} || $scfg->{'restic-append-only'} || $stale != @holders) {
+    my @stale = grep { $_->{state} eq 'stale' } @holders;
+    return 0 if !@stale;
+    if (is_rest($scfg) || $scfg->{shared} || $scfg->{'restic-append-only'} || @stale != @holders) {
         $logfunc->('warn', 'stale locks left for operator review; verify repository-wide quiescence before unlock');
         return 0;
     }
+    my %stale_ids = map { $_->{id} => 1 } @stale;
     my ($code, undef, $err) = eval { run($scfg, $storeid, ['unlock'], noerr => 1, timeout => 120) };
-    if (defined($code) && $code == 0) {
-        $logfunc->('warn', "removed $stale stale repository lock(s) left by an interrupted process");
-    } else {
+    if (!defined($code) || $code != 0) {
         my $why = $err // $@ // '';
         $why =~ s/\s+$//;
         $why = (split(/\n/, $why))[-1] // '';
         $logfunc->('err', "stale repository lock(s) not removed ($why); an operator with delete access must run 'restic unlock'");
         return 0;
     }
-    return $stale;
+    # exit 0 is not proof: confirm against the repository before claiming success
+    my @left = eval { grep { $stale_ids{$_->{id}} } lock_holders($scfg, $storeid) };
+    if (my $e = $@) {
+        $e =~ s/\s+$//;
+        $logfunc->('err', "restic unlock exited 0 but removal could not be verified ($e); check the repository locks");
+        return 0;
+    }
+    if (@left) {
+        $logfunc->('err', sprintf("restic unlock exited 0 but %d of %d stale lock(s) remain (%s); not reporting success",
+            scalar(@left), scalar(@stale), join(', ', map { substr($_->{id}, 0, 8) } @left)));
+        return 0;
+    }
+    $logfunc->('warn', sprintf("removed %d stale repository lock(s) left by an interrupted process (verified absent)",
+        scalar(@stale)));
+    return scalar(@stale);
 }
 
 # Probe the repository and classify the result. Never initializes anything.

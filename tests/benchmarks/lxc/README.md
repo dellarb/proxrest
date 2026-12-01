@@ -9,6 +9,8 @@ initially empty restic storage. Live repositories are never touched.
 | File | Runs on | Purpose |
 |---|---|---|
 | `bench-lxc.sh` | PVE host, as root | Builds the fixture in guest 9950, runs each scenario through `vzdump --mode snapshot`, records JSON lines |
+| `bench-matrix.sh` | PVE host | A/B matrix: baseline vs sorted plugin, 3 repeats on fresh repositories, then cross-version restores |
+| `make-variants.sh` | workstation | Builds the `baseline` and `sorted` plugin variants from a git ref |
 | `run-remote.sh` | workstation | Copies the scripts to the host, starts the run detached, fetches `bench.jsonl` |
 | `summarize.py` | workstation | Renders `tests/results/lxc-benchmark.jsonl` as Markdown tables |
 
@@ -19,7 +21,10 @@ Reserved VMIDs: 9950 (benchmark guest), 9951 (restore target), 9952 (clone for L
 ```sh
 # access: SSH key only (PVE_KEY, default ~/.ssh/pve-dev-bench). No password is used anywhere, and
 # scripts refuse to run under shell tracing (bash -x / set -x) so arguments cannot be echoed.
-tests/benchmarks/lxc/run-remote.sh push
+# A/B matrix prerequisites: six empty storages rb-{baseline,sorted}-{1,2,3} (one repository each, same password),
+# and the plugin variants built from a git ref:
+#   tests/benchmarks/lxc/make-variants.sh HEAD /tmp/variants
+VARIANTS=/tmp/variants tests/benchmarks/lxc/run-remote.sh push
 tests/benchmarks/lxc/run-remote.sh start restic-bench            # one storage, all scenarios
 tests/benchmarks/lxc/run-remote.sh matrix                        # A/B: baseline vs sorted, 3 repeats
 tests/benchmarks/lxc/run-remote.sh status                        # poll

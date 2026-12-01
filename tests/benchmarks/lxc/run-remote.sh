@@ -28,8 +28,11 @@ case "${1:-}" in
     ;;
   push)
     rssh "mkdir -p $RDIR"
-    rscp "$REPO_TESTS/integration/lib.sh" "$HERE/bench-lxc.sh" "root@$HOST:$RDIR/" >/dev/null
-    rssh "chmod +x $RDIR/bench-lxc.sh"
+    rscp "$REPO_TESTS/integration/lib.sh" "$HERE/bench-lxc.sh" "$HERE/bench-matrix.sh" "root@$HOST:$RDIR/" >/dev/null
+    if [ -d "${VARIANTS:-}" ]; then # plugin variants for `matrix` (see make-variants.sh)
+      rscp -r "$VARIANTS" "root@$HOST:$RDIR/variants" >/dev/null
+    fi
+    rssh "chmod +x $RDIR/bench-lxc.sh $RDIR/bench-matrix.sh"
     echo "pushed to $HOST:$RDIR" ;;
   start)
     shift; storage=${1:?storage}; shift
