@@ -1,6 +1,6 @@
 # pve-restic
 
-`pve-restic` is a native Proxmox VE custom storage plugin that stores VM and LXC recovery points in ordinary Restic repositories. Backups are created by PVE's normal `vzdump` jobs and appear in the native Backups view. VM disks stream directly between PVE and Restic; the plugin does not stage full disk images on local storage.
+`pve-restic` is a native Proxmox VE custom storage plugin that stores VM and unprivileged LXC recovery points in ordinary Restic repositories. Backups are created by PVE's normal `vzdump` jobs and appear in the native Backups view. VM disks stream directly between PVE and Restic; the plugin does not stage full disk images on local storage.
 
 The project is independent and is not affiliated with or endorsed by Proxmox or Restic. This is a release candidate for owner review, not a public release. See [known compatibility and verification limits](docs/compatibility.md) before relying on it.
 
@@ -11,7 +11,7 @@ The project is independent and is not affiliated with or endorsed by Proxmox or 
 - A local filesystem repository or a Restic REST server. PVE VM backup jobs require Fleecing with a suitable local storage.
 - Repository password and, for authenticated REST, endpoint credentials. Keep them in the native PVE storage configuration; do not put secrets in shell history.
 
-The tested baseline is PVE 9.3.1 on Debian 13 with Restic 0.18.0. Later PVE releases are unvalidated; PVE 8.x is unsupported.
+Privileged LXC containers are unsupported and their backups are refused. The tested baseline is PVE 9.3.1 on Debian 13 with Restic 0.18.0. Later PVE releases are unvalidated; PVE 8.x is unsupported.
 
 ## Install and configure
 
@@ -54,8 +54,8 @@ The repository and native Restic are sufficient for recovery; the original PVE s
 Build a Debian package from this checkout (replace the version on each build):
 
 ```sh
-packaging/build-deb.sh 0.1.0~spike27
-sha256sum build/pve-restic_0.1.0~spike27_all.deb
+packaging/build-deb.sh 0.1.0~beta1
+sha256sum build/pve-restic_0.1.0~beta1_all.deb
 ```
 
 To remove the plugin, first remove the Restic storage in **Datacenter → Storage**, then run `apt remove pve-restic` on each node. Package removal leaves repository data and PVE storage definitions or secret files untouched; export the connection details if needed before removal and remove stale storage definitions explicitly in the UI.

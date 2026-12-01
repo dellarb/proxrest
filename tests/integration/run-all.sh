@@ -36,6 +36,7 @@ run_case 86-repository-copy.sh
 run_case 87-check-modes.sh
 run_case 88-verification-modes.sh
 run_case 89-orphan-cleanup.sh
+run_case 90-privileged-ct.sh
 run_case 91-host-config-export.sh
 run_case 93-tls-pinning.sh
 run_case 94-rate-compression.sh

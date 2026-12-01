@@ -150,9 +150,12 @@ case 'restore-rejects-hostile-manifest-paths-and-roles' => sub {
     for my $file ('/../../etc/shadow', '/a/b', '/.hidden', '../x', '', "/x\nrm", '/' . ('a' x 200)) {
         ok(!eval { $p->component_path({ name => 'x', file => $file, snapshot_id => $snap, size => 1 }); 1 },
             'component path ' . (length($file) > 20 ? 'overlong' : "'" . ($file =~ s/\n/\\n/r) . "'") . ' rejected');
+        like($@, qr/bad component path/, 'unsafe path rejected for the expected reason');
     }
     ok(!eval { $p->component_path({ name => 'x', file => '/ok.raw', snapshot_id => '../..', size => 1 }); 1 }, 'bad snapshot id rejected');
+    like($@, qr/bad snapshot id/, 'snapshot id rejection reason');
     ok(!eval { $p->component_path({ name => 'x', file => '/ok.raw', snapshot_id => $snap, size => 1 }); 1 }, 'mount outside the private run directory rejected');
+    like($@, qr/bad mount dir/, 'mount directory rejection reason');
     # a config component must never be served as a disk, even with a matching device name
     my $m = { components => [{ name => 'config', role => 'config', device => 'scsi0', file => '/qemu-server.conf', snapshot_id => $snap }] };
     $p->{restore_cache}{vol} = [{ type => 'qemu' }, $m];
