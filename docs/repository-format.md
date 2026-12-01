@@ -14,10 +14,16 @@ One backup = N **component** snapshots + 1 **commit** snapshot, all sharing `bac
 | `firewall` (optional) | `/firewall.conf` | guest firewall config |
 | `commit` | `/manifest.json` | completion manifest (below) |
 
-A point is **valid** only if exactly one commit exists, schema is supported, and every part listed in the
-commit's `parts:` tag exists exactly once with matching `ns`, `type`, `vmid` and `guest` tags. Anything else
-is *incomplete* (no commit: hidden) or *rejected* (with a reason). Snapshot IDs in the manifest are informative.
-Lookup is by tags, so `restic copy` to another repository keeps points discoverable (not yet tested).
+A point is **valid** when exactly one supported commit exists and its inventory exactly matches the
+group. The component schema and identity tags and source hostname must agree with the commit.
+The manifest must agree with the commit identity and recovery time. Each component has a fixed role
+and filename, and its declared size must match the snapshot summary when available. QEMU requires
+config and all drives in the archived `#qmdump#map` inventory. LXC requires config and a container-ID
+tar payload. The firewall snapshot is optional. Groups without a commit are hidden, and inconsistent
+commits are rejected with a reason.
+
+Discovery resolves physical snapshot IDs from the validated tags. This permits IDs to change during
+stock Restic copy or rewrite operations. Native Restic copy portability still needs integration testing.
 
 ## Tags
 ```

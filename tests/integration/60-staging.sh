@@ -26,13 +26,19 @@ sample() { # name
 }
 summ() { sed 's/= */=/g' "$RESULTS/staging-$1.samples" | awk -v n="$1" '{for(i=2;i<=NF;i++){split($i,a,"=");v=a[2]+0; if(!(a[1] in mn)||v<mn[a[1]])mn[a[1]]=v; if(v>mx[a[1]])mx[a[1]]=v}} END{printf "%s:",n; for(k in mx) printf " %s[min=%s,max=%s]",k,mn[k],mx[k]; print ""}'; }
 
+stop_sample() {
+  rm -f "$RESULTS/.sampling"
+  if [ -n "${SP:-}" ]; then wait "$SP"; fi
+  SP=
+}
+trap stop_sample EXIT
 touch "$RESULTS/.sampling"; sample backup & SP=$!
 T0=$(date +%s); vzdump $ID --storage $STORAGE --mode stop --fleecing enabled=1,storage=local-lvm > "$RESULTS/staging-backup.log" 2>&1; RC=$?; T1=$(date +%s)
-rm -f "$RESULTS/.sampling"; wait $SP
+stop_sample
 V=$(newest_volid $STORAGE $ID)
 touch "$RESULTS/.sampling"; sample restore & SP=$!
 T2=$(date +%s); qmrestore "$V" $TGT --storage local-lvm > "$RESULTS/staging-restore.log" 2>&1; RC2=$?; T3=$(date +%s)
-rm -f "$RESULTS/.sampling"; wait $SP
+stop_sample
 P2=$(pvesm path local-lvm:vm-$TGT-disk-0)
 SUM2=$(sha256sum "$P2" | cut -d' ' -f1)
 ALLOC=$(lvs --noheadings -o data_percent pve/vm-$TGT-disk-0 | tr -d ' ')

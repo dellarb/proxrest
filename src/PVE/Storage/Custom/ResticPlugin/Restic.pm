@@ -336,10 +336,13 @@ sub base_tags {
 # ---------- catalogue ----------
 
 sub list_snapshots {
-    my ($scfg, $storeid, @filter) = @_;
+    my ($scfg, $storeid, $uuid) = @_;
+    die "bad backup uuid\n" if defined($uuid) && $uuid !~ $UUID_RE;
+    # Restic ORs repeated --tag options and ANDs tags in a single option.
+    my $tags = defined($uuid) ? "$APP_TAG,backup:$uuid" : $APP_TAG;
     # --no-lock: snapshot files are immutable; listing must work read-only and
     # must not contend with running backups.
-    my $out = run($scfg, $storeid, ['snapshots', '--json', '--no-lock', '--tag', $APP_TAG, @filter],
+    my $out = run($scfg, $storeid, ['snapshots', '--json', '--no-lock', '--tag', $tags],
         timeout => 300);
     my $list = eval { decode_json($out) };
     die "unable to parse restic snapshot list: $@" if $@;
@@ -419,19 +422,35 @@ sub group_points {
             $reject->('malformed commit tags'); next;
         }
 
+        if (!safe_value($ct->{ns}) || !safe_value($ct->{guest})
+            || (defined($ct->{name}) && !safe_value($ct->{name}))) {
+            $reject->('malformed identity tags'); next;
+        }
+
         my %components;
-        for my $part (split(/\+/, $ct->{parts})) {
+        for my $part (split(/\+/, $ct->{parts}, -1)) {
             if ($part !~ $COMPONENT_RE || $part eq 'commit') { $reject->("malformed part '$part'"); next UUID; }
+            if (exists($components{$part})) { $reject->("duplicate part '$part'"); next UUID; }
             my @m = grep { ($_->{tags}->{component} // '') eq $part } @$members;
             if (!@m) { $reject->("missing component '$part'"); next UUID; }
             if (@m > 1) { $reject->("ambiguous component '$part'"); next UUID; }
             my $mt = $m[0]->{tags};
-            for my $k (qw(ns type vmid guest)) {
-                if (($mt->{$k} // '') ne $ct->{$k}) { $reject->("component '$part' has foreign '$k'"); next UUID; }
+            if ($mt->{_dup} && %{ $mt->{_dup} }) { $reject->("duplicate tag keys on '$part'"); next UUID; }
+            for my $k (qw(schema ns type vmid guest name)) {
+                if (($mt->{$k} // '') ne ($ct->{$k} // '')) {
+                    $reject->("component '$part' has foreign '$k'"); next UUID;
+                }
+            }
+            if (($m[0]->{snap}->{hostname} // '') ne ($c->{snap}->{hostname} // '')) {
+                $reject->("component '$part' has foreign hostname"); next UUID;
             }
             $components{$part} = $m[0]->{snap};
         }
-        if (!%components) { $reject->('no components'); next; }
+        if (@$members != 1 + keys %components) { $reject->('undeclared components'); next; }
+        if (!$components{config}) { $reject->('missing mandatory config component'); next; }
+        if ($ct->{type} eq 'lxc' ? !$components{rootfs} : !grep { /^disk-/ } keys %components) {
+            $reject->('missing mandatory guest payload'); next;
+        }
 
         my $size = 0;
         $size += snapshot_size($_) for values %components;
@@ -458,9 +477,19 @@ sub group_points {
 
 sub recovery_points {
     my ($scfg, $storeid, %opts) = @_;
-    my $snaps = list_snapshots($scfg, $storeid,
-        defined($opts{uuid}) ? ('--tag', "$APP_TAG,backup:$opts{uuid}") : ());
-    return group_points($snaps);
+    my $snaps = list_snapshots($scfg, $storeid, $opts{uuid});
+    my ($points, $rejected, $incomplete) = group_points($snaps);
+    my @valid;
+    for my $p (@$points) {
+        my ($manifest, $error) = validate_point($scfg, $storeid, $p);
+        if ($error) {
+            push @$rejected, { uuid => $p->{uuid}, reason => $error };
+        } else {
+            $p->{manifest} = $manifest;
+            push @valid, $p;
+        }
+    }
+    return (\@valid, $rejected, $incomplete);
 }
 
 sub find_point {
@@ -475,7 +504,7 @@ sub find_point {
     }
     my $p = $p[0];
     die "volume name does not match recovery point\n"
-        if $p->{type} ne $a->{type} || $p->{vmid} != $a->{vmid};
+        if $p->{type} ne $a->{type} || $p->{vmid} != $a->{vmid} || fmt_time($p->{ctime}) ne $a->{time};
     return $p;
 }
 
@@ -486,45 +515,95 @@ sub dump_file {
     return $out;
 }
 
-# Read and validate the commit manifest against the repository view.
-sub read_manifest {
+# Keep transport failures visible to callers instead of reporting an empty catalogue.
+sub catalogue_file {
+    my ($scfg, $storeid, $snap, $path) = @_;
+    return (undef, "invalid snapshot ID for $path") if ($snap->{id} // '') !~ /\A[0-9a-f]{64}\z/;
+    return (undef, "$path is too large") if snapshot_size($snap) > 1024 * 1024;
+    my ($code, $raw, $err) = run($scfg, $storeid,
+        ['dump', '--no-lock', $snap->{id}, $path], noerr => 1, timeout => 300);
+    if ($code) {
+        return (undef, "$path missing from snapshot") if $err =~ /not found in snapshot/;
+        die "unable to read $path: $err\n";
+    }
+    return (undef, "$path is too large") if length($raw) > 1024 * 1024 + 1;
+    return ($raw, undef);
+}
+
+sub validate_point {
     my ($scfg, $storeid, $point) = @_;
-    my $raw = dump_file($scfg, $storeid, $point->{commit}->{id}, '/manifest.json');
-    die "manifest too large\n" if length($raw) > 1024 * 1024;
+    my ($raw, $err) = catalogue_file($scfg, $storeid, $point->{commit}, '/manifest.json');
+    return (undef, $err) if $err;
     my $m = eval { decode_json($raw) };
-    die "malformed manifest: $@" if $@ || ref($m) ne 'HASH';
-    die "unsupported manifest schema\n" if ($m->{schema} // '') ne $SCHEMA;
-    for my $k (qw(backup_uuid type vmid namespace guest_id)) {
-        die "manifest lacks '$k'\n" if !defined($m->{$k});
+    return (undef, 'malformed manifest') if ref($m) ne 'HASH';
+
+    my %expected = (
+        application => $APP_TAG, schema => $SCHEMA, backup_uuid => $point->{uuid},
+        type => $point->{type}, vmid => $point->{vmid}, namespace => $point->{ns},
+        guest_id => $point->{guest}, backup_time => $point->{ctime},
+        name => $point->{name}, source_node => $point->{node},
+    );
+    for my $k (sort keys %expected) {
+        return (undef, "manifest '$k' does not match commit")
+            if ref($m->{$k}) || ($m->{$k} // '') ne ($expected{$k} // '');
     }
-    die "manifest does not match commit tags\n"
-        if $m->{backup_uuid} ne $point->{uuid}
-        || $m->{type} ne $point->{type}
-        || $m->{namespace} ne $point->{ns}
-        || $m->{guest_id} ne $point->{guest};
-    die "manifest component list malformed\n" if ref($m->{components}) ne 'ARRAY';
-    my %seen;
+
+    return (undef, 'malformed manifest component list') if ref($m->{components}) ne 'ARRAY';
+    my (%seen, %devices);
+    my $config_path = $point->{type} eq 'qemu' ? '/qemu-server.conf' : '/pct.conf';
+    my %member_by_id = map { $point->{components}->{$_}->{id} => $_ } keys %{ $point->{components} };
     for my $c (@{ $m->{components} }) {
-        die "manifest component malformed\n" if ref($c) ne 'HASH' || !defined($c->{name});
-        my $snap = $point->{components}->{ $c->{name} }
-            or die "manifest component '$c->{name}' not present in repository\n";
-        die "duplicate manifest component\n" if $seen{ $c->{name} }++;
-        # snapshot IDs can legitimately change under `restic copy`; tags are
-        # authoritative, IDs only checked when they still match the source repo
-        $c->{snapshot_id} = $snap->{id};
-        die "manifest path for '$c->{name}' is unsafe\n"
-            if ($c->{file} // '') !~ m!^/[A-Za-z0-9][A-Za-z0-9._-]{0,127}$!;
-        if (defined($c->{size})) {
-            die "manifest size for '$c->{name}' is invalid\n" if $c->{size} !~ m/^\d{1,16}$/;
-            my $got = snapshot_size($snap);
-            die "component '$c->{name}' size mismatch (manifest $c->{size}, snapshot $got)\n"
-                if $got && $got != $c->{size};
+        return (undef, 'malformed manifest component') if ref($c) ne 'HASH' || !defined($c->{name}) || ref($c->{name});
+        my $name = $c->{name};
+        my $snap = $point->{components}->{$name};
+        return (undef, "unexpected manifest component '$name'") if !$snap || $seen{$name}++;
+
+        my ($role, $file) = ($name, undef);
+        if ($name eq 'config') { $file = $config_path; }
+        elsif ($name eq 'firewall') { $file = '/firewall.conf'; }
+        elsif ($name eq 'rootfs' && $point->{type} eq 'lxc') {
+            return (undef, 'invalid LXC payload format')
+                if ($c->{format} // '') ne 'tar' || ($c->{'id-perspective'} // '') ne 'container';
+            $file = '/rootfs.tar';
+        } elsif ($name =~ /^disk-/ && $point->{type} eq 'qemu') {
+            my $dev = $c->{device} // '';
+            return (undef, "invalid disk device for '$name'")
+                if $dev !~ /\A[A-Za-z0-9][A-Za-z0-9_-]{0,63}\z/
+                || 'disk-' . (lc($dev) =~ tr/_/-/r) ne $name || $devices{$dev}++;
+            ($role, $file) = ('disk', "/$dev.raw");
         }
+        return (undef, "invalid role or path for '$name'")
+            if !defined($file) || ($c->{role} // '') ne $role || ($c->{file} // '') ne $file
+            || (@{ $snap->{paths} // [] } != 1 || $snap->{paths}->[0] ne $file);
+
+        my $source_id = $c->{snapshot_id} // '';
+        return (undef, "invalid snapshot reference for '$name'")
+            if $source_id !~ /\A[0-9a-f]{64}\z/ || ($snap->{id} // '') !~ /\A[0-9a-f]{64}\z/
+            || (exists($member_by_id{$source_id}) && $member_by_id{$source_id} ne $name);
+        # Native copy and rewrites can change physical IDs.
+        $c->{snapshot_id} = $snap->{id};
+        my $size = $c->{size} // '';
+        return (undef, "invalid size for '$name'")
+            if $size !~ /\A[1-9][0-9]{0,15}\z/
+            || (defined($snap->{summary}->{total_bytes_processed}) && snapshot_size($snap) != $size);
     }
-    for my $part (keys %{ $point->{components} }) {
-        die "component '$part' missing from manifest\n" if !$seen{$part};
+    for my $part (sort keys %{ $point->{components} }) {
+        return (undef, "component '$part' missing from manifest") if !$seen{$part};
     }
-    return $m;
+
+    my ($config, $config_err) = catalogue_file($scfg, $storeid, $point->{components}->{config}, $config_path);
+    return (undef, $config_err) if $config_err;
+    if ($point->{type} eq 'qemu') {
+        my %mapped;
+        for my $dev ($config =~ /^#qmdump#map:[^:\n]+:([^:\n]+):/mg) {
+            return (undef, "unexpected or duplicate disk '$dev' in guest config")
+                if !$devices{$dev} || $mapped{$dev}++;
+        }
+        return (undef, 'guest config and manifest disk inventories differ') if keys(%mapped) != keys(%devices);
+    } else {
+        return (undef, 'guest config lacks rootfs') if $config !~ /^rootfs:[ \t]*\S/m;
+    }
+    return ($m, undef);
 }
 
 1;

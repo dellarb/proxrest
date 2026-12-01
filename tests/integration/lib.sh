@@ -48,12 +48,12 @@ vm_disk_sum() {
 
 # wait for the guest serial console to show a login prompt
 wait_boot() {
-  local id=$1 timeout=${2:-300} sock=/var/run/qemu-server/$1.serial0 out
+  local id=$1 timeout=${2:-300} prompt=${3:-'login:|Starting syslogd: OK'} sock=/var/run/qemu-server/$1.serial0 out
   out=$(mktemp)
   local end=$((SECONDS + timeout))
   while [ $SECONDS -lt $end ]; do
     timeout 20 socat -u "UNIX-CONNECT:$sock" - >>"$out" 2>/dev/null || true
-    if grep -qE 'login:|Starting syslogd: OK' "$out"; then rm -f "$out"; return 0; fi
+    if grep -qE "$prompt" "$out"; then rm -f "$out"; return 0; fi
     sleep 2
   done
   tail -c 2000 "$out" >&2; rm -f "$out"; return 1
@@ -65,23 +65,23 @@ newest_volid() {
 }
 
 # metadata+content manifest of a container filesystem (container perspective)
-ct_manifest() {
+ct_manifest() (
   local id=$1 out=$2
-  set +e +o pipefail
   pct mount "$id" >/dev/null
+  trap 'pct unmount "$id" >/dev/null' EXIT
   local root=/var/lib/lxc/$id/rootfs
   # shift host ids back to container perspective (unprivileged base 100000)
-  ( cd "$root" && find ./fixture ./data/fixture -xdev -printf '%p|%y|%m|%U|%G|%s|%l\n' 2>/dev/null | sort | \
+  ( cd "$root" && find ./fixture ./data/fixture -xdev -printf '%p|%y|%m|%U|%G|%s|%l\n' | sort | \
       awk -F'|' 'BEGIN{OFS="|"}{ if($4>=100000)$4-=100000; if($5>=100000)$5-=100000; print }' ) > "$out.meta"
-  ( cd "$root" && find ./fixture ./data/fixture -xdev -type f -print0 2>/dev/null | sort -z | xargs -0 sha256sum ) > "$out.sums"
-  ( cd "$root" && find ./fixture ./data/fixture -xdev -print0 | sort -z | xargs -0 getfattr -h -d -m '^user\.' 2>/dev/null | grep -v '^$' ) > "$out.xattr" || true
-  ( cd "$root" && find ./fixture ./data/fixture -xdev ! -type l -print0 | sort -z | xargs -0 getfacl -n -p 2>/dev/null ) | grep -v '^# owner\|^# group' | \
-      awk -F: 'BEGIN{OFS=":"} ($1=="user"||$1=="group") && $2 ~ /^[0-9]+$/ && $2>=100000 {$2-=100000} {print}' > "$out.acl" || true
+  ( cd "$root" && find ./fixture ./data/fixture -xdev -type f -print0 | sort -z | xargs -0 sha256sum ) > "$out.sums"
+  ( cd "$root" && find ./fixture ./data/fixture -xdev -print0 | sort -z | xargs -0 getfattr -h -d -m '^user\.' | awk 'NF' ) > "$out.xattr"
+  ( cd "$root" && find ./fixture ./data/fixture -xdev ! -type l -print0 | sort -z | xargs -0 getfacl -n -p ) | grep -v '^# owner\|^# group' | \
+      awk -F: 'BEGIN{OFS=":"} ($1=="user"||$1=="group") && $2 ~ /^[0-9]+$/ && $2>=100000 {$2-=100000} {print}' > "$out.acl"
   # inode identity for hardlink check
   ( cd "$root" && stat -c '%i' ./fixture/hardlink-a ./fixture/hardlink-b | uniq | wc -l ) > "$out.hardlinks"
   pct unmount "$id" >/dev/null
-  set -e -o pipefail
-}
+  trap - EXIT
+)
 
 # Plain-restic environment for a storage (mirrors the manual DR procedure; no plugin code).
 restic_env() {

@@ -1,34 +1,124 @@
 #!/bin/bash
-# Fresh-host disaster-recovery test (run on a CLEAN / rolled-back PVE host):
-# attach the existing remote repository using only location + passwords, discover recovery points
-# for guests that do not exist here, restore VM + CT natively, verify against baseline fixtures.
-#
-# Prereqs on the clean host:  touch /etc/pve-restic-disposable; apt install restic fuse3 libnbd-bin attr acl socat;
-#   dpkg -i pve-restic_*.deb; copy tests/integration/*.sh and tests/results/fixtures/* (to $FIX)
-# Secrets are fed on stdin:  HERMES_REPO, HERMES_REST_USER via env; passwords via files given as args.
-# usage: HERMES_REPO=... HERMES_REST_USER=... 80-fresh-host.sh <repo-pw-file> <rest-pw-file>
+# Run 'preflight' on a fresh standalone PVE install with this package and the
+# checked-in fixtures. Attach restic-dr via the native UI, then run 'restore'.
+# Use the same RESULTS directory for both commands.
 . "$(dirname "$0")/lib.sh"
 S=restic-dr
-pvesm status --storage $S >/dev/null 2>&1 || pvesm add restic $S --restic-repo "$HERMES_REPO" --username "$HERMES_REST_USER" \
-  --namespace recovered-host --content backup --restic-append-only 1
-pve-restic set-secret $S repo < "$1" >/dev/null
-pve-restic set-secret $S rest < "$2" >/dev/null
-[ "$(pve-restic status $S | awk '/^state/{print $2}')" = ok ] || { record fresh-host-attach FAIL "$(pve-restic status $S)"; exit 1; }
-LIST=$(pve-restic list $S); echo "$LIST" > "$RESULTS/fresh-host-list.txt"
-qm status $VM_SRC >/dev/null 2>&1 && echo "note: VM $VM_SRC exists locally" || true
-record fresh-host-discovery PASS "$(echo "$LIST" | grep -c 'restic-dr:backup') points from namespaces: $(echo "$LIST" | awk 'NR>1 && $5!=""{print $5}' | sort -u | tr '\n' ' ')"
+VM_TARGET=9961
+CT_TARGET=9962
+SOURCE=pve-dev
+REPO=rest:http://backup.example.net:8000/backups/proxrest
+VM_UUID=06d18b99-776f-4728-90c3-e3f52227ee1f
+CT_UUID=95564c28-925d-4cd1-b0db-972aa37acd98
+PROOF=$RESULTS/fresh-host-preflight
+CASE=fresh-host-prerequisites
+RUNNING_VM=0
+RUNNING_CT=0
+fail() { echo "$*" >&2; exit 1; }
+finish() {
+  local status=$?
+  if (( RUNNING_VM )); then qm stop "$VM_TARGET" >/dev/null || status=1; fi
+  if (( RUNNING_CT )); then pct stop "$CT_TARGET" >/dev/null || status=1; fi
+  if (( status )); then record "$CASE" FAIL "see $RESULTS and terminal output"; fi
+  exit "$status"
+}
+trap finish EXIT
 
-VVOL=$(pvesm list $S --vmid $VM_SRC | awk 'NR>1{print $1}' | tail -1)
-CVOL=$(pvesm list $S --vmid $CT_SRC | awk 'NR>1{print $1}' | tail -1)
-destroy_guest 9961; destroy_guest 9962
-qmrestore "$VVOL" 9961 --storage local-lvm > "$RESULTS/fresh-vm-restore.log" 2>&1 && \
-  [ "$(vm_disk_sum 9961 scsi1)" = "$(cat "$FIX/vm-scsi1.sha256")" ] && qm start 9961 && wait_boot 9961 400 \
-  && record fresh-host-vm-restore PASS "$VVOL -> 9961: scsi1 matches baseline, boots" \
-  || record fresh-host-vm-restore FAIL "$(tail -3 "$RESULTS/fresh-vm-restore.log")"
-qm stop 9961 >/dev/null 2>&1 || true
-pct restore 9962 "$CVOL" --storage local-lvm --unprivileged 1 > "$RESULTS/fresh-ct-restore.log" 2>&1 && {
-  ct_manifest 9962 "$RESULTS/fresh-ct"
-  OK=1; for k in meta sums xattr acl hardlinks; do diff -q "$FIX/ct.$k" "$RESULTS/fresh-ct.$k" >/dev/null || OK=0; done
-  [ $OK = 1 ] && record fresh-host-ct-restore PASS "$CVOL -> 9962: data/ownership/modes/xattrs/ACLs/links match baseline" \
-    || record fresh-host-ct-restore FAIL "metadata differs"
-} || record fresh-host-ct-restore FAIL "$(tail -3 "$RESULTS/fresh-ct-restore.log")"
+for f in vm-scsi1.sha256 ct.meta ct.sums ct.xattr ct.acl ct.hardlinks; do
+  [ -s "$FIX/$f" ] || fail "baseline missing: $FIX/$f"
+done
+NODE=$(hostname -s)
+[ "$NODE" != "$SOURCE" ] || fail "fresh host must have a different hostname from $SOURCE"
+[ ! -e /etc/pve/corosync.conf ] || fail "fresh host must be standalone"
+[ -z "$(find /etc/pve/nodes -type f \( -path '*/qemu-server/*.conf' -o -path '*/lxc/*.conf' \))" ] \
+  || fail "guest definitions already exist"
+[ "$(qm list | awk 'NR>1')" = "" ] && [ "$(pct list | awk 'NR>1')" = "" ] || fail "guests already exist"
+pvesm status --storage local-lvm | awk '$1=="local-lvm" && $3=="active"{ok=1} END{exit !ok}'
+BOOT=$(cat /proc/sys/kernel/random/boot_id)
+case "${1:-}" in
+  preflight)
+    ! grep -q '^restic:' /etc/pve/storage.cfg || fail "Restic storage definitions already exist"
+    if [ -d /etc/pve/priv/storage ]; then
+      [ -z "$(find /etc/pve/priv/storage -type f \( -name '*.restic-pw' -o -name '*.rest-pw' \))" ] \
+        || fail "Restic storage credentials already exist"
+    fi
+    for dir in /var/cache/pve-restic /root/.cache/restic /run/pve-restic; do
+      [ ! -d "$dir" ] || [ -z "$(find "$dir" -mindepth 1 -print -quit)" ] || fail "existing Restic state: $dir"
+    done
+    printf '%s %s\n' "$NODE" "$BOOT" > "$PROOF"
+    record "$CASE" PASS "$NODE: standalone, no guest definitions, Restic configuration, credentials or cache"
+    exit 0
+    ;;
+  restore)
+    [ -f "$PROOF" ] && [ "$(cat "$PROOF")" = "$NODE $BOOT" ] || fail "preflight required on this boot"
+    ;;
+  *) fail "usage: $0 preflight|restore" ;;
+esac
+
+CASE=fresh-host-attach
+[ "$(awk '/^restic:/ {print $2}' /etc/pve/storage.cfg)" = "$S" ] || fail "expected only $S attached"
+restic_env "$S"
+[ "$RESTIC_REPOSITORY" = "$REPO" ] || fail "unexpected recovery repository"
+pve-restic status "$S" > "$RESULTS/fresh-host-status.txt"
+grep -qx 'state: ok' "$RESULTS/fresh-host-status.txt"
+record "$CASE" PASS "existing spike repository attached successfully"
+
+CASE=fresh-host-discovery
+pve-restic list "$S" --json > "$RESULTS/fresh-host-points.json"
+pvesm list "$S" --vmid "$VM_SRC" > "$RESULTS/fresh-host-native-vm.txt"
+pvesm list "$S" --vmid "$CT_SRC" > "$RESULTS/fresh-host-native-ct.txt"
+python3 - "$RESULTS" "$S" "$SOURCE" "$VM_SRC" "$CT_SRC" "$VM_UUID" "$CT_UUID" <<'PY' > "$RESULTS/fresh-host-selection"
+import json, sys
+from pathlib import Path
+results, storage, namespace, vmid, ctid, vuuid, cuuid = sys.argv[1:]
+results = Path(results)
+points = json.loads((results / 'fresh-host-points.json').read_text())['points']
+for tag, gtype, gid, uuid in [('vm', 'qemu', vmid, vuuid), ('ct', 'lxc', ctid, cuuid)]:
+    point, = [p for p in points if p['uuid'] == uuid]
+    assert (point['type'], point['vmid'], point['ns'], point['node']) == (gtype, int(gid), namespace, namespace), point
+    expected = {'config', 'disk-drive-scsi0', 'disk-drive-scsi1'} if tag == 'vm' else {'config', 'rootfs'}
+    assert set(point['components']) == expected, point
+    vol = storage + ':' + point['volname']
+    native = {l.split()[0] for l in (results / f'fresh-host-native-{tag}.txt').read_text().splitlines() if l.strip()}
+    assert vol in native, (vol, native)
+    print(vol)
+    if tag == 'vm':
+        print(point['components']['disk-drive-scsi0'])
+PY
+mapfile -t selection < "$RESULTS/fresh-host-selection"
+[ "${#selection[@]}" = 3 ]
+VVOL=${selection[0]}
+BOOT_DISK=${selection[1]}
+CVOL=${selection[2]}
+record "$CASE" PASS "native inventory exposed both pinned recovery points for absent $SOURCE guests"
+
+CASE=fresh-host-vm-restore
+qmrestore "$VVOL" "$VM_TARGET" --storage local-lvm > "$RESULTS/fresh-vm-restore.log" 2>&1
+E0=$(restic dump --no-lock "$BOOT_DISK" /drive-scsi0.raw | sha256sum | cut -d' ' -f1)
+[ "$(vm_disk_sum "$VM_TARGET" scsi0)" = "$E0" ] || fail "VM boot disk differs from backup"
+[ "$(vm_disk_sum "$VM_TARGET" scsi1)" = "$(cat "$FIX/vm-scsi1.sha256")" ] || fail "VM data disk differs from fixture"
+RUNNING_VM=1
+qm start "$VM_TARGET"
+wait_boot "$VM_TARGET" 400 'login:'
+qm status "$VM_TARGET" | grep -qx 'status: running'
+qm stop "$VM_TARGET"
+RUNNING_VM=0
+record "$CASE" PASS "both disks verified and guest reached its serial login prompt"
+
+CASE=fresh-host-ct-restore
+pct restore "$CT_TARGET" "$CVOL" --storage local-lvm --unprivileged 1 > "$RESULTS/fresh-ct-restore.log" 2>&1
+pct config "$CT_TARGET" > "$RESULTS/fresh-ct-config.txt"
+grep -q '^mp0:' "$RESULTS/fresh-ct-config.txt"
+grep -qx 'unprivileged: 1' "$RESULTS/fresh-ct-config.txt"
+ct_manifest "$CT_TARGET" "$RESULTS/fresh-ct"
+for k in meta sums xattr acl hardlinks; do
+  diff -u "$FIX/ct.$k" "$RESULTS/fresh-ct.$k" > "$RESULTS/fresh-ct.diff.$k"
+done
+RUNNING_CT=1
+pct start "$CT_TARGET"
+pct status "$CT_TARGET" | grep -qx 'status: running'
+pct exec "$CT_TARGET" -- sh -c 'cat /fixture/hello.txt /data/fixture/mp-file' > "$RESULTS/fresh-ct-live.txt"
+printf 'hello from pve-restic\non mount point\n' | diff -u - "$RESULTS/fresh-ct-live.txt"
+pct stop "$CT_TARGET"
+RUNNING_CT=0
+record "$CASE" PASS "guest started and rootfs plus mount-point data and metadata match"

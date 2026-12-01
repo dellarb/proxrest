@@ -231,7 +231,7 @@ sub verify_components {
     return if $self->verify_mode() ne 'enhanced';
     my $t0 = time();
     my $snaps = RS::list_snapshots($self->{scfg}, $self->{storeid},
-        '--tag', "$RS::APP_TAG,backup:$b->{uuid}");
+        $b->{uuid});
     my %by_id = map { $_->{id} => $_ } @$snaps;
     for my $c (@{ $b->{components} }) {
         my $s = $by_id{ $c->{snapshot_id} }
@@ -323,6 +323,7 @@ sub backup_vm {
     my ($self, $vmid, $guest_config, $volumes, $info) = @_;
     my $b = $self->{backup} or die "backup_init not called\n";
 
+    die "VM backup has no eligible disks\n" if !keys %$volumes;
     for my $device (sort keys %$volumes) {
         my $v = $volumes->{$device};
         die "unsafe device name '$device'\n" if $device !~ m/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
@@ -578,7 +579,7 @@ sub point_and_manifest {
     my $cache = $self->{restore_cache} //= {};
     return @{ $cache->{$volname} } if $cache->{$volname};
     my $p = RS::find_point($self->{scfg}, $self->{storeid}, $volname);
-    my $m = RS::read_manifest($self->{scfg}, $self->{storeid}, $p);
+    my $m = $p->{manifest};
     $cache->{$volname} = [$p, $m];
     return ($p, $m);
 }

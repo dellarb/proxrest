@@ -242,16 +242,18 @@ sub forget_point {
     RS::run($scfg, $storeid, ['forget', $p->{commit}->{id}]);
     # restic forget can exit 0 although the backend refused the removal (e.g. an
     # append-only server answering 403) - verify before touching components.
-    my $left = RS::list_snapshots($scfg, $storeid, '--tag', "$RS::APP_TAG,backup:$p->{uuid}");
+    my $left = RS::list_snapshots($scfg, $storeid, $p->{uuid});
     die "commit $p->{commit}->{id} still present after forget - backend refused deletion?"
         . " components left untouched\n"
         if grep { $_->{id} eq $p->{commit}->{id} } @$left;
     $logfunc->('info', "removed commit $p->{commit}->{id} of recovery point $p->{uuid}");
     my @ids = sort map { $_->{id} } values %{ $p->{components} };
     RS::run($scfg, $storeid, ['forget', @ids]) if @ids;
-    $left = RS::list_snapshots($scfg, $storeid, '--tag', "$RS::APP_TAG,backup:$p->{uuid}");
-    die "recovery point $p->{uuid}: " . scalar(@$left) . " component snapshot(s) could not be"
-        . " removed (now orphaned, invisible)\n" if @$left;
+    $left = RS::list_snapshots($scfg, $storeid, $p->{uuid});
+    my %target = map { $_ => 1 } @ids;
+    my @remaining = grep { $target{$_->{id}} } @$left;
+    die "recovery point $p->{uuid}: " . scalar(@remaining) . " component snapshot(s) could not be"
+        . " removed (now orphaned, invisible)\n" if @remaining;
     $logfunc->('info', "removed " . scalar(@ids) . " component snapshot(s); run 'restic prune'"
         . " manually to reclaim space");
 }

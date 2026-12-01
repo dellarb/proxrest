@@ -1,68 +1,123 @@
 #!/bin/bash
-# Retention / deletion scoping on a deletable REST repository:
-# - logical points pruned as a unit, commit first, exact components only
-# - other namespaces (simulated second host on same repo) and unrelated restic
-#   snapshots are never touched; incomplete groups stay hidden
-# - hostile/malformed provider snapshots are rejected, not listed
+# Exact snapshot-set assertions on the disposable, deletable loopback REST repo.
 . "$(dirname "$0")/lib.sh"
-S=restic-rest
-S2=restic-rest-ns2
-
-count() { pve-restic list "$1" --json | python3 -c "import json,sys; d=json.load(sys.stdin); print(sum(1 for p in d['points'] if p['ns']=='$2' and p['vmid']==$3))"; }
-total_snaps() { (restic_env $S; restic snapshots --json | python3 -c 'import json,sys;print(len(json.load(sys.stdin)))'); }
-
-# second "host": same repository, different namespace, same VMID
-pvesm status --storage $S2 >/dev/null 2>&1 || {
-  pvesm add restic $S2 --restic-repo rest:http://127.0.0.1:8001/spike/repo --username spike --namespace other-host --content backup >/dev/null
-  cat /etc/pve/priv/storage/$S.restic-pw | pve-restic set-secret $S2 repo >/dev/null
-  cat /etc/pve/priv/storage/$S.rest-pw | pve-restic set-secret $S2 rest >/dev/null
+BASE=restic-rest
+S=restic-retention-test
+S2=restic-delete-test
+RUN=$(cat /proc/sys/kernel/random/uuid)
+NS=retention-$RUN
+NS2=delete-$RUN
+ART=$RESULTS/retention
+mkdir -p "$ART"
+CASE=retention-setup
+ADDED=()
+finish() {
+  local status=$?
+  for s in "${ADDED[@]}"; do pvesm remove "$s" || status=1; done
+  if (( status )); then record "$CASE" FAIL "see $ART"; fi
+  exit "$status"
 }
-qm status $VM_SRC | grep -q running || qm start $VM_SRC
-vzdump $VM_SRC --storage $S2 --mode snapshot --fleecing enabled=1,storage=local-lvm >/dev/null 2>&1
-vzdump $VM_SRC --storage $S --mode snapshot --fleecing enabled=1,storage=local-lvm >/dev/null 2>&1
-vzdump $VM_SRC --storage $S --mode snapshot --fleecing enabled=1,storage=local-lvm >/dev/null 2>&1
+trap finish EXIT
 
-# unrelated restic snapshot in the same repository
-(restic_env $S; echo "not a pve backup" | restic backup --stdin --stdin-filename unrelated.txt --tag unrelated-app -q >/dev/null)
-UNREL=$( (restic_env $S; restic snapshots --json --tag unrelated-app | python3 -c 'import json,sys;print(json.load(sys.stdin)[-1]["id"])') )
+restic_env "$BASE"
+[ "$RESTIC_REPOSITORY" = rest:http://127.0.0.1:8001/spike/repo ]
+for s in "$S" "$S2"; do
+  ns=$NS
+  if [ "$s" = "$S2" ]; then ns=$NS2; fi
+  pvesm add restic "$s" --restic-repo "$RESTIC_REPOSITORY" --username "$RESTIC_REST_USERNAME" \
+    --namespace "$ns" --content backup > "$ART/add-$s.log" 2>&1
+  ADDED+=("$s")
+  pve-restic set-secret "$s" repo < "$RESTIC_PASSWORD_FILE" >/dev/null
+  pve-restic set-secret "$s" rest < "/etc/pve/priv/storage/$BASE.rest-pw" >/dev/null
+done
 
-# hostile commit: claims a component that does not exist, and an unknown schema
-(restic_env $S; echo '{}' | restic backup --stdin --stdin-filename manifest.json -q \
-   --tag pve-restic --tag schema:1 --tag ns:pve-dev --tag type:qemu --tag vmid:9901 --tag guest:fake \
-   --tag backup:00000000-0000-4000-8000-000000000001 --tag component:commit --tag time:1 --tag parts:disk-ghost >/dev/null)
-(restic_env $S; echo '{}' | restic backup --stdin --stdin-filename manifest.json -q \
-   --tag pve-restic --tag schema:99 --tag ns:pve-dev --tag type:qemu --tag vmid:9901 --tag guest:fake \
-   --tag backup:00000000-0000-4000-8000-000000000002 --tag component:commit --tag time:1 --tag parts:config >/dev/null)
+inventory() { restic snapshots --json > "$ART/$1.raw.json"; }
+native() {
+  local file=$1; shift
+  "$@" > "$ART/$file.log" 2>&1 || return
+  ! grep -Eiq '(^|[[:space:]])(error|fatal|failed|refused)(:|[[:space:]]|$)|still present|left untouched' "$ART/$file.log"
+}
 
-LIST=$(pve-restic list $S)
-echo "$LIST" > "$RESULTS/retention-list-before.txt"
-REJ=$(echo "$LIST" | grep -c '^rejected' || true)
-LISTED_FAKE=$(pvesm list $S | grep -c '00000000-0000-4000-8000' || true)
-[ "$REJ" -ge 2 ] && [ "$LISTED_FAKE" = 0 ] && record discovery-rejects-hostile PASS "$(echo "$LIST" | grep '^rejected' | tr '\n' ' ')" \
-  || record discovery-rejects-hostile FAIL "rejected=$REJ listed_fake=$LISTED_FAKE"
+qm status "$VM_SRC" | grep -q running || qm start "$VM_SRC"
+native backup-other vzdump "$VM_SRC" --storage "$S2" --mode snapshot --fleecing enabled=1,storage=local-lvm
+native backup-first vzdump "$VM_SRC" --storage "$S" --mode snapshot --fleecing enabled=1,storage=local-lvm
+native backup-last vzdump "$VM_SRC" --storage "$S" --mode snapshot --fleecing enabled=1,storage=local-lvm
 
-N1=$(count $S pve-dev $VM_SRC); N2=$(count $S other-host $VM_SRC); T0=$(total_snaps)
-log "before prune: pve-dev=$N1 other-host=$N2 snapshots=$T0"
-pvesm prune-backups $S --keep-last 1 --vmid $VM_SRC --type qemu --dry-run 1 > "$RESULTS/retention-dryrun.txt" 2>&1
-pvesm prune-backups $S --keep-last 1 --vmid $VM_SRC --type qemu > "$RESULTS/retention-prune.txt" 2>&1
-M1=$(count $S pve-dev $VM_SRC); M2=$(count $S other-host $VM_SRC); T1=$(total_snaps)
-UNREL_OK=$( (restic_env $S; restic snapshots --json | python3 -c "import json,sys;print(sum(1 for s in json.load(sys.stdin) if s['id']=='$UNREL'))") )
-INCOMP=$(pve-restic list $S | grep -c '^incomplete' || true)
-EXPECT_REMOVED=$(( (N1-1) ))
-if [ "$M1" = 1 ] && [ "$M2" = "$N2" ] && [ "$UNREL_OK" = 1 ]; then
-  record retention-scoped PASS "pve-dev $N1->$M1, other-host $N2->$M2 (untouched), unrelated snapshot intact, snapshots $T0->$T1, incomplete groups still hidden: $INCOMP"
-else record retention-scoped FAIL "pve-dev $N1->$M1 other-host $N2->$M2 unrelated=$UNREL_OK"; fi
+pve-restic list "$S" --json > "$ART/points.json"
+read -r REMOVE KEEP DELETE DELETE_VOL < <(python3 - "$ART/points.json" "$NS" "$NS2" "$VM_SRC" <<'PY'
+import json, sys
+path, ns, ns2, vmid = sys.argv[1:]
+points = json.load(open(path))['points']
+def select(namespace, count):
+    chosen = [p for p in points if p['ns'] == namespace]
+    assert len(chosen) == count and all(p['vmid'] == int(vmid) and p['type'] == 'qemu' for p in chosen), chosen
+    assert len({p['guest'] for p in chosen}) == 1, chosen
+    assert all(set(p['components']) == {'config', 'disk-drive-scsi0', 'disk-drive-scsi1'} for p in chosen)
+    return chosen
+first, last = select(ns, 2)
+other, = select(ns2, 1)
+assert first['ctime'] < last['ctime']
+print(first['uuid'], last['uuid'], other['uuid'], other['volname'])
+PY
+)
 
-# manual deletion of one logical point (other namespace) via native pvesm free
-V=$(pve-restic list $S2 --json | python3 -c "
-import json,sys; d=json.load(sys.stdin)
-p=[p for p in d['points'] if p['ns']=='other-host' and p['vmid']==$VM_SRC]
-print('$S2:'+p[-1]['volname'])")
-T2=$(total_snaps)
-pvesm free "$V" > "$RESULTS/retention-free.txt" 2>&1 || true
-T3=$(total_snaps)
-L2=$(count $S other-host $VM_SRC); L1=$(count $S pve-dev $VM_SRC)
-grep -q 'removed commit' "$RESULTS/retention-free.txt" && [ "$L1" = 1 ] \
-  && record delete-point PASS "deleted $V: other-host $M2->$L2, pve-dev untouched ($L1), snapshots $T2->$T3; $(grep -E 'removed' "$RESULTS/retention-free.txt" | tr '\n' ' ')" \
-  || record delete-point FAIL "$(cat "$RESULTS/retention-free.txt" | head -3)"
-pvesm remove $S2
+# Shares the victim's backup tag but belongs to a different application.
+printf 'unrelated content\n' | restic backup --stdin --stdin-filename unrelated.txt \
+  --tag unrelated-app --tag "backup:$REMOVE" -q
+# Uncommitted data and invalid commits must remain hidden and physically intact.
+printf 'abandoned content\n' | restic backup --stdin --stdin-filename qemu-server.conf -q \
+  --tag pve-restic --tag schema:1 --tag "ns:$NS" --tag type:qemu --tag "vmid:$VM_SRC" \
+  --tag guest:fixture --tag "backup:$RUN" --tag component:config
+BAD=$(cat /proc/sys/kernel/random/uuid)
+printf '{}\n' | restic backup --stdin --stdin-filename manifest.json -q \
+  --tag pve-restic --tag schema:1 --tag "ns:$NS" --tag type:qemu --tag "vmid:$VM_SRC" \
+  --tag guest:fixture --tag "backup:$BAD" --tag component:commit --tag time:1 --tag parts:disk-ghost+config
+
+CASE=discovery-rejects-hostile
+pve-restic list "$S" --json > "$ART/discovery.json"
+pvesm list "$S" --vmid "$VM_SRC" > "$ART/discovery-native.txt"
+python3 - "$ART/discovery.json" "$BAD" "$RUN" <<'PY'
+import json, sys
+path, bad, incomplete = sys.argv[1:]
+data = json.load(open(path))
+assert any(p['uuid'] == bad and 'missing component' in p['reason'] for p in data['rejected']), data['rejected']
+assert any(p['uuid'] == incomplete for p in data['incomplete']), data['incomplete']
+PY
+! grep -F -e "$BAD" -e "$RUN" "$ART/discovery-native.txt"
+record "$CASE" PASS "malformed commit rejected and partial backup hidden"
+
+assert_delta() {
+  python3 - "$ART" "$1" "$2" "${3:-}" <<'PY'
+import json, sys
+from pathlib import Path
+root, before, after, uuid = sys.argv[1:]
+def inventory(name):
+    return {s['id']: s for s in json.loads((Path(root) / (name + '.raw.json')).read_text())}
+old, new = inventory(before), inventory(after)
+expected = {sid for sid, snap in old.items()
+            if uuid and {'pve-restic', f'backup:{uuid}'}.issubset(snap.get('tags') or [])}
+if uuid:
+    assert len(expected) == 4, (uuid, expected)
+assert old.keys() - new.keys() == expected, (old.keys() - new.keys(), expected)
+assert not new.keys() - old.keys(), new.keys() - old.keys()
+PY
+}
+
+CASE=retention-scoped
+inventory before
+native dry-run pvesm prune-backups "$S" --keep-last 1 --vmid "$VM_SRC" --type qemu --dry-run 1
+grep -E "^[^[:space:]]+/$REMOVE[[:space:]].*[[:space:]]remove$" "$ART/dry-run.log"
+grep -E "^[^[:space:]]+/$KEEP[[:space:]].*[[:space:]]keep$" "$ART/dry-run.log"
+awk -v storage="$S:" 'index($1, storage)==1 { n++ } END { exit n!=2 }' "$ART/dry-run.log"
+inventory after-dry-run
+assert_delta before after-dry-run
+native prune pvesm prune-backups "$S" --keep-last 1 --vmid "$VM_SRC" --type qemu
+inventory after-prune
+assert_delta before after-prune "$REMOVE"
+record "$CASE" PASS "exactly the expired commit and its three components removed"
+
+CASE=delete-point
+native free pvesm free "$S2:$DELETE_VOL"
+inventory after-free
+assert_delta after-prune after-free "$DELETE"
+record "$CASE" PASS "exactly the selected commit and its three components removed"

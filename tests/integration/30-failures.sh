@@ -80,21 +80,68 @@ systemctl start rest-spike; trap - EXIT; sleep 1
 [ "$S" = unavailable ] && [ "$UR" = failed ] && record fail-unreachable PASS "status=$S; pvesm status=$PS; vzdump failed: $(grep -m1 -E 'ERROR|not online' "$RESULTS/fail-unreach.log" | cut -c1-140)" \
   || record fail-unreachable FAIL "status=$S vzdump=$UR"
 
-# --- 6. append-only: plugin refuses deletion, server enforces independently ---
-V=$(newest_volid restic-remote $VM_SRC)
-BEFORE=$(pve-restic list restic-remote --json | python3 -c 'import json,sys;print(len(json.load(sys.stdin)["points"]))')
-pvesm free "$V" > "$RESULTS/fail-appendonly.log" 2>&1 || true
-AFTER=$(pve-restic list restic-remote --json | python3 -c 'import json,sys;print(len(json.load(sys.stdin)["points"]))')
-if grep -q 'append-only - deletion disabled' "$RESULTS/fail-appendonly.log" && [ "$BEFORE" = "$AFTER" ]; then
-  record append-only-plugin PASS "pvesm free refused by plugin (note: pvesm exits 0, error is in the worker output); points $BEFORE -> $AFTER"
-else record append-only-plugin FAIL "points $BEFORE -> $AFTER: $(head -2 "$RESULTS/fail-appendonly.log")"; fi
-P=$(pvesm prune-backups restic-remote --keep-last 1 --vmid $VM_SRC --type qemu 2>&1 | tail -3)
-NOW=$(pve-restic list restic-remote --json | python3 -c 'import json,sys;print(len(json.load(sys.stdin)["points"]))')
-[ "$NOW" = "$AFTER" ] && record append-only-prune PASS "prune-backups on append-only storage removed nothing; output: $P" \
-  || record append-only-prune FAIL "points $AFTER -> $NOW"
-SNAP=$( (restic_env restic-remote; restic snapshots --json --tag component:config | python3 -c 'import json,sys;print(json.load(sys.stdin)[0]["id"])') )
-(restic_env restic-remote; restic forget "$SNAP") > "$RESULTS/fail-appendonly-server.log" 2>&1 || true
-STILL=$( (restic_env restic-remote; restic snapshots --json | python3 -c "import json,sys;print(sum(1 for s in json.load(sys.stdin) if s['id']=='$SNAP'))") )
-if [ "$STILL" = 1 ] && grep -q 403 "$RESULTS/fail-appendonly-server.log"; then
-  record append-only-server PASS "server rejected raw restic forget with 403; snapshot intact (note: restic forget still exited 0)"
-else record append-only-server FAIL "snapshot present=$STILL: $(head -2 "$RESULTS/fail-appendonly-server.log")"; fi
+# --- 6. Plugin refuses deletion even when the loopback server accepts it ---
+(
+  restic_env restic-rest
+  [ "$RESTIC_REPOSITORY" = rest:http://127.0.0.1:8001/spike/repo ]
+  S=restic-rest-append-test
+  pvesm add restic "$S" --restic-repo "$RESTIC_REPOSITORY" --username "$RESTIC_REST_USERNAME" \
+    --namespace pve-dev --content backup --restic-append-only 1
+  trap 'pvesm remove "$S"' EXIT
+  pve-restic set-secret "$S" repo < "$RESTIC_PASSWORD_FILE" >/dev/null
+  pve-restic set-secret "$S" rest < /etc/pve/priv/storage/restic-rest.rest-pw >/dev/null
+  V=$(newest_volid "$S" "$VM_SRC")
+  [ -n "$V" ]
+  snapshot_ids() {
+    restic snapshots --json | python3 -c 'import json,sys; print("\n".join(sorted(s["id"] for s in json.load(sys.stdin))))'
+  }
+  BEFORE=$(snapshot_ids)
+  pvesm free "$V" > "$RESULTS/fail-appendonly.log" 2>&1 || true
+  AFTER=$(snapshot_ids)
+  if grep -q 'append-only - deletion disabled' "$RESULTS/fail-appendonly.log" && [ "$BEFORE" = "$AFTER" ]; then
+    record append-only-plugin PASS "explicit deletion refused and all snapshots preserved"
+  else
+    record append-only-plugin FAIL "missing refusal or snapshot inventory changed"
+  fi
+  pvesm prune-backups "$S" --keep-last 1 --vmid "$VM_SRC" --type qemu > "$RESULTS/fail-appendonly-prune.log" 2>&1
+  NOW=$(snapshot_ids)
+  if grep -q 'append-only: not removing' "$RESULTS/fail-appendonly-prune.log" && [ "$NOW" = "$AFTER" ]; then
+    record append-only-prune PASS "retention refused and all snapshots preserved"
+  else
+    record append-only-prune FAIL "missing refusal or snapshot inventory changed"
+  fi
+)
+# Exercise server enforcement only on an isolated, disposable loopback repository.
+(
+  umask 077
+  W=$(mktemp -d)
+  cleanup_append_only() {
+    if [ -n "${SERVER:-}" ]; then kill "$SERVER" 2>/dev/null || true; wait "$SERVER" 2>/dev/null || true; fi
+    rm -rf "$W"
+  }
+  trap cleanup_append_only EXIT
+  mkdir "$W/repo"
+  export RESTIC_REPOSITORY=rest:http://127.0.0.1:8002/test RESTIC_PASSWORD_FILE="$W/password"
+  cat /proc/sys/kernel/random/uuid > "$RESTIC_PASSWORD_FILE"
+  unset RESTIC_REST_USERNAME RESTIC_REST_PASSWORD
+  /usr/bin/restic-rest-server --append-only --no-auth --listen 127.0.0.1:8002 --path "$W/repo" \
+    > "$RESULTS/append-only-local-server.log" 2>&1 &
+  SERVER=$!
+  for _ in $(seq 1 20); do
+    kill -0 "$SERVER"
+    curl -s --max-time 1 -o /dev/null http://127.0.0.1:8002/ && break
+    sleep 0.1
+  done
+  kill -0 "$SERVER"
+  restic init > "$RESULTS/append-only-local-init.log" 2>&1
+  printf 'append-only test\n' | restic backup --stdin --stdin-filename fixture.txt -q
+  SNAP=$(restic snapshots --json | python3 -c 'import json,sys; s,=json.load(sys.stdin); print(s["id"])')
+  restic forget "$SNAP" > "$RESULTS/fail-appendonly-server.log" 2>&1 || true
+  STILL=$(restic snapshots --json | python3 -c 'import json,sys; s,=json.load(sys.stdin); print(s["id"])')
+  if [ "$STILL" = "$SNAP" ] && grep -q 403 "$RESULTS/fail-appendonly-server.log"; then
+    record append-only-server PASS "local append-only server returned HTTP 403 and kept the exact snapshot"
+  else
+    record append-only-server FAIL "see fail-appendonly-server.log"
+    exit 1
+  fi
+)

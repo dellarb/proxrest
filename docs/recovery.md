@@ -6,7 +6,7 @@ Needs only: the repository location, the restic repository password, and the RES
 It does **not** need the original host's `/etc/pve`, storage config, cache or guest definitions.
 
 ```sh
-# Install on a Proxmox VE 9.3.1 or newer node
+# Package minimums are pve-manager 9.3.1 and libpve-storage-perl 9.1.24
 apt install ./pve-restic_<version>_all.deb
 ```
 
@@ -43,8 +43,39 @@ restic mount /mnt/r &   # then:
 qm importdisk 101 /mnt/r/ids/<disk-snapshot-short-id>/drive-scsi0.raw local-lvm
 ```
 
-## C. Spike fresh-host test (pending owner rollback of pve-dev)
-Data for this test lives on remote (`/backups/proxrest`, append-only, tags `spike` and
-`spike-run-<id>`). Credentials are in `./secrets/test-repo.env` on the workstation
-(not in Git). Baseline fixture checksums and metadata are in `tests/results/fixtures/`.
-After rollback, run `tests/integration/80-fresh-host.sh` (see its header) on the clean host.
+## C. Fresh-host recovery drill
+
+Install the package and test prerequisites on a clean standalone disposable PVE node with a different
+hostname and an active `local-lvm` target. Set up the test marker `/etc/pve-restic-disposable`. Copy
+the integration scripts and the checked-in fixture baselines into `$RESULTS/fixtures`.
+
+Run `80-fresh-host.sh preflight` before attaching any Restic storage. Use the native storage wizard
+in section A to attach the append-only Hermes spike repository as `restic-dr`. For Playwright automation use
+`tests/gui/setup.js` with `FRESH_HOST=1 TEST_ID=restic-dr TEST_NODE=<target-node>` and the REST
+connection variables defined by that script. Credentials come from
+the disposable repository's `secrets/test-repo.env` on the workstation. Run `80-fresh-host.sh restore`
+on the same boot and with the same results directory. The script checks native inventory for pinned
+VM and CT recovery points for the old host, verifies both VM disks and CT fixture metadata and data,
+and starts both restored guests.
+
+## D. Shared-repository maintenance
+
+**Exclusive repository-wide access is required before external destructive maintenance.** Restic
+locks span individual commands. A PVE guest backup spans multiple commands, including intervals
+between components and the completion snapshot. Orphan age and an empty Restic lock list cannot
+prove the repository is idle.
+
+1. Identify every PVE storage definition and other client using the repository. Disable their backup
+   schedules and manual writers and finish or cancel every active job. Finish active restores before
+   maintenance so their component snapshots remain available.
+2. Restrict repository access to the maintenance operator for the entire operation. For REST, use
+   server-side access control or an isolated maintenance endpoint with normal write access. For
+   mounted repositories, detach other clients or revoke their access. Postpone maintenance if access
+   cannot be restricted or a client cannot be accounted for.
+3. Run native Restic checks and explicitly approved maintenance under normal Restic locking. Review
+   the operation and its scope across all namespaces and unrelated snapshots. Leave uncommitted
+   groups in place. The plugin has no automated orphan deletion or repository-wide prune.
+4. Re-enable access and schedules after maintenance completes.
+
+Keep privileged maintenance credentials off append-only clients. Native PVE retention and deletion
+are scoped to exact committed snapshots and are disabled for append-only storage.

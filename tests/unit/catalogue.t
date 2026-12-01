@@ -6,6 +6,7 @@ use warnings;
 use FindBin;
 use lib "$FindBin::Bin/../support";
 use ProxTest;
+use JSON;
 
 use PVE::Storage::Custom::ResticPlugin::Restic;
 my $R = 'PVE::Storage::Custom::ResticPlugin::Restic';
@@ -85,9 +86,89 @@ case 'unrelated-ignored' => sub {
 
 case 'colliding-vmid-time' => sub {
     # same vmid/timestamp, different uuid -> distinct volnames
-    my ($p) = $gp->([snap($U1, 'config'), commit($U1, 'config'), snap($U2, 'config', ns => 'h2'), commit($U2, 'config', ns => 'h2')]);
+    my ($p) = $gp->([snap($U1, 'disk-a'), snap($U1, 'config'), commit($U1, 'disk-a+config'),
+        snap($U2, 'disk-a', ns => 'h2'), snap($U2, 'config', ns => 'h2'), commit($U2, 'disk-a+config', ns => 'h2')]);
     is(scalar(@$p), 2, 'same vmid/time from two namespaces both listed');
     isnt($p->[0]{volname}, $p->[1]{volname}, 'volnames unique despite vmid/time collision');
+};
+
+case 'uuid-filter-is-an-intersection' => sub {
+    no warnings 'redefine';
+    local *PVE::Storage::Custom::ResticPlugin::Restic::run = sub {
+        my (undef, undef, $args) = @_;
+        is_deeply($args, ['snapshots', '--json', '--no-lock', '--tag', "pve-restic,backup:$U1"],
+            'one filter requires both provider tag and backup UUID');
+        return encode_json([snap($U1, 'config')]);
+    };
+    my $s = $R->can('list_snapshots')->({}, 'test', $U1);
+    is(scalar(@$s), 1, 'only the requested group is returned');
+    ok(!eval { $R->can('list_snapshots')->({}, 'test', "$U1,pve-restic"); 1 }, 'reject tag injection');
+};
+
+case 'mandatory-guest-components' => sub {
+    my (undef, $rejected) = $gp->([
+        snap($U1, 'disk-a'), commit($U1, 'disk-a'),
+        snap($U2, 'config', type => 'lxc'), commit($U2, 'config', type => 'lxc'),
+    ]);
+    is_deeply([map { $_->{reason} } @$rejected],
+        ['missing mandatory config component', 'missing mandatory guest payload'],
+        'QEMU requires config and LXC requires its payload');
+    (undef, $rejected) = $gp->([snap($U1, 'config'), commit($U1, 'config')]);
+    like($rejected->[0]{reason}, qr/missing mandatory guest payload/, 'QEMU requires at least one disk');
+};
+
+case 'inconsistent-component-metadata' => sub {
+    my @parts = (snap($U1, 'disk-a'), snap($U1, 'config'));
+    my (undef, $rejected) = $gp->([@parts, commit($U1, 'disk-a+config+config')]);
+    like($rejected->[0]{reason}, qr/duplicate part/, 'commit inventory cannot repeat a component');
+    (undef, $rejected) = $gp->([@parts, snap($U1, 'firewall'), commit($U1, 'disk-a+config')]);
+    like($rejected->[0]{reason}, qr/undeclared/, 'unlisted member cannot be ignored');
+    (undef, $rejected) = $gp->([$parts[0], snap($U1, 'config', schema => 9), commit($U1, 'disk-a+config')]);
+    like($rejected->[0]{reason}, qr/foreign 'schema'/, 'component schema must match');
+    $parts[1]{hostname} = 'other';
+    (undef, $rejected) = $gp->([@parts, commit($U1, 'disk-a+config')]);
+    like($rejected->[0]{reason}, qr/foreign hostname/, 'component provenance must match');
+};
+
+case 'catalogue-validates-manifest-and-config' => sub {
+    local $/;
+    open my $sample, '<', "$FindBin::Bin/../results/sample-manifest-qemu.json" or die $!;
+    my $m = decode_json(<$sample>);
+    my @components = @{ $m->{components} };
+    my %identity = (ns => $m->{namespace}, guest => $m->{guest_id}, name => $m->{name}, vmid => $m->{vmid});
+    my @snaps = map {
+        my $s = snap($m->{backup_uuid}, $_->{name}, %identity);
+        $s->{paths} = [$_->{file}];
+        $s->{summary}{total_bytes_processed} = $_->{size};
+        $s;
+    } @components;
+    my $commit = snap($m->{backup_uuid}, 'commit', %identity,
+        time => $m->{backup_time}, parts => join('+', map { $_->{name} } @components));
+    $_->{hostname} = $m->{source_node} for @snaps, $commit;
+    # Fixture manifest IDs are deliberately different from the copied snapshot IDs.
+    my $config = "#qmdump#map:scsi0:drive-scsi0:local-lvm:raw:\n#qmdump#map:scsi1:drive-scsi1:local-lvm:raw:\n";
+    no warnings 'redefine';
+    local *PVE::Storage::Custom::ResticPlugin::Restic::run = sub {
+        my (undef, undef, $args) = @_;
+        return encode_json([@snaps, $commit]) if $args->[0] eq 'snapshots';
+        return (0, $args->[-1] eq '/manifest.json' ? encode_json($m) : $config, '');
+    };
+    my $catalogue = $R->can('recovery_points');
+    my ($points, $rejected) = $catalogue->({}, 'test');
+    is(scalar(@$points), 1, 'copied recovery point still discoverable');
+    is($points->[0]{manifest}{components}[0]{snapshot_id}, $snaps[0]{id}, 'restore uses current snapshot ID');
+    $m->{vmid}++;
+    ($points, $rejected) = $catalogue->({}, 'test');
+    is(scalar(@$points), 0, 'manifest identity mismatch hidden from discovery');
+    like($rejected->[0]{reason}, qr/manifest 'vmid'/, 'reason identifies VMID mismatch');
+    $m->{vmid}--;
+    $config =~ s/^#qmdump#map:scsi1:.*\n//m;
+    ($points, $rejected) = $catalogue->({}, 'test');
+    is(scalar(@$points), 0, 'config and disk manifest must agree');
+    like($rejected->[0]{reason}, qr/inventories differ/, 'reason identifies disk mismatch');
+    $m->{components}[0]{file} = '/other.raw';
+    ($points, $rejected) = $catalogue->({}, 'test');
+    like($rejected->[0]{reason}, qr/invalid role or path/, 'incorrect component filename rejected');
 };
 
 case 'archive-name-parsing' => sub {

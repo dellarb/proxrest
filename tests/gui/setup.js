@@ -3,8 +3,12 @@
 const assert = require('node:assert/strict');
 const { chromium } = require(process.env.PW_CORE || 'playwright-core');
 
-const { PVE_URL, PVE_PASS, TEST_ID, TEST_MOUNT = '/mnt/restic-local', SCREENSHOTS } = process.env;
-assert.ok(PVE_URL && PVE_PASS && /^restic-web-[a-z0-9]+$/.test(TEST_ID || ''));
+const { PVE_URL, PVE_PASS, TEST_ID, TEST_MOUNT = '/mnt/restic-local', SCREENSHOTS,
+  TEST_REST_URL, TEST_REST_USER, TEST_REST_PASSWORD, TEST_REPO_PASSWORD, TEST_NODE = 'pve-dev',
+  FRESH_HOST = '' } = process.env;
+assert.ok(PVE_URL && PVE_PASS);
+assert.ok(FRESH_HOST ? TEST_ID === 'restic-dr' && TEST_REST_URL && TEST_NODE !== 'pve-dev'
+  : /^restic-web-[a-z0-9]+$/.test(TEST_ID || ''));
 const endpoint = path => new URL(path, PVE_URL).href;
 
 async function main() {
@@ -60,47 +64,47 @@ async function main() {
     await page.getByText('Datacenter', { exact: true }).first().click();
     await page.getByText('Storage', { exact: true }).first().click();
 
-    await openRestic();
-    assert.equal(await field('restic-password').getAttribute('type'), 'password');
-    assert.equal(await field('password').getAttribute('type'), 'password');
-    if (SCREENSHOTS) await page.screenshot({ path: SCREENSHOTS + '/restic-native-add.png' });
+    if (!FRESH_HOST) {
+      await openRestic();
+      assert.equal(await field('restic-password').getAttribute('type'), 'password');
+      assert.equal(await field('password').getAttribute('type'), 'password');
+      if (SCREENSHOTS) await page.screenshot({ path: SCREENSHOTS + '/restic-native-add.png' });
 
-    const password = 'disposable-browser-test-password';
-    const repo = TEST_MOUNT + '/' + TEST_ID;
-    await field('storage').fill(TEST_ID);
-    await field('restic-repo').fill(repo);
-    await field('is_mountpoint').fill(TEST_MOUNT);
-    await field('restic-password').fill(password);
-    await submit('No Restic repository found');
-    assert.equal((await storage(TEST_ID)).ok(), false);
-    await action('initialize');
-    await submit();
-    const response = await storage(TEST_ID);
-    assert.ok(response.ok());
-    const config = (await response.json()).data;
-    assert.equal(config['restic-repo'], repo);
-    assert.equal(config['restic-password'], undefined);
-    assert.equal(config['restic-setup'], undefined);
+      const password = 'disposable-browser-test-password';
+      const repo = TEST_MOUNT + '/' + TEST_ID;
+      await field('storage').fill(TEST_ID);
+      await field('restic-repo').fill(repo);
+      await field('is_mountpoint').fill(TEST_MOUNT);
+      await field('restic-password').fill(password);
+      await submit('No Restic repository found');
+      assert.equal((await storage(TEST_ID)).ok(), false);
+      await action('initialize');
+      await submit();
+      const response = await storage(TEST_ID);
+      assert.ok(response.ok());
+      const config = (await response.json()).data;
+      assert.equal(config['restic-repo'], repo);
+      assert.equal(config['restic-password'], undefined);
+      assert.equal(config['restic-setup'], undefined);
 
-    await openRestic();
-    await field('storage').fill(TEST_ID + '-attach');
-    await field('restic-repo').fill(repo);
-    await field('is_mountpoint').fill(TEST_MOUNT);
-    await field('restic-password').fill('wrong-password');
-    await submit('The Restic repository password is incorrect');
-    assert.equal((await storage(TEST_ID + '-attach')).ok(), false);
-    await field('restic-password').fill(password);
-    await action('initialize');
-    await submit('A Restic repository already exists here');
-    assert.equal((await storage(TEST_ID + '-attach')).ok(), false);
-    await action('attach');
-    await submit();
+      await openRestic();
+      await field('storage').fill(TEST_ID + '-attach');
+      await field('restic-repo').fill(repo);
+      await field('is_mountpoint').fill(TEST_MOUNT);
+      await field('restic-password').fill('wrong-password');
+      await submit('The Restic repository password is incorrect');
+      assert.equal((await storage(TEST_ID + '-attach')).ok(), false);
+      await field('restic-password').fill(password);
+      await action('initialize');
+      await submit('A Restic repository already exists here');
+      assert.equal((await storage(TEST_ID + '-attach')).ok(), false);
+      await action('attach');
+      await submit();
+    }
 
-    const { TEST_REST_URL, TEST_REST_USER, TEST_REST_PASSWORD, TEST_REPO_PASSWORD,
-      TEST_NODE = 'pve-dev' } = process.env;
     if (TEST_REST_URL) {
       await openRestic();
-      const id = TEST_ID + '-rest';
+      const id = FRESH_HOST ? TEST_ID : TEST_ID + '-rest';
       await field('storage').fill(id);
       await field('restic-repo').fill(TEST_REST_URL);
       await field('restic-password').fill(TEST_REPO_PASSWORD);
@@ -115,6 +119,8 @@ async function main() {
       assert.equal(saved['restic-append-only'], 1);
       assert.equal(saved['restic-repo'], 'rest:' + TEST_REST_URL);
       assert.equal(saved.password, undefined);
+      assert.equal(saved['restic-password'], undefined);
+      if (FRESH_HOST) assert.equal(saved.namespace, TEST_NODE);
 
       await page.reload();
       const node = page.locator('.x-tree-node-text').filter({ hasText: new RegExp('^' + TEST_NODE + '$') });
@@ -125,12 +131,23 @@ async function main() {
       }
       await resource.click();
       await page.getByText('Backups', { exact: true }).first().click();
-      await page.locator('.x-grid-row').filter({ hasText: /qemu\/\d+\// }).first().click();
+      const row = page.locator('.x-grid-row');
+      const vm = row.filter({ hasText: FRESH_HOST ? '06d18b99-776f-4728-90c3-e3f52227ee1f' : /qemu\/\d+\// }).first();
+      if (FRESH_HOST) {
+        await vm.waitFor({ timeout: 120000 });
+        await row.filter({ hasText: '95564c28-925d-4cd1-b0db-972aa37acd98' }).first().waitFor({ timeout: 120000 });
+        if (SCREENSHOTS) await page.screenshot({ path: SCREENSHOTS + '/fresh-host-native-backups.png' });
+      }
+      await vm.click();
       await page.getByRole('button', { name: 'Restore', exact: true }).click();
       await page.locator('.x-window input[name=vmid]').waitFor();
     }
 
     assert.equal((await ctx.request.get(endpoint('/pve-docs/pve-restic.html'))).ok(), false);
+    if (FRESH_HOST) {
+      console.log('PASS native UI attached the repository, showed both historical recovery points and opened restore');
+      return;
+    }
     console.log('PASS native Proxmox storage setup, local initialize and attach, connection errors, and credential privacy' +
       (TEST_REST_URL ? ', authenticated REST attachment, backup inventory and restore dialog' : ''));
   } finally {
