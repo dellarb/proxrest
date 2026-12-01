@@ -1,45 +1,85 @@
-# proxrest
+# pve-restic
 
-Proxmox VE storage plugin backing vzdump to restic repositories.
+`pve-restic` is a native Proxmox VE custom storage plugin that stores VM and LXC recovery points in ordinary Restic repositories. Backups are created by PVE's normal `vzdump` jobs and appear in the native Backups view. VM disks stream directly between PVE and Restic; the plugin does not stage full disk images on local storage.
 
-Committed documentation (product-facing):
+The project is independent and is not affiliated with or endorsed by Proxmox or Restic. This is a release candidate for owner review, not a public release. See [known compatibility and verification limits](docs/compatibility.md) before relying on it.
 
-* `docs/recovery.md` — fresh-host recovery and native PVE restore runbook
-* `docs/repository-format.md` — repository schema, tags and manual extraction
+## Requirements
 
-Planning notes, progress logs, phase-gate reports, spike write-ups and screenshots are kept **outside** this
-repository in the project's top-level `../docs/` directory, so they are not committed here.
+- Proxmox VE with `pve-manager >= 9.3.1` and `libpve-storage-perl >= 9.1.24`.
+- Debian Restic package `>= 0.18.0`, FUSE 3, `libnbd` and tar. The package declares these dependencies.
+- A local filesystem repository or a Restic REST server. PVE VM backup jobs require Fleecing with a suitable local storage.
+- Repository password and, for authenticated REST, endpoint credentials. Keep them in the native PVE storage configuration; do not put secrets in shell history.
 
-## Supported versions
+The tested baseline is PVE 9.3.1 on Debian 13 with Restic 0.18.0. Later PVE releases are unvalidated; PVE 8.x is unsupported.
 
-* Proxmox VE: the most recent stable release and later releases, from `pve-manager 9.3.1` and
-  `libpve-storage-perl 9.1.24`. The package declares these as dependencies, so older PVE 9.x and all PVE 8.x
-  releases are not supported.
-* Tested: PVE 9.3.1 on Debian 13 with `libpve-storage-perl 9.1.26`.
-* Restic: `0.18.0` or later (declared as a package dependency).
+## Install and configure
 
-Later PVE releases are supported by policy but have not been tested; check the test results before relying on
-them in production.
+Install the `.deb` on each PVE node that will use the storage:
 
-## Testing
+```sh
+apt install ./pve-restic_<version>_all.deb
+```
 
-| Suite | Where | Needs |
-|---|---|---|
-| Unit (`tests/unit/*.t`) | `tests/run.sh` | perl only; off-PVE stand-ins for `JSON`/`PVE::Tools` live in `tests/support/shim/` |
-| Integration (`tests/integration/`) | `bash tests/integration/run-all.sh` **on the disposable PVE host** as root | `/etc/pve-restic-disposable`, `qm`/`pvesm`, fixtures from `01-fixtures.sh`; not run by `tests/run.sh` |
+Configure the storage entirely in the Proxmox web UI:
 
-`tests/run.sh [filter]` runs the unit suite and prints a short summary. Everything else goes to a per-run folder
-under `build/test-runs/<run-id>/` (gitignored, kept until pruned), `latest` links to the newest:
+1. Go to **Datacenter → Storage → Add → Custom Plugins → Restic**.
+2. Enter a storage ID, repository location, repository password, and REST username/password if needed.
+3. Choose **initialize** only for an empty repository. Use **attach** for an existing one.
+4. Enable **Append-only server** only when the REST server enforces append-only access.
+5. For a local repository, set **Is Mountpoint** to the already-mounted filesystem path.
+6. Add the storage and confirm it is active in the native storage view.
 
-* `summary.txt` (also printed): PASS/FAIL/ERROR/CRASH counts, elapsed time, first failures, run path
-* `failures.txt`: every failure with test id and `file:line`; a test that never reported is `ERROR` (with the
-  engine's last frame), a whole-file load failure is `CRASH`; `COUNT MISMATCH` if records != declared tests
-* `detail/<suite>/<test>.log`: that test's output and `note_t` diagnostics; `raw.log`: complete engine output
-* `meta.txt`, `tests.txt` (per-test status), `history.tsv` (append-only ledger, also in the root of `build/test-runs/`)
+For a REST repository, use a Restic URL such as `rest:https://backup.example.net/repository`; configure the server CA or the storage's certificate fingerprint pin in the wizard. Do not disable TLS verification.
 
-**Never re-run to see more: read the run folder.** Flags: `--exact <id>`, `--last`, `--full <test>`,
-`--prune --keep N`. Env: `PROXTEST_LOGS`, `PROXTEST_TIMEOUT` (seconds per test file, default 120).
-`tests/selftest-runner.sh` verifies the runner offline against captured/synthetic logs.
+Create scheduled jobs at **Datacenter → Backup → Add**, select this storage, and enable Fleecing for VM jobs. Start with a small disposable VM and container and perform a restore before adding production guests.
 
-Writing tests: `use ProxTest;` then `case 'literal-name' => sub { is($got, $want, 'msg'); note_t('detail') };`
-(wraps Test::More; failures are reported at the caller's `file:line` with expected/got).
+## Operate and recover
+
+Browse recovery points in the storage's native **Backups** view. Use **Browse namespace** to filter the list. The write namespace defaults to the source node name. Native retention applies to complete logical recovery points. Deletion, orphan cleanup and prune are unavailable for append-only storage.
+
+The detailed [recovery runbook](docs/recovery.md) covers reconnecting a new host, native restore, stock-Restic extraction, repository maintenance, host-config export and limitations. The [repository format](docs/repository-format.md) documents the schema and manual extraction format.
+
+Quick recovery on a replacement host:
+
+1. Install the package and open **Datacenter → Storage → Add → Custom Plugins → Restic**.
+2. Attach the existing repository with its repository password and REST access details or trusted certificate.
+3. Browse the required namespace and restore the VM or container through the native PVE interface.
+4. Check storage, bridges, identity and external mount mappings before starting the restored guest.
+
+The repository and native Restic are sufficient for recovery; the original PVE storage configuration, plugin cache and source guest definitions are not required.
+
+## Build and verify
+
+Build a Debian package from this checkout (replace the version on each build):
+
+```sh
+packaging/build-deb.sh 0.1.0~spike27
+sha256sum build/pve-restic_0.1.0~spike27_all.deb
+```
+
+To remove the plugin, first remove the Restic storage in **Datacenter → Storage**, then run `apt remove pve-restic` on each node. Package removal leaves repository data and PVE storage definitions or secret files untouched; export the connection details if needed before removal and remove stale storage definitions explicitly in the UI.
+
+Run the offline suite from the repository root:
+
+```sh
+tests/run.sh
+tests/selftest-runner.sh
+```
+
+The native integration harness runs only as root on the marked disposable PVE host:
+
+```sh
+RESULTS=/root/spike-results bash tests/integration/run-all.sh
+```
+
+Read `build/test-runs/latest/failures.txt` and the corresponding detail logs after an offline test run; do not rerun solely to obtain more output. Integration setup and destructive-test safeguards are described in `tests/integration/` and the project-level runbook.
+
+## Project documents
+
+- [Compatibility and current verification status](docs/compatibility.md)
+- [Security model and limitations](docs/security.md)
+- [Performance measurements](docs/benchmarks.md)
+- [Recovery runbook](docs/recovery.md)
+- [Repository format](docs/repository-format.md)
+- [Changelog](CHANGELOG.md)
