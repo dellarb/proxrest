@@ -43,6 +43,7 @@ for mode in basic enhanced; do
   pvesm set "$S" --restic-verify "$mode" >/dev/null
   vzdump "$VM" --storage "$S" --mode stop "${FLEECE[@]}" > "$RESULTS/$NAME.$mode" 2>&1
   grep -q 'Backup job finished successfully' "$RESULTS/$NAME.$mode"
+  grep -Eq "basic component summary and inventory checks: [0-9]+\\.[0-9]{3}s \\(mode $mode\\)" "$RESULTS/$NAME.$mode"
 done
 if grep -q 'enhanced verification of' "$RESULTS/$NAME.basic"; then exit 1; fi
 grep -q 'enhanced verification of' "$RESULTS/$NAME.enhanced"

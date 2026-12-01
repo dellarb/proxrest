@@ -252,6 +252,7 @@ sub backup_stream {
     if ($code != 0) {
         $self->release_stale_locks();
     }
+    my $verify_start = Time::HiRes::time();
     die "component '$component': restic reported partial source read (exit 3) - failing\n"
         if $code == 3;
     die "component '$component': restic backup failed (exit $code): $err\n" if $code != 0;
@@ -263,6 +264,7 @@ sub backup_stream {
         die "component '$component': byte count mismatch (expected $expected_size, restic read"
             . " $bytes) - stream truncated?\n";
     }
+    $self->{backup}->{basic_verify_seconds} += Time::HiRes::time() - $verify_start;
     my $dt = time() - $t0 || 1;
     $self->log('info', sprintf("component %s: %s bytes, %s new data added, snapshot %s (%ds)",
         $component, $bytes, $s->{data_added} // '?', substr($snap, 0, 8), $dt));
@@ -327,12 +329,17 @@ sub verify_components {
 sub commit {
     my ($self) = @_;
     my $b = $self->{backup};
+    my $verify_start = Time::HiRes::time();
     my @parts = map { $_->{name} } @{ $b->{components} };
     my %seen;
     die "duplicate component names\n" if grep { $seen{$_}++ } @parts;
     die "backup missing guest configuration\n" if !$seen{config};
     die "VM backup missing disks\n" if $b->{type} eq 'qemu' && !grep { /^disk-/ } @parts;
     die "container backup missing rootfs\n" if $b->{type} eq 'lxc' && !$seen{rootfs};
+
+    $b->{basic_verify_seconds} += Time::HiRes::time() - $verify_start;
+    $self->log('info', sprintf('basic component summary and inventory checks: %.3fs (mode %s)',
+        $b->{basic_verify_seconds}, $self->verify_mode()));
 
     $self->verify_components();
 
