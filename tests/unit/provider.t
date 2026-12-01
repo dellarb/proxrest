@@ -73,6 +73,32 @@ case 'incomplete-inventory-cannot-commit' => sub {
     is($published, 0, 'no commit was published');
 };
 
+case 'commit-response-loss-reconciled-without-republication' => sub {
+    no warnings 'redefine';
+    my ($calls, $result, $lookup_error);
+    local *PVE::Storage::Custom::ResticPlugin::Provider::run_restic = sub {
+        $calls++;
+        return (1, '', 'connection lost');
+    };
+    local *PVE::Storage::Custom::ResticPlugin::Restic::recovery_points = sub {
+        die "lookup unavailable\n" if $lookup_error;
+        return $result;
+    };
+    for my $scenario (qw(accepted absent unavailable)) {
+        my $p = provider('basic');
+        $p->{backup}->{start} = 1;
+        $p->{backup}->{components} = [ { name => 'config', size => 4 },
+            { name => 'disk-scsi0', size => 8 } ];
+        $calls = 0;
+        $lookup_error = $scenario eq 'unavailable';
+        $result = $scenario eq 'accepted' ? [{ uuid => $p->{backup}->{uuid} }] : [];
+        my $ok = eval { $p->commit(); 1 };
+        is(!!$ok, $scenario eq 'accepted' ? 1 : '', "$scenario outcome is reconciled safely");
+        is($calls, 1, "$scenario does not publish a second commit");
+        ok(!$p->{backup}->{committed} || $scenario eq 'accepted', "$scenario does not claim an unknown commit");
+    }
+};
+
 case 'enhanced-reads-guest-configuration' => sub {
     no warnings 'redefine';
     my $snapshot = { id => 'a' x 64, tags => ['component:config',

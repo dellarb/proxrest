@@ -10,6 +10,17 @@ Committed documentation (product-facing):
 Planning notes, progress logs, phase-gate reports, spike write-ups and screenshots are kept **outside** this
 repository in the project's top-level `../docs/` directory, so they are not committed here.
 
+## Supported versions
+
+* Proxmox VE: the most recent stable release and later releases, from `pve-manager 9.3.1` and
+  `libpve-storage-perl 9.1.24`. The package declares these as dependencies, so older PVE 9.x and all PVE 8.x
+  releases are not supported.
+* Tested: PVE 9.3.1 on Debian 13 with `libpve-storage-perl 9.1.26`.
+* Restic: `0.18.0` or later (declared as a package dependency).
+
+Later PVE releases are supported by policy but have not been tested; check the test results before relying on
+them in production.
+
 ## Testing
 
 | Suite | Where | Needs |
