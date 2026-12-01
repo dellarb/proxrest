@@ -284,13 +284,15 @@ sub pid_alive {
 
 sub lock_holders {
     my ($scfg, $storeid) = @_;
-    my $ids = eval { run($scfg, $storeid, ['list', 'locks', '--no-lock'], noerr => 1, timeout => 60) } // '';
+    my $ids = run($scfg, $storeid, ['list', 'locks', '--no-lock'], timeout => 60);
     my @holders;
-    for my $id (grep { m/^[0-9a-f]{64}$/ } split(/\n/, $ids)) {
+    for my $id (split(/\n/, $ids)) {
+        die "invalid repository lock ID\n" if $id !~ /\A[0-9a-f]{64}\z/;
         my $raw = eval { run($scfg, $storeid, ['cat', 'lock', '--no-lock', $id], noerr => 1, timeout => 60) };
-        my $l = defined($raw) ? (eval { decode_json($raw) }) : undef;
-        next if ref($l) ne 'HASH';
-        push @holders, { %$l, id => $id, state => classify_lock($l, hostname(), \&pid_alive) };
+        my $lock = defined($raw) ? eval { decode_json($raw) } : undef;
+        my $entry = ref($lock) eq 'HASH' ? $lock : {};
+        my $state = ref($lock) eq 'HASH' ? classify_lock($lock, hostname(), \&pid_alive) : 'unknown';
+        push @holders, { %$entry, id => $id, state => $state };
     }
     return @holders;
 }
@@ -309,7 +311,7 @@ sub lock_summary {
 # Returns the number of stale locks found. $logfunc->(level, message).
 sub clear_stale_locks {
     my ($scfg, $storeid, $logfunc) = @_;
-    my @holders = eval { lock_holders($scfg, $storeid) };
+    my @holders = lock_holders($scfg, $storeid);
     for my $h (@holders) {
         $logfunc->($h->{state} eq 'stale' ? 'warn' : 'info', sprintf(
             "repository lock %s: %s%s by pid %s on %s since %s", substr($h->{id}, 0, 8), $h->{state},
@@ -317,6 +319,10 @@ sub clear_stale_locks {
     }
     my $stale = grep { $_->{state} eq 'stale' } @holders;
     return 0 if !$stale;
+    if (is_rest($scfg) || $scfg->{shared} || $scfg->{'restic-append-only'} || $stale != @holders) {
+        $logfunc->('warn', 'stale locks left for operator review; verify repository-wide quiescence before unlock');
+        return 0;
+    }
     my ($code, undef, $err) = eval { run($scfg, $storeid, ['unlock'], noerr => 1, timeout => 120) };
     if (defined($code) && $code == 0) {
         $logfunc->('warn', "removed $stale stale repository lock(s) left by an interrupted process");
@@ -325,6 +331,7 @@ sub clear_stale_locks {
         $why =~ s/\s+$//;
         $why = (split(/\n/, $why))[-1] // '';
         $logfunc->('err', "stale repository lock(s) not removed ($why); an operator with delete access must run 'restic unlock'");
+        return 0;
     }
     return $stale;
 }

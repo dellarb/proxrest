@@ -2,7 +2,7 @@
 # Build the pve-restic .deb (arch: all). Usage: packaging/build-deb.sh [version]
 set -eu
 cd "$(dirname "$0")/.."
-VERSION="${1:-0.1.0~spike6}"
+VERSION="${1:-0.1.0~spike8}"
 OUT="${OUT:-build}"
 ROOT="$OUT/pkgroot"
 rm -rf "$ROOT"; mkdir -p "$ROOT/DEBIAN" "$ROOT/usr/share/perl5/PVE/Storage/Custom/ResticPlugin" \

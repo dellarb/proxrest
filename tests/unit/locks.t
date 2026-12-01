@@ -37,3 +37,28 @@ case 'lock-bad-pid-is-unknown' => sub {
     is($R->can('classify_lock')->({ hostname => 'pve-dev', pid => '1; rm -rf /' }, 'pve-dev', $dead), 'unknown',
         'non-numeric pid is never passed to kill');
 };
+
+case 'automatic-unlock-requires-private-local-stale-locks' => sub {
+    no warnings 'redefine';
+    my @holders = ({ id => '0' x 64, state => 'stale' });
+    my @commands;
+    local *PVE::Storage::Custom::ResticPlugin::Restic::lock_holders = sub { @holders };
+    local *PVE::Storage::Custom::ResticPlugin::Restic::run = sub {
+        push @commands, $_[2];
+        return (0, '', '');
+    };
+    my $clear = $R->can('clear_stale_locks');
+    for my $cfg (
+        { 'restic-repo' => 'rest:https://example.invalid/backup' },
+        { 'restic-repo' => '/mnt/backup', shared => 1 },
+        { 'restic-repo' => '/mnt/backup', 'restic-append-only' => 1 },
+    ) {
+        is($clear->($cfg, 'test', sub {}), 0, 'operator retains control of unlock');
+    }
+    push @holders, { id => '1' x 64, state => 'remote' };
+    is($clear->({ 'restic-repo' => '/mnt/backup' }, 'test', sub {}), 0, 'mixed local and remote locks stay in place');
+    is_deeply(\@commands, [], 'no unlock attempted');
+    pop @holders;
+    is($clear->({ 'restic-repo' => '/mnt/backup' }, 'test', sub {}), 1, 'all holders are known stale and local');
+    is_deeply(\@commands, [['unlock']], 'uses native stale-only unlock');
+};

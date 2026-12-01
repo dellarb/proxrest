@@ -24,10 +24,14 @@ run_case 30-failures.sh restic-rest
 pve-restic unlock restic-rest >/dev/null 2>&1 || record stale-lock-cleanup FAIL "could not unlock restic-rest"
 run_case 35-mount-loss.sh
 run_case 36-stale-locks.sh
+run_case 37-native-cancel.sh
 run_case 40-retention.sh
 run_case 50-restore-variants.sh
 run_case 60-staging.sh
 run_case 70-manual-extract.sh restic-remote
+run_case 84-tls-rejection.sh
+run_case 85-vm-firmware.sh
+run_case 86-repository-copy.sh
 for id in "${targets[@]}"; do
   destroy_guest "$id" >/dev/null 2>&1 || record "cleanup-$id" FAIL "could not remove test guest"
 done
