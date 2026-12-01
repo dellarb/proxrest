@@ -25,6 +25,8 @@ usage: pve-restic <command> ...
   list <storage> [--json]           recovery points (all namespaces), rejected and incomplete groups
   forget <volid>                    delete one logical recovery point (commit first)
   check <storage> [restic check args...]   native 'restic check' (whole repository!)
+  cleanup <storage> [--min-age-hours N] [--apply --yes]   preview/remove old uncommitted groups
+  prune <storage> [--apply --yes]   repository-wide restic prune (exclusive access required)
   unlock <storage>                  remove STALE restic locks only (never --remove-all)
 EOF
     exit 2;
@@ -99,6 +101,26 @@ if ($cmd eq 'status') {
     my ($scfg, $storeid) = storage(shift @ARGV);
     RS::run($scfg, $storeid, ['unlock'], outfunc => sub { print "$_[0]\n" },
         errfunc => sub { print STDERR "$_[0]\n" });
+} elsif ($cmd eq 'cleanup' || $cmd eq 'prune') {
+    my ($scfg, $storeid) = storage(shift @ARGV);
+    my ($apply, $yes, $hours) = (0, 0, 24);
+    while (defined(my $a = shift @ARGV)) {
+        if ($a eq '--apply') { $apply = 1 }
+        elsif ($a eq '--yes') { $yes = 1 }
+        elsif ($a eq '--min-age-hours' && $cmd eq 'cleanup') { $hours = shift @ARGV // usage(); $hours =~ m/^[0-9]+$/ or die "bad hours\n" }
+        else { usage() }
+    }
+    die "--apply requires --yes (explicit confirmation)\n" if $apply && !$yes;
+    print "WARNING: " . ($apply ? "this DELETES data. " : "preview only. ")
+        . "Ensure no other client writes to or reads from this repository.\n";
+    if ($cmd eq 'cleanup') {
+        my $r = PVE::Storage::Custom::ResticPlugin->cleanup_orphans($scfg, $storeid,
+            apply => $apply, min_age => $hours * 3600);
+        printf "eligible groups: %d, kept: %d, removed snapshots: %d\n", scalar(@{ $r->{eligible} }),
+            scalar(@{ $r->{kept} }), $r->{removed};
+    } else {
+        PVE::Storage::Custom::ResticPlugin->prune_repository($scfg, $storeid, apply => $apply);
+    }
 } else {
     usage();
 }

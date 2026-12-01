@@ -263,6 +263,54 @@ sub forget_point {
         . " manually to reclaim space");
 }
 
+# Remove uncommitted (orphan) groups older than $min_age seconds. Preview unless $apply.
+# Only pve-restic tagged snapshots without a commit are considered; refuses append-only storages and
+# any repository with a lock holder (an active writer may own a young or old group).
+sub cleanup_orphans {
+    my ($class, $scfg, $storeid, %o) = @_;
+    my $log = $o{log} // sub { print "$_[1]\n" };
+    my $min_age = $o{min_age} // 86400;
+    die "storage '$storeid' is append-only - cleanup disabled\n" if $o{apply} && $scfg->{'restic-append-only'};
+    die "minimum age must be at least 3600 seconds\n" if $min_age < 3600;
+    my $snaps = RS::list_snapshots($scfg, $storeid);
+    my (undef, undef, $incomplete) = RS::group_points($snaps);
+    my ($old, $young) = RS::select_orphans($incomplete, $snaps, $o{now} // time(), $min_age);
+    $log->('info', "orphan group $_->{uuid}: " . scalar(@{ $_->{snapshots} }) . " snapshot(s), newest $_->{newest} - eligible") for @$old;
+    $log->('info', "orphan group $_->{uuid}: newest $_->{newest} - too recent or undated, kept") for @$young;
+    return { eligible => $old, kept => $young, removed => 0 } if !$o{apply};
+    return { eligible => $old, kept => $young, removed => 0 } if !@$old;
+
+    my @holders = RS::lock_holders($scfg, $storeid);
+    die "repository has " . scalar(@holders) . " lock holder(s); an active writer may own an incomplete group - not cleaning\n"
+        if @holders;
+    # re-list: a group that gained a commit meanwhile must never be touched
+    my $again = RS::list_snapshots($scfg, $storeid);
+    my (undef, undef, $inc2) = RS::group_points($again);
+    my %still = map { $_->{uuid} => 1 } @$inc2;
+    my ($old2) = RS::select_orphans($inc2, $again, $o{now} // time(), $min_age);
+    my %ok = map { $_->{uuid} => 1 } @$old2;
+    my @ids;
+    for my $g (@$old) {
+        next if !$ok{ $g->{uuid} };
+        push @ids, @{ $g->{snapshots} };
+    }
+    return { eligible => $old, kept => $young, removed => 0 } if !@ids;
+    RS::run($scfg, $storeid, ['forget', sort @ids]);
+    my %gone = map { $_ => 1 } @ids;
+    my @left = grep { $gone{ $_->{id} } } @{ RS::list_snapshots($scfg, $storeid) };
+    die scalar(@left) . " orphan snapshot(s) could not be removed (backend refused deletion?)\n" if @left;
+    $log->('info', "removed " . scalar(@ids) . " orphan snapshot(s); run prune to reclaim space");
+    return { eligible => $old, kept => $young, removed => scalar(@ids) };
+}
+
+# Repository-wide 'restic prune'. Dry-run unless $apply; refuses append-only storages.
+sub prune_repository {
+    my ($class, $scfg, $storeid, %o) = @_;
+    die "storage '$storeid' is append-only - prune disabled\n" if $scfg->{'restic-append-only'};
+    my $out = sub { print "$_[0]\n" };
+    RS::run($scfg, $storeid, ['prune', $o{apply} ? () : '--dry-run'], outfunc => $out, errfunc => sub { print STDERR "$_[0]\n" });
+}
+
 sub free_image {
     my ($class, $storeid, $scfg, $volname, $isBase, $format) = @_;
     my $p = RS::find_point($scfg, $storeid, $volname);

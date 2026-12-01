@@ -204,3 +204,19 @@ case 'repo-location' => sub {
 case 'redaction' => sub {
     unlike($R->can('redact')->('rest:http://user:secret@host/repo'), qr/secret/, 'redact URL credentials');
 };
+
+case 'orphan-age-selection' => sub {
+    my $a = snap($U1, 'disk-a');
+    $a->{time} = '2026-01-01T00:00:00.123456789Z';
+    my $b = snap($U2, 'disk-a');
+    $b->{time} = '2026-01-02T11:00:00+02:00';  # 09:00Z
+    my $snaps = [$a, $b];
+    my (undef, undef, $inc) = $gp->($snaps);
+    my $now = $R->can('snapshot_epoch')->('2026-01-02T10:00:00Z');
+    my ($old, $young) = $R->can('select_orphans')->($inc, $snaps, $now, 86400);
+    is(scalar(@$old), 1, 'only the day-old group is eligible');
+    is($old->[0]{uuid}, $U1, 'old group chosen');
+    is($young->[0]{uuid}, $U2, 'offset time converted; recent group kept');
+    my ($o2) = $R->can('select_orphans')->([{ uuid => $U1, snapshots => ['x'] }], [{ id => 'x', time => 'junk' }], $now, 1);
+    is(scalar(@$o2), 0, 'unparsable time is never eligible');
+};

@@ -458,6 +458,36 @@ sub base_tags {
     return @t;
 }
 
+# ---------- orphan cleanup ----------
+
+# restic snapshot time (RFC 3339, fractional seconds, Z or +hh:mm) -> epoch, undef if unparsable.
+sub snapshot_epoch {
+    my ($t) = @_;
+    return undef if ($t // '') !~ m/^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)(?:\.\d+)?(Z|[+-]\d\d:\d\d)$/;
+    require Time::Local;
+    my $e = Time::Local::timegm($6, $5, $4, $3, $2 - 1, $1);
+    if ($7 ne 'Z') {
+        my ($sign, $h, $m) = $7 =~ m/^([+-])(\d\d):(\d\d)$/;
+        my $off = ($h * 3600 + $m * 60) * ($sign eq '-' ? -1 : 1);
+        $e -= $off;
+    }
+    return $e;
+}
+
+# Split uncommitted groups into those old enough to remove and those left alone.
+# A group is eligible only when EVERY snapshot is at least $min_age seconds old and parsable.
+sub select_orphans {
+    my ($incomplete, $snaps, $now, $min_age) = @_;
+    my %time = map { $_->{id} => snapshot_epoch($_->{time}) } @$snaps;
+    my (@old, @young);
+    for my $g (@$incomplete) {
+        my @t = map { $time{$_} } @{ $g->{snapshots} };
+        my $ok = @t && !grep { !defined($_) || $now - $_ < $min_age } @t;
+        push @{ $ok ? \@old : \@young }, $g;
+    }
+    return (\@old, \@young);
+}
+
 # ---------- catalogue ----------
 
 sub list_snapshots {
