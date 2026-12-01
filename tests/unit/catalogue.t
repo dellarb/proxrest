@@ -220,3 +220,14 @@ case 'orphan-age-selection' => sub {
     my ($o2) = $R->can('select_orphans')->([{ uuid => $U1, snapshots => ['x'] }], [{ id => 'x', time => 'junk' }], $now, 1);
     is(scalar(@$o2), 0, 'unparsable time is never eligible');
 };
+
+case 'fingerprint-normalisation' => sub {
+    my $n = $R->can('normalize_fingerprint');
+    my $hex = join('', map { sprintf '%02x', $_ } 0 .. 31);
+    my $want = join(':', map { sprintf '%02X', $_ } 0 .. 31);
+    is($n->($hex), $want, 'plain hex normalised');
+    is($n->("sha256:$want"), $want, 'prefixed colon form accepted');
+    is($n->(lc($want)), $want, 'case-insensitive');
+    ok(!defined($n->('abcd')), 'short value rejected');
+    ok(!defined($n->(substr($hex, 0, 63) . 'g')), 'non-hex rejected');
+};

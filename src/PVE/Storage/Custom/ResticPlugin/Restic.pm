@@ -98,6 +98,52 @@ sub repo_display {
     return eval { repo_location($scfg) } // '<invalid>';
 }
 
+# ---------- TLS pinning ----------
+# Default: system CAs. With 'restic-fingerprint' the server certificate is fetched when the storage is saved,
+# compared with the pin and stored as the only trusted CA for this storage (restic --cacert semantics).
+
+sub pin_path { return "/etc/pve/priv/storage/$_[0].ca.pem" }
+
+# 'sha256:AA:BB..', 'aa bb ..' or plain hex -> 'AA:BB:..' (uppercase, 32 bytes) or undef.
+sub normalize_fingerprint {
+    my ($f) = @_;
+    return undef if !defined($f);
+    $f =~ s/^\s*(?:sha-?256[:=\s]*)//i;
+    $f =~ s/[:\s]//g;
+    return undef if $f !~ m/^[0-9a-fA-F]{64}$/;
+    return join(':', uc($f) =~ m/(..)/g);
+}
+
+sub https_endpoint {
+    my ($scfg) = @_;
+    my ($host, $port) = ($scfg->{'restic-repo'} // '') =~ m!^rest:https://(\[[^\]]+\]|[^/:\s]+)(?::(\d+))?!
+        or return;
+    $host =~ s/^\[|\]$//g;
+    return ($host, $port // 443);
+}
+
+# Returns ($pem, $fingerprint, $trusted) for the presented leaf certificate.
+sub fetch_server_cert {
+    my ($host, $port) = @_;
+    ($host) = $host =~ m/^([A-Za-z0-9.:_-]+)$/ or die "invalid host name\n";
+    ($port) = $port =~ m/^(\d+)$/ or die "invalid port\n";
+    local $ENV{PATH} = '/usr/sbin:/usr/bin:/sbin:/bin';
+    my ($out, $err) = ('', '');
+    my $code = 0;
+    eval { PVE::Tools::run_command(['openssl', 's_client', '-connect', "$host:$port", '-servername', $host,
+        '-verify_return_error', '-verify_hostname', $host, '-showcerts'], input => '', timeout => 20,
+        outfunc => sub { $out .= "$_[0]\n" }, errfunc => sub { $err .= "$_[0]\n" }, noerr => 1) };
+    my ($pem) = $out =~ m/(-----BEGIN CERTIFICATE-----\n.*?-----END CERTIFICATE-----\n)/s;
+    die "no TLS certificate received from $host:$port\n" if !$pem;
+    my $trusted = $out =~ m/Verification: OK|Verify return code: 0 \(ok\)/ ? 1 : 0;
+    my $fp = '';
+    PVE::Tools::run_command(['openssl', 'x509', '-noout', '-fingerprint', '-sha256'], input => $pem,
+        outfunc => sub { $fp .= $_[0] });
+    $fp =~ s/^.*=//;
+    $fp = normalize_fingerprint($fp) // die "could not compute certificate fingerprint\n";
+    return ($pem, $fp, $trusted);
+}
+
 # ---------- local mount guard ----------
 
 sub mountpoints {
@@ -161,7 +207,11 @@ sub restic_env {
         $env->{RESTIC_REST_USERNAME} = $scfg->{username};
         $env->{RESTIC_REST_PASSWORD} = $restpw;
     }
-    return ($env) if is_rest($scfg);
+    if (is_rest($scfg)) {
+        my $pin = pin_path($storeid);
+        $env->{RESTIC_CACERT} = $pin if $scfg->{'restic-fingerprint'} && -f $pin;
+        return ($env);
+    }
 
     # Pin the mount so a lazy unmount cannot redirect any subsequent open to
     # the directory on the root filesystem. Keep the handle for the command.

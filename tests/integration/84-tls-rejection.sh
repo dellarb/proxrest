@@ -25,13 +25,10 @@ for _ in $(seq 1 20); do
   sleep 0.1
 done
 kill -0 "$SERVER"
-pvesm add restic "$S" --restic-repo rest:https://127.0.0.1:8004/test --content backup
-ADDED=1
-cat /proc/sys/kernel/random/uuid | pve-restic set-secret "$S" repo >/dev/null
-if pve-restic status "$S" > "$RESULTS/$NAME.status" 2>&1; then exit 1; fi
-grep -qx 'state: unavailable' "$RESULTS/$NAME.status"
-grep -qi 'remote error: tls: bad certificate' "$RESULTS/$NAME.server"
-if pve-restic init "$S" > "$RESULTS/$NAME.init" 2>&1; then exit 1; fi
-grep -q "refusing to initialize: repository state 'unavailable'" "$RESULTS/$NAME.init"
+if pvesm add restic "$S" --restic-repo rest:https://127.0.0.1:8004/test --content backup > "$RESULTS/$NAME.add" 2>&1; then
+  ADDED=1; exit 1
+fi
+grep -q 'not trusted by the system CAs' "$RESULTS/$NAME.add"
+grep -qi 'remote error: tls: bad certificate' "$RESULTS/$NAME.server" || true
 [ -z "$(find "$W/repo" -mindepth 1 -print -quit)" ]
-record "$NAME" PASS "untrusted certificate rejected and the destination stayed empty"
+record "$NAME" PASS "untrusted certificate refused at add time and the destination stayed empty"

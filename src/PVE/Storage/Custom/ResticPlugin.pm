@@ -34,7 +34,7 @@ sub plugindata {
         meta => { 'display-name' => 'Restic' },
         'sensitive-properties' => { password => 1, 'restic-password' => 1 },
         'advanced-properties' => {
-            'restic-verify' => 1, 'restic-compression' => 1, 'restic-extra-tags' => 1,
+            'restic-verify' => 1, 'restic-compression' => 1, 'restic-fingerprint' => 1, 'restic-extra-tags' => 1,
             'restic-list-namespace' => 1,
             namespace => 1, shared => 1,
         },
@@ -84,6 +84,13 @@ sub properties {
             description => "Show only this namespace in the native backup list. Leave empty to show all.",
             type => 'string',
         },
+        'restic-fingerprint' => {
+            title => "Server certificate fingerprint",
+            description => "SHA-256 fingerprint of the REST server's HTTPS certificate. Empty: trust system CAs."
+                . " Set: trust only this certificate (check the fingerprint out of band).",
+            type => 'string',
+            optional => 1,
+        },
         'restic-extra-tags' => {
             description => "Additional restic tags for every snapshot (separated by ';').",
             type => 'string',
@@ -101,6 +108,7 @@ sub options {
         'restic-verify' => { optional => 1 },
         'restic-compression' => { optional => 1 },
         'restic-extra-tags' => { optional => 1 },
+        'restic-fingerprint' => { optional => 1 },
         'restic-list-namespace' => { optional => 1 },
         namespace => { optional => 1 },
         username => { optional => 1 },
@@ -125,6 +133,32 @@ sub check_settings {
     RS::check_value('extra tag', $_) for @{ RS::extra_tags($scfg) };
 }
 
+# Pin or validate the HTTPS server certificate when the storage is saved.
+sub apply_tls_trust {
+    my ($storeid, $scfg, $check_trust) = @_;
+    my ($host, $port) = RS::https_endpoint($scfg);
+    my $want = RS::normalize_fingerprint($scfg->{'restic-fingerprint'});
+    die "restic-fingerprint must be a SHA-256 fingerprint (64 hex digits)\n"
+        if length($scfg->{'restic-fingerprint'} // '') && !$want;
+    if (!defined($host)) {
+        die "restic-fingerprint applies only to rest:https:// repositories\n" if $want;
+        return;
+    }
+    if (!$want) {
+        unlink RS::pin_path($storeid);
+        return if !$check_trust; # edits must not be blocked by an unreachable or changed endpoint
+        my ($pem, $fp, $trusted) = RS::fetch_server_cert($host, $port);
+        die "server certificate is not trusted by the system CAs; if you trust it, set restic-fingerprint to $fp\n"
+            if !$trusted;
+        return;
+    }
+    my ($pem, $fp) = RS::fetch_server_cert($host, $port);
+    die "server certificate fingerprint $fp does not match restic-fingerprint\n" if $fp ne $want;
+    $scfg->{'restic-fingerprint'} = $want;
+    mkdir "/etc/pve/priv/storage";
+    PVE::Tools::file_set_contents(RS::pin_path($storeid), $pem, 0600, 1);
+}
+
 sub on_add_hook {
     my ($class, $storeid, $scfg, %param) = @_;
 
@@ -141,6 +175,7 @@ sub on_add_hook {
         $scfg->{namespace} = PVE::INotify::nodename();
     }
     check_settings($scfg);
+    apply_tls_trust($storeid, $scfg, 1);
 
     RS::setup_repository($scfg, $storeid, $action, $param{'restic-password'}, $param{password})
         if defined($action);
@@ -154,6 +189,7 @@ sub on_add_hook {
 sub on_update_hook {
     my ($class, $storeid, $scfg, %param) = @_;
     check_settings($scfg);
+    apply_tls_trust($storeid, $scfg);
     RS::set_secret($storeid, 'restic-pw', $param{'restic-password'})
         if exists($param{'restic-password'});
     RS::set_secret($storeid, 'rest-pw', $param{password}) if exists($param{password});
@@ -164,6 +200,7 @@ sub on_delete_hook {
     my ($class, $storeid, $scfg) = @_;
     # Only local secrets are removed; repository data is never touched.
     unlink RS::secret_path($storeid, $_) for qw(restic-pw rest-pw);
+    unlink RS::pin_path($storeid);
     remove_tree("/var/cache/pve-restic/$storeid");
     return;
 }
