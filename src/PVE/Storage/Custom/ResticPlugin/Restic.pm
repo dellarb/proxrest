@@ -7,7 +7,7 @@ package PVE::Storage::Custom::ResticPlugin::Restic;
 use strict;
 use warnings;
 
-use Fcntl qw(:mode);
+use Fcntl qw(:DEFAULT :mode);
 use File::Temp;
 use JSON;
 use POSIX qw(strftime);
@@ -106,7 +106,7 @@ sub mountpoints {
         my @f = split(/ /, $line);
         my $p = $f[4];
         $p =~ s/\\([0-7]{3})/chr(oct($1))/ge;
-        $mp{$p} = 1;
+        $mp{$p} = $f[0];
     }
     close($fh);
     return \%mp;
@@ -132,8 +132,9 @@ sub check_mount_guard {
     die "$storeid: mount guard '$mp' must not be '/'\n" if $mp eq '/';
     die "$storeid: repository '$repo' is not below mount point '$mp'\n"
         if $repo ne $mp && index($repo, "$mp/") != 0;
-    die "$storeid: expected mount point '$mp' is not mounted - refusing to touch repository\n"
-        if !mountpoints()->{$mp};
+    my $mount_id = mountpoints()->{$mp}
+        or die "$storeid: expected mount point '$mp' is not mounted - refusing to touch repository\n";
+    return ($mp, $mount_id);
 }
 
 # ---------- restic invocation ----------
@@ -159,7 +160,27 @@ sub restic_env {
         $env->{RESTIC_REST_USERNAME} = $scfg->{username};
         $env->{RESTIC_REST_PASSWORD} = $restpw;
     }
-    return $env;
+    return ($env) if is_rest($scfg);
+
+    # Pin the mount so a lazy unmount cannot redirect any subsequent open to
+    # the directory on the root filesystem. Keep the handle for the command.
+    my ($mp, $mount_id) = check_mount_guard($scfg, $storeid);
+    sysopen(my $anchor, $mp, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+        or die "$storeid: cannot open mount point '$mp': $!\n";
+    my $fd = fileno($anchor);
+    open(my $info, '<', "/proc/self/fdinfo/$fd") or die "cannot read mount handle: $!\n";
+    my ($opened_id) = map { /^mnt_id:\s+(\d+)$/ ? $1 : () } <$info>;
+    close($info);
+    die "$storeid: repository mount changed while opening '$mp'\n"
+        if ($opened_id // '') ne $mount_id;
+
+    my $path = "/proc/$$/fd/$fd";
+    for my $dir (grep { length } split m!/!, substr($env->{RESTIC_REPOSITORY}, length($mp))) {
+        $path .= "/$dir";
+        die "$storeid: symbolic link in local repository path\n" if -l $path;
+    }
+    $env->{RESTIC_REPOSITORY} = $path;
+    return ($env, $anchor, $mp, $mount_id);
 }
 
 # vzdump/pvedaemon run with taint checks; every value passed to exec has been
@@ -188,13 +209,11 @@ sub redact {
 # Run restic with an argument vector (never a shell string).
 # Returns ($exitcode, $stdout). Dies on non-zero exit unless noerr => 1.
 # opts: input (string or '<&FD'), timeout, noerr, errfunc, outfunc (line cb),
-#       skip_guard
 sub run {
     my ($scfg, $storeid, $args, %opts) = @_;
 
-    check_mount_guard($scfg, $storeid) if !$opts{skip_guard};
-
-    my $env = untaint_env(restic_env($scfg, $storeid, $opts{credentials}));
+    my ($raw_env, $anchor, $mountpoint, $mount_id) = restic_env($scfg, $storeid, $opts{credentials});
+    my $env = untaint_env($raw_env);
     local @ENV{ keys %$env } = values %$env;
     local $ENV{PATH} = '/usr/sbin:/usr/bin:/sbin:/bin';
     local $ENV{RESTIC_PASSWORD}; # never inherit
@@ -226,6 +245,8 @@ sub run {
             die "restic $args->[0] failed: " . redact($e);
         }
     }
+    die "$storeid: repository mount changed while running restic\n"
+        if defined($mountpoint) && (mountpoints()->{$mountpoint} // '') ne $mount_id;
     if ($code != 0 && !$opts{noerr}) {
         my $why = $EXIT{$code} // "exit code $code";
         my $tail = $err;
@@ -593,6 +614,12 @@ sub validate_point {
 
     my ($config, $config_err) = catalogue_file($scfg, $storeid, $point->{components}->{config}, $config_path);
     return (undef, $config_err) if $config_err;
+    if (($m->{guest_id_source} // '') eq 'pve-uid') {
+        my ($meta) = $config =~ /^meta:[ \t]*([^\n]*)/m;
+        my @uid = map { /^uid=(.*)$/ ? $1 : () } split /,/, ($meta // '');
+        return (undef, 'guest config native UID does not match manifest')
+            if @uid != 1 || $uid[0] ne $point->{guest};
+    }
     if ($point->{type} eq 'qemu') {
         my %mapped;
         for my $dev ($config =~ /^#qmdump#map:[^:\n]+:([^:\n]+):/mg) {

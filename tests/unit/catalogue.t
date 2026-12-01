@@ -157,6 +157,12 @@ case 'catalogue-validates-manifest-and-config' => sub {
     my ($points, $rejected) = $catalogue->({}, 'test');
     is(scalar(@$points), 1, 'copied recovery point still discoverable');
     is($points->[0]{manifest}{components}[0]{snapshot_id}, $snaps[0]{id}, 'restore uses current snapshot ID');
+    $m->{guest_id_source} = 'pve-uid';
+    ($points, $rejected) = $catalogue->({}, 'test');
+    like($rejected->[0]{reason}, qr/native UID/, 'native UID must be in the archived config');
+    $config = "meta: uid=$m->{guest_id},rtime=123\n" . $config;
+    ($points, $rejected) = $catalogue->({}, 'test');
+    is(scalar(@$points), 1, 'matching native UID is accepted');
     $m->{vmid}++;
     ($points, $rejected) = $catalogue->({}, 'test');
     is(scalar(@$points), 0, 'manifest identity mismatch hidden from discovery');

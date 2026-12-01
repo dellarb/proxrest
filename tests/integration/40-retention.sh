@@ -83,7 +83,7 @@ data = json.load(open(path))
 assert any(p['uuid'] == bad and 'missing component' in p['reason'] for p in data['rejected']), data['rejected']
 assert any(p['uuid'] == incomplete for p in data['incomplete']), data['incomplete']
 PY
-! grep -F -e "$BAD" -e "$RUN" "$ART/discovery-native.txt"
+if grep -F -e "$BAD" -e "$RUN" "$ART/discovery-native.txt"; then exit 1; fi
 record "$CASE" PASS "malformed commit rejected and partial backup hidden"
 
 assert_delta() {

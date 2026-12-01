@@ -65,7 +65,7 @@ sub extra_tags {
 sub job_init {
     my ($self, $start_time) = @_;
     my ($state, $detail) = RS::probe($self->{scfg}, $self->{storeid});
-    die "restic repository not initialized - run 'pve-restic init $self->{storeid}' explicitly\n"
+    die "restic repository not initialized - use Repository setup in the Proxmox storage wizard\n"
         if $state eq 'absent';
     die "restic repository: wrong password\n" if $state eq 'wrong-password';
     die "restic repository unavailable: " . ($detail // $state) . "\n" if $state ne 'ok';
@@ -112,21 +112,27 @@ sub backup_init {
         components => [],
     };
 
+    my $config_class;
     if ($vmtype eq 'qemu') {
         require PVE::QemuConfig;
-        my $conf = PVE::QemuConfig->load_config($vmid);
-        $b->{name} = $conf->{name};
+        $config_class = 'PVE::QemuConfig';
+    } else {
+        require PVE::LXC::Config;
+        $config_class = 'PVE::LXC::Config';
+    }
+    my $conf = $config_class->load_config($vmid);
+    $b->{name} = $conf->{ $vmtype eq 'qemu' ? 'name' : 'hostname' };
+    my $identity = $config_class->can('get_identity') && $config_class->get_identity($conf);
+    if ($identity) {
+        ($b->{guest}, $b->{guest_source}) = ($identity->{uid}, 'pve-uid');
+    } elsif ($vmtype eq 'qemu') {
         if (($conf->{smbios1} // '') =~ m/\buuid=([0-9a-fA-F-]{36})\b/) {
             ($b->{guest}, $b->{guest_source}) = (lc($1), 'smbios1-uuid');
         } else {
-            die "VM $vmid has no smbios1 uuid - cannot establish guest identity\n";
+            die "VM $vmid has no guest identity or smbios1 uuid\n";
         }
     } else {
-        require PVE::LXC::Config;
-        my $conf = PVE::LXC::Config->load_config($vmid);
-        $b->{name} = $conf->{hostname};
-        $b->{guest} = $self->ensure_ct_identity($vmid);
-        $b->{guest_source} = 'description-marker';
+        ($b->{guest}, $b->{guest_source}) = ($self->ensure_ct_identity($vmid), 'description-marker');
     }
     $b->{name} = undef if !RS::safe_value($b->{name});
 
@@ -597,7 +603,8 @@ sub archive_get_guest_config {
     my $raw = RS::dump_file($self->{scfg}, $self->{storeid}, $c->{snapshot_id}, $c->{file});
     # Replacement restore keeps the lineage: make sure the CT identity marker
     # travels with the restored config (first backup predates the marker).
-    if ($p->{type} eq 'lxc' && $raw !~ m/\Q$ID_MARKER\E/) {
+    if ($p->{type} eq 'lxc' && ($m->{guest_id_source} // '') eq 'description-marker'
+        && $raw !~ m/\Q$ID_MARKER\E/) {
         $raw = "#$ID_MARKER $p->{guest}\n" . $raw;
     }
     return $raw;
@@ -630,8 +637,8 @@ sub start_mount {
     chmod(0700, $priv);
     mkdir($mnt, 0700) or die "mkdir $mnt: $!\n";
 
-    RS::check_mount_guard($self->{scfg}, $self->{storeid});
-    my $env = RS::untaint_env(RS::restic_env($self->{scfg}, $self->{storeid}));
+    my ($raw_env, $anchor) = RS::restic_env($self->{scfg}, $self->{storeid});
+    my $env = RS::untaint_env($raw_env);
     my @snapids = map { $_->{id} } values %{ $p->{components} };
 
     my $pid = fork() // die "fork failed: $!\n";
@@ -645,7 +652,7 @@ sub start_mount {
         exec(map { RS::untaint($_) } ($RS::RESTIC, 'mount', '--allow-other', '--tag', "$RS::APP_TAG,backup:$p->{uuid}", $mnt))
             or POSIX::_exit(255);
     }
-    $self->{mount} = { pid => $pid, dir => $mnt, priv => $priv };
+    $self->{mount} = { pid => $pid, dir => $mnt, priv => $priv, anchor => $anchor };
 
     my $end = time() + 120;
     while (time() < $end) {
@@ -679,7 +686,7 @@ sub component_path {
     my ($file) = ($c->{file} // '') =~ m!^(/[A-Za-z0-9][A-Za-z0-9._-]{0,127})$! or die "bad component path\n";
     my ($dir) = $m->{dir} =~ m!^(/run/pve-restic/mnt-[0-9]+-[0-9a-f]{8}/m)$! or die "bad mount dir\n";
     my $path = "$dir/ids/$short$file";
-    die "component file '$c->{file}' not found in mounted snapshot\n" if !-f $path;
+    die "component file '$c->{file}' not found in mounted snapshot\n" if -l $path || !-f $path;
     if (defined($c->{size})) {
         my $got = -s $path;
         die "component '$c->{name}' size mismatch in mount ($got vs $c->{size})\n"

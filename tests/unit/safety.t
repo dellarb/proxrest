@@ -3,6 +3,7 @@
 use strict;
 use warnings;
 use FindBin;
+use File::Temp qw(tempdir);
 use lib "$FindBin::Bin/../support";
 use ProxTest;
 use JSON;
@@ -37,6 +38,31 @@ case 'mount-guard' => sub {
     ok(!guard_ok('/mnt/usb/repo', '/mnt/usb'), 'mount point not mounted');
     ok(eval { $R->can('check_mount_guard')->({ 'restic-repo' => 'rest:http://h:8000/r' }, 's'); 1 },
         'REST repository needs no mount guard');
+};
+
+case 'mount-guard-pins-filesystem' => sub {
+    my $dir = tempdir(CLEANUP => 1);
+    mkdir "$dir/repo" or die $!;
+    open(my $password, '>', "$dir/password") or die $!;
+    close($password);
+    open(my $mount, '<', $dir) or die $!;
+    my $fd = fileno($mount);
+    open(my $info, '<', "/proc/self/fdinfo/$fd") or die $!;
+    my ($id) = map { /^mnt_id:\s+(\d+)$/ ? $1 : () } <$info>;
+    close($info);
+    %mounted = ($dir => $id);
+    my $scfg = { 'restic-repo' => "$dir/repo", is_mountpoint => $dir };
+    my ($env, $anchor) = $R->can('restic_env')->($scfg, 'test', { file => "$dir/password" });
+    is($env->{RESTIC_REPOSITORY}, "/proc/$$/fd/" . fileno($anchor) . "/repo", 'backend uses the pinned mount path');
+    ok(-d $env->{RESTIC_REPOSITORY}, 'anchored path opens the original repository directory');
+    symlink("$dir/repo", "$dir/link") or die $!;
+    $scfg->{'restic-repo'} = "$dir/link";
+    ok(!eval { $R->can('restic_env')->($scfg, 'test', { file => "$dir/password" }); 1 },
+        'symlink cannot redirect the anchored path');
+    $scfg->{'restic-repo'} = "$dir/repo";
+    $mounted{$dir}++;
+    ok(!eval { $R->can('restic_env')->($scfg, 'test', { file => "$dir/password" }); 1 },
+        'different mounted filesystem detected when opening the anchor');
 };
 
 my $UUID = '11111111-1111-4111-8111-111111111111';
