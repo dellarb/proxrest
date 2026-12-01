@@ -720,6 +720,8 @@ sub dump_file {
     my ($scfg, $storeid, $snapid, $path, %opts) = @_;
     die "bad snapshot id\n" if $snapid !~ m/^[0-9a-f]{8,64}$/;
     my $out = run($scfg, $storeid, ['dump', $snapid, $path], timeout => 300, %opts);
+    # guest configuration and firewall files are small; a larger manifest entry is not trusted
+    die "$path is too large\n" if length($out) > 1024 * 1024;
     return $out;
 }
 

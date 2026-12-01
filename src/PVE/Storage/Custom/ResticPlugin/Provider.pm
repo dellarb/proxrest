@@ -385,6 +385,8 @@ sub commit {
         my $s = parse_summary($out);
         $b->{commit_id} = $s->{snapshot_id} if $s;
     }
+    # The commit snapshot exists, although subsequent validation can still fail.
+    $b->{commit_published} = 1;
 
     if ($self->verify_mode() eq 'enhanced') {
         my $t0 = time();
@@ -468,7 +470,9 @@ sub backup_container_prepare {
         my $err = $@;
         eval {
             PVE::Tools::file_set_contents("$wd/result.json.tmp",
-                encode_json({ ok => $rc == 0 ? JSON::true : JSON::false, error => $err // '' }), 0644);
+                encode_json({ ok => $rc == 0 ? JSON::true : JSON::false, error => $err // '',
+                    published => ($self->{backup} && $self->{backup}->{commit_published})
+                        ? JSON::true : JSON::false }), 0644);
             rename("$wd/result.json.tmp", "$wd/result.json");
         };
         POSIX::_exit($rc);
@@ -635,6 +639,7 @@ sub backup_cleanup {
         } else {
             my $r = eval { decode_json(PVE::Tools::file_get_contents("$wd/result.json", 65536)) };
             $self->log('err', "restic worker: $r->{error}") if $r && !$r->{ok} && $r->{error};
+            $b->{commit_published} = 1 if $b && $r && $r->{published};
         }
         remove_tree($wd);
     }
@@ -644,8 +649,25 @@ sub backup_cleanup {
             if !$b || !$b->{committed};
         $res->{stats} = { 'archive-size' => $b->{total} // 0 };
     } elsif ($b) {
-        $self->log('warn', "backup $b->{uuid} not committed; uncommitted components stay"
-            . " invisible (available for deduplication / manual cleanup)");
+        if (!$b->{commit_published}) {
+            # the commit may have landed while its command was interrupted: ask the repository
+            my ($points) = eval { RS::recovery_points($self->{scfg}, $self->{storeid}, uuid => $b->{uuid}) };
+            if (!$points) {
+                $b->{commit_state_unknown} = 1;
+            } elsif (grep { $_->{uuid} eq $b->{uuid} } @$points) {
+                $b->{commit_published} = 1;
+            }
+        }
+        if ($b->{commit_published}) {
+            $self->log('warn', "backup $b->{uuid} has a published commit snapshot; check the catalogue to confirm"
+                . " the recovery point is usable before retrying");
+        } elsif ($b->{commit_state_unknown}) {
+            $self->log('warn', "backup $b->{uuid}: commit state could not be verified (repository"
+                . " unreadable); check the repository before retrying");
+        } else {
+            $self->log('warn', "backup $b->{uuid} not committed; uncommitted components stay"
+                . " invisible (available for deduplication / manual cleanup)");
+        }
     }
     delete $self->{backup};
     return $res;

@@ -99,6 +99,26 @@ case 'commit-response-loss-reconciled-without-republication' => sub {
     }
 };
 
+case 'failed-backup-reports-commit-state' => sub {
+    no warnings 'redefine';
+    my ($points, $error, @logs);
+    local *PVE::Storage::Custom::ResticPlugin::Restic::recovery_points = sub {
+        die "unavailable\n" if $error;
+        return $points;
+    };
+    local *PVE::Storage::Custom::ResticPlugin::Provider::log = sub { push @logs, $_[2] };
+    for my $scenario (qw(published absent unknown)) {
+        my $p = provider('basic');
+        @logs = ();
+        $error = $scenario eq 'unknown';
+        $points = $scenario eq 'published' ? [{ uuid => $p->{backup}->{uuid} }] : [];
+        $p->backup_cleanup(100, 'qemu', 0, {});
+        my %expected = (published => qr/has a published commit snapshot/,
+            absent => qr/not committed/, unknown => qr/commit state could not be verified/);
+        like(join(' ', @logs), $expected{$scenario}, "$scenario commit state is reported");
+    }
+};
+
 case 'enhanced-reads-guest-configuration' => sub {
     no warnings 'redefine';
     my $snapshot = { id => 'a' x 64, tags => ['component:config',

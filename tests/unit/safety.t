@@ -105,6 +105,17 @@ case 'manifest-validation' => sub {
     like(manifest_err($m), qr/does not match/, 'foreign guest rejected');
 };
 
+case 'dump-file-size-limit' => sub {
+    no warnings 'redefine';
+    my $content = 'a' x (1024 * 1024);
+    local *PVE::Storage::Custom::ResticPlugin::Restic::run = sub { return $content };
+    is(length($R->can('dump_file')->({}, 's', 'a' x 64, '/config')), 1024 * 1024,
+        'configuration at the limit is accepted');
+    $content .= 'a';
+    ok(!eval { $R->can('dump_file')->({}, 's', 'a' x 64, '/config'); 1 }, 'oversized configuration rejected');
+    like($@, qr/too large/, 'size failure is reported');
+};
+
 case 'extra-tags' => sub {
     is_deeply($R->can('extra_tags')->({ 'restic-extra-tags' => 'a; b c;;' }), ['a', 'b', 'c'], 'split on ; and space');
     ok(!eval { $R->can('check_value')->('extra tag', 'env:prod'); 1 }, 'tag with colon rejected');
