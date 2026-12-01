@@ -41,6 +41,19 @@ case 'partial-source-rejected-in-both-modes' => sub {
     }
 };
 
+case 'truncated-stream-rejected-in-both-modes' => sub {
+    no warnings 'redefine';
+    local *PVE::Storage::Custom::ResticPlugin::Provider::run_restic = sub {
+        return (0, '{"message_type":"summary","snapshot_id":"abc12345","total_bytes_processed":3}', '');
+    };
+    for my $mode (qw(basic enhanced)) {
+        my $p = provider($mode);
+        ok(!eval { $p->backup_stream('config', 'config', 'data', 4, {}); 1 }, "$mode rejects truncated stream");
+        like($@, qr/byte count mismatch/, "$mode reports the byte count mismatch");
+        is(scalar(@{ $p->{backup}->{components} }), 0, "$mode records no successful component");
+    }
+};
+
 case 'incomplete-inventory-cannot-commit' => sub {
     no warnings 'redefine';
     my $published = 0;
