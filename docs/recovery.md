@@ -80,3 +80,21 @@ prove the repository is idle.
 
 Keep privileged maintenance credentials off append-only clients. Native PVE retention and deletion
 are scoped to exact committed snapshots and are disabled for append-only storage.
+
+## E. Maintenance, host configuration and export commands
+
+All run as root on a PVE host with the storage configured. Destructive commands preview by default.
+
+* `pve-restic cleanup <storage> [--min-age-hours N]` lists uncommitted (orphan) groups. `--apply --yes` removes
+  only groups whose every snapshot is at least N hours old (default 24, minimum 1), and refuses while any restic
+  lock holder exists. Foreign and committed snapshots are never selected. Disabled on append-only storages.
+* `pve-restic prune <storage> [--apply --yes]` runs repository-wide `restic prune` (dry-run without `--apply`).
+  Requires the exclusive-access contract in section D; disabled on append-only storages.
+* `pve-restic host-config <storage> [--preview]` backs up an explicit list of host configuration as a separate
+  `type:host-config` snapshot. Secrets and key material are excluded (see `ResticPlugin.pm`
+  `@HOST_CONFIG_EXCLUDES`). Recover manually with `restic restore --include <path> --target <dir>` and compare before
+  copying anything; never overwrite networking, cluster or security configuration blindly. `/etc/pve` is read live,
+  not as a point-in-time snapshot.
+* `pve-restic export <storage> <new-file> [--include-secrets --yes]` writes connection details with mode 0600 and
+  refuses to overwrite. Without `--include-secrets` no password is written. Recovery never depends on this file:
+  the repository URL, credentials and restic password entered in the native Add Storage wizard are sufficient.
