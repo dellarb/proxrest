@@ -36,7 +36,7 @@ Values: `[A-Za-z0-9][A-Za-z0-9._-]{0,127}`; no escaping is needed because nothin
 ## Manifest (example)
 ```json
 {
-  "application": "pve-restic", "schema": 1, "provider_version": "0.1.0~beta2",
+  "application": "pve-restic", "schema": 1, "provider_version": "0.1.0~beta3",
   "backup_uuid": "ca09f099-b832-4d05-a439-3aae4bd681a4", "backup_time": 1796052083,
   "type": "qemu", "vmid": 101, "name": "web-vm", "source_node": "pve1", "namespace": "pve1",
   "guest_id": "6c19ceeb-a513-4e9b-a252-ba76976b4a5a", "guest_id_source": "smbios1-uuid",

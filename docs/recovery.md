@@ -50,11 +50,9 @@ Rehearse recovery before you need it. On a clean standalone PVE node (not the pr
 package and follow section A to attach the repository exactly as a replacement host would: repository location,
 repository password and REST access only. Then, in the native web UI:
 
-1. Confirm that the **Backups** view lists the recovery points of the original guests. A repository this node
-   has never listed before is validated at about one second per recovery point (see "Inventory listing speed"
-   below), and the web UI gives up after 30 seconds. Warm the cache once from a shell instead:
-   `pve-restic list <storage> --cached > /dev/null`. Alternatively reload the Backups view; the server keeps
-   going and each reload shows more progress.
+1. Confirm that the **Backups** view lists the recovery points of the original guests. A repository this node has
+   never listed is validated through one read-only mount of the repository and normally appears in one go
+   (300 points took 13 seconds at 50 ms round trip; see "Inventory listing speed").
 2. Restore one VM and one container to unused VMIDs and, if needed, to different storage.
 3. Before starting a restored guest, check its network bridge, storage and mount mappings, and keep it
    isolated from the production network until you have done so.
@@ -65,15 +63,19 @@ scripted drill (`tests/integration/80-fresh-host.sh`) is described in `tests/int
 
 ### Inventory listing speed
 
-The native **Backups** view validates each recovery point by reading its manifest and guest configuration
-from the repository, which costs about one second per point. To keep routine browsing fast, the plugin keeps a
-disposable validation cache in `/var/cache/pve-restic/<storage>/catalogue/` (one small root-only JSON file per
-validated point). It never decides what exists: the repository always supplies the current list of snapshots,
-and a point is shown from the cache only if it was previously validated with exactly the same snapshots.
-Restore, deletion and retention ignore the cache and validate afresh. You may delete the directory at any time;
-the next listing is merely slower while it rebuilds. See [benchmarks](benchmarks.md) for measured timings: a warm
-listing of 300 recovery points took under 2.5 seconds, a cold one over five minutes (about ten minutes over a
-50 ms round-trip link).
+The native **Backups** view validates each recovery point by reading its manifest and guest configuration from
+the repository. When many points need validating (a repository this node has not listed before, or a deleted cache)
+the plugin mounts the repository read-only once, in a private root-only directory under `/run/pve-restic`, and reads
+all of them from that mount; if the mount is unavailable it falls back to reading them one at a time, which is slower
+(about one second per point). To keep routine browsing fast the plugin also keeps a disposable validation cache in
+`/var/cache/pve-restic/<storage>/catalogue/` (one small root-only JSON file per validated point). Neither ever
+decides what exists: the repository always supplies the current list of snapshots, and a point is shown from the
+cache only if it was previously validated with exactly the same snapshots. Restore, deletion and retention ignore the
+cache and the batch mount and validate afresh. You may delete the cache directory at any time. If a worker is killed
+while a batch mount is active, the next listing removes the stale mount (deleting `/run/pve-restic/cat-*` after
+`fusermount3 -uz` on its `m` subdirectory is also safe). See [benchmarks](benchmarks.md) for measured timings: 300
+recovery points list in under 2.5 seconds warm and in 3 to 13 seconds cold (13 seconds with a 50 ms round trip to the
+server).
 
 ## D. Shared-repository maintenance
 

@@ -58,8 +58,8 @@ The repository and native Restic are sufficient for recovery; the original PVE s
 Build a Debian package from this checkout (replace the version on each build; the build is reproducible, so identical sources and version give an identical checksum):
 
 ```sh
-packaging/build-deb.sh 0.1.0~beta2
-sha256sum build/pve-restic_0.1.0~beta2_all.deb
+packaging/build-deb.sh 0.1.0~beta3
+sha256sum build/pve-restic_0.1.0~beta3_all.deb
 ```
 
 The package installs this README, the changelog and the operator documents (recovery runbook, repository format, security model, compatibility, benchmarks and release notes) under `/usr/share/doc/pve-restic/`.

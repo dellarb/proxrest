@@ -2,7 +2,7 @@
 # Build the pve-restic .deb (arch: all). Usage: packaging/build-deb.sh [version]
 set -eu
 cd "$(dirname "$0")/.."
-VERSION="${1:-0.1.0~beta2}"
+VERSION="${1:-0.1.0~beta3}"
 SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-946684800}"
 export SOURCE_DATE_EPOCH
 OUT="${OUT:-build}"

@@ -35,7 +35,7 @@ Listing a storage's recovery points (`pvesm list`, which the native **Backups** 
 asks restic for the snapshot list and then validates every recovery point by reading its manifest and its guest
 configuration from the repository. Without a cache that is two `restic dump` invocations per point.
 
-Since 0.1.0~beta2 a successful validation is remembered in a disposable per-point cache (see the
+Since 0.1.0~beta2 (and, for a cold cache, 0.1.0~beta3) a successful validation is remembered in a disposable per-point cache (see the
 [security model](security.md#catalogue-validation-cache) and [recovery runbook](recovery.md#inventory-listing-speed)).
 Membership is always read fresh from restic; restore, deletion and retention never use the cache.
 
@@ -55,7 +55,7 @@ Membership is always read fresh from restic; restore, deletion and retention nev
   existed. **Warm** = the validation cache populated, median of 3 repeats. **First-ever** = both caches removed
   (measured up to 100 points only). Each cell is one run unless stated.
 
-### Results (measured)
+### Results with per-file validation, 0.1.0~beta2 (measured)
 
 | Backend | Points | Warm listing (s, median of 3) | Cold listing (s) | First-ever listing (s) | 3 parallel dumps, prototype (s) | One restic mount, prototype (s) |
 |---|---:|---:|---:|---:|---:|---:|
@@ -89,44 +89,68 @@ What the table shows:
   performance were measured identical was based on a single local series and was premature; the REST and
   simulated-WAN series above are the actual measurements.
 
-### Cold-cache acceleration: investigation (prototypes, not shipped)
+### Cold-cache acceleration: batch validation through one restic mount (0.1.0~beta3)
 
-`batch-read.py` reads the same two files for every point outside the plugin, so only the read mechanism differs:
+The investigation (prototype measurements outside the plugin) showed that three concurrent `restic dump` processes
+were only about 2.8 times faster than one at a time (CPU-bound on three vCPUs), whereas one `restic mount` served all
+files in about a second on a LAN. Since 0.1.0~beta3 the plugin uses that: when three or more recovery points need
+validation during inventory browsing, **one** read-only `restic mount` (private directory under `/run/pve-restic`)
+serves every manifest and guest-configuration read.
 
-| Mechanism | 100 points, local | 300 points, local | 300 points, REST 25 ms each way |
-|---|---:|---:|---:|
-| One `restic dump` per file (what the plugin does) | 104.6 s | not run | not run |
-| Three concurrent `restic dump` processes | 37.8 s | 115.2 s | 191.2 s |
-| One `restic mount`, then file reads | 0.90 s | 0.99 s | 17.17 s |
+- Same validation: the same files from the same immutable snapshots go through the same `validate_point` rules.
+  Any mount problem (no FUSE, mount died or hung, unreadable file, short snapshot-ID collision) falls back to
+  `restic dump` for that file, so a rejection is never decided from a mount fault.
+- Bounded: used only for browsing. Restore, deletion and retention never mount and validate exactly as before.
+- Latency: 16 short-lived helper processes read their share of the files concurrently to warm restic, and read-only
+  catalogue commands use 16 REST connections instead of restic's default 5 (measured on 900 snapshots at 50 ms round
+  trip: 10.1 s with 5 connections, 3.8 s with 16, 2.4 s with 32).
+- Cleanup: the mount is unmounted, its process and helpers stopped and the directory removed on success, error,
+  SIGTERM/timeout and after a killed mount; a worker killed with SIGKILL leaves a stale mount that the next listing
+  sweeps. Verified by `98-batch-mount.sh` and unit tests; every benchmark run below ended with no leftover.
 
-Measured: the serial prototype reproduces the plugin's cost, so the validation logic itself is not the bottleneck;
-three concurrent processes give about 2.8 times the speed, which is all that three vCPUs allow; a single mount
-serves every file in about a second on a LAN, over 100 times faster than serial reads, and about 35 times faster
-at 50 ms round trip.
+Measured (same method and host as above; `bench.sh`):
 
-Hypotheses (not tested): the per-invocation cost is dominated by opening the repository (key derivation and index
-load), which one mount pays once; mount latency over a WAN grows because blob reads are still sequential round
-trips. Not evaluated: running a FUSE mount inside the PVE daemon's request, its failure modes (a killed worker could
-leave a mount behind), short-snapshot-ID collisions under `ids/`, and behaviour where FUSE is unavailable. **The mount
-approach was not implemented.** It is the evident next step if the cold case matters, and it needs owner approval
-because it adds process and mount lifecycle management to the listing path.
+| Backend | Points | Warm listing (s, median of 3) | Cold validation cache (s) | First-ever, no caches (s) |
+|---|---:|---:|---:|---:|
+| local | 10 | 1.51 | 2.1 | 2.1 |
+| local | 50 | 1.55 | 2.2 | 2.2 |
+| local | 100 | 1.56 | 2.3 | 2.3 |
+| local | 300 | 1.68 | 2.8 | 2.9 |
+| REST | 10 | 1.51 | 2.1 | 2.1 |
+| REST | 50 | 1.54 | 2.3 | 2.2 |
+| REST | 100 | 1.56 | 2.4 | 2.4 |
+| REST | 300 | 1.68 | 2.9 | 3.0 |
+| REST, 25 ms each way | 10 | 2.12 | 3.6 | 3.6 |
+| REST, 25 ms each way | 50 | 2.14 | 4.7 | 5.4 |
+| REST, 25 ms each way | 100 | 2.17 | 5.3 | 6.8 |
+| REST, 25 ms each way | 300 | 2.32 | 10.6 | 13.2 |
+
+A complete cold listing of 300 points at 50 ms round trip takes 10.6 s (13.2 s with every cache empty), against a
+target of 25 s and against 591 s without batching (beta2). The first-ever column is the one relevant to a fresh host.
+Hypothesis, not separately measured: the remaining WAN time is dominated by loading snapshot and tree metadata over
+the link rather than by reading the files.
+
+One unexplained observation: in two consecutive runs right after installing a new package version on the test host,
+the first-ever listing at 300 points and 50 ms round trip took 288 s instead of about 13 s (user CPU 154 s, which
+points at per-file `restic dump` fallbacks). It did not recur in 12 further runs and could not be reproduced or
+explained. The plugin now keeps the mount through isolated read failures, abandons it after five consecutive
+failures, and logs one line when any file fell back to `restic dump`, so a recurrence would be visible in the journal.
 
 ### The native web UI (measured in a real browser)
 
-Playwright/Chromium against the PVE web UI, 300 recovery points in a local repository
-(`tests/gui/inventory-timing.js`; raw logs `gui-warm.log` and `gui-cold-attempts.log` are kept with the qualification evidence):
+Playwright/Chromium against the PVE web UI, 300 recovery points in a REST repository (`tests/gui/inventory-timing.js`).
+The browser abandons any request after 30 s.
 
-| Case | Result |
-|---|---|
-| Warm cache: Backups view of 300 points | storage content request 1.18 to 1.19 s, first row visible 1.48 to 1.50 s, search over the loaded rows 76 to 85 ms, sort 76 to 86 ms (3 runs) |
-| Cold cache: first attempt | **The browser abandons the request after 30 s** (`net::ERR_ABORTED`) and the grid stays empty. |
-| Cold cache: following attempts | The server keeps validating after the browser gives up, and every validated point is stored. Entries after successive 30 s attempts: 27, 58, 88, 120, 147, 175, 202, 230, 258, 285, 300. The 11th attempt showed all 300 rows. |
+| Case | Storage content request | First row visible | Search / sort over the loaded rows |
+|---|---:|---:|---:|
+| First-ever listing, LAN | 2.83 s | 3.17 s | 76 ms / 78 ms |
+| Warm, LAN | 1.18 s | 1.47 s | 82 ms / 72 ms |
+| First-ever listing, 50 ms round trip | **12.9 s** | 13.2 s | 97 ms / 63 ms |
+| Cold validation cache only, 50 ms round trip | 5.1 s | 5.4 s | 77 ms / 74 ms |
+| Warm, 50 ms round trip | 1.97 s | 2.26 s | 89 ms / 111 ms |
 
-So browsing is responsive once warm, but a large repository that has never been listed on this node (a fresh
-attach, or the cache directory deleted) needs repeated reloads of the Backups view: about 27 points per 30 s attempt
-at 1 s per point. Before the cache existed such a listing never completed in the web UI at all, because no progress
-survived the abort. Warm the cache once from a terminal instead: `pve-restic list <storage> --cached > /dev/null`
-runs to completion without the browser's 30 s limit (about 324 s for 300 points on this host).
+Every case completed in a single request with all 300 rows; no reload is needed. (With beta2 the first listing was
+abandoned at 30 s and needed 11 reloads.)
 
 ### One unvalidatable point (measured earlier, unchanged)
 
