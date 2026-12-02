@@ -4,10 +4,10 @@
 #   old package -> exact candidate (a real Debian upgrade) -> remove -> reinstall
 # After each step the repository snapshot set and the native inventory must be unchanged, the storage
 # definition must survive, and the PVE daemons must be running with the plugin loadable.
-# Usage: 82-package-upgrade.sh /root/old.deb /root/candidate.deb
+# Usage: [STORAGE=restic-local] 82-package-upgrade.sh /root/old.deb /root/candidate.deb
 . "$(dirname "$0")/lib.sh"
 OLD=${1:?old package}; NEW=${2:?candidate package}
-S=restic-local
+S=${STORAGE:-restic-local}
 NAME=package-upgrade
 WORK=$RESULTS/$NAME; rm -rf "$WORK"; mkdir -p "$WORK"
 export DEBIAN_FRONTEND=noninteractive
