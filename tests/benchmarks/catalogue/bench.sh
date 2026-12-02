@@ -51,7 +51,6 @@ for n in $SIZES; do
   python3 "$HERE/seed-points.py" $((n - have)) --first $((have + 1)) --jobs 3 || exit 1
   have=$n
   [ "$KIND" = rest-wan ] && tc qdisc add dev lo root netem delay ${WAN_MS}ms
-  got=$(pvesm list $STORE 2>/dev/null | grep -c "$STORE:backup/")   # also populates nothing: see below
   rm -rf /var/cache/pve-restic/$STORE/catalogue
   if [ "$n" != "${SKIP_COLD_AT:-}" ]; then
     s=$(t pvesm list $STORE); rec native-cold "$s" "points listed on this run"
