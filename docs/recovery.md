@@ -44,20 +44,31 @@ restic mount /mnt/r &   # then:
 qm importdisk 101 /mnt/r/ids/<disk-snapshot-short-id>/drive-scsi0.raw local-lvm
 ```
 
-## C. Fresh-host recovery drill
+## C. Recovery drill on a spare node
 
-Install the package and test prerequisites on a clean standalone disposable PVE node with a different
-hostname and an active `local-lvm` target. Set up the test marker `/etc/pve-restic-disposable`. Copy
-the integration scripts and the checked-in fixture baselines into `$RESULTS/fixtures`.
+Rehearse recovery before you need it. On a clean standalone PVE node (not the production node), install the
+package and follow section A to attach the repository exactly as a replacement host would: repository location,
+repository password and REST access only. Then, in the native web UI:
 
-Run `80-fresh-host.sh preflight` before attaching any Restic storage. Use the native storage wizard
-in section A to attach the append-only Hermes spike repository as `restic-dr`. For Playwright automation use
-`tests/gui/setup.js` with `FRESH_HOST=1 TEST_ID=restic-dr TEST_NODE=<target-node>` and the REST
-connection variables defined by that script. Credentials come from
-the disposable repository's `secrets/test-repo.env` on the workstation. Run `80-fresh-host.sh restore`
-on the same boot and with the same results directory. The script checks native inventory for pinned
-VM and CT recovery points for the old host, verifies both VM disks and CT fixture metadata and data,
-and starts both restored guests.
+1. Confirm that the **Backups** view lists the recovery points of the original guests. On a first attach the
+   list can take a while (see "Inventory listing speed" below); reopen the view if it is slow.
+2. Restore one VM and one container to unused VMIDs and, if needed, to different storage.
+3. Before starting a restored guest, check its network bridge, storage and mount mappings, and keep it
+   isolated from the production network until you have done so.
+4. Compare file or disk contents against what you expect, and confirm that the guest boots.
+
+A successful drill proves the repository, the password and the procedure, not the original node. The maintainers'
+scripted drill (`tests/integration/80-fresh-host.sh`) is described in `tests/integration/README.md`.
+
+### Inventory listing speed
+
+The native **Backups** view validates each recovery point by reading its manifest and guest configuration
+from the repository, which costs about one second per point. To keep routine browsing fast, the plugin keeps a
+disposable validation cache in `/var/cache/pve-restic/<storage>/catalogue/` (one small root-only JSON file per
+validated point). It never decides what exists: the repository always supplies the current list of snapshots,
+and a point is shown from the cache only if it was previously validated with exactly the same snapshots.
+Restore, deletion and retention ignore the cache and validate afresh. You may delete the directory at any time;
+the next listing is merely slower while it rebuilds. See [benchmarks](benchmarks.md) for measured timings.
 
 ## D. Shared-repository maintenance
 
@@ -78,23 +89,56 @@ prove the repository is idle.
    groups in place. The plugin has no automated orphan deletion or repository-wide prune.
 4. Re-enable access and schedules after maintenance completes.
 
+All writers that share a repository share one trust boundary: each holds the repository password, so each can
+read every guest's data and can add, hide or (unless the server is append-only) remove recovery points of any
+other writer. Give hosts or tenants that must not trust each other separate repositories with separate
+passwords, not separate tags or namespaces.
+
 Keep privileged maintenance credentials off append-only clients. Native PVE retention and deletion
 are scoped to exact committed snapshots and are disabled for append-only storage.
 
 ## E. Maintenance, host configuration and export commands
 
-All run as root on a PVE host with the storage configured. Destructive commands preview by default.
+All run as root on a PVE host with the storage configured.
+
+### Which operation deletes what
+
+| Operation | Takes effect | Preview first? | Scope |
+|---|---|---|---|
+| **Remove** in the native Backups view, `pve-restic forget <volid>` | **Immediately**, no confirmation beyond PVE's own prompt | No | One recovery point (its commit first, then its components) |
+| Native retention (`prune-backups`, scheduled or after a backup job) | Immediately when it runs | Yes: use PVE's prune dry run for the storage before enabling | Complete recovery points of one guest, by the configured keep options |
+| `pve-restic cleanup <storage>` | Only with `--apply --yes` | **Yes, previews by default** | Uncommitted (orphan) groups older than the minimum age |
+| `pve-restic prune <storage>` | Only with `--apply --yes` | **Yes, dry run by default** | The **whole repository**, including other namespaces and unrelated snapshots |
+
+Deletion is never available on append-only storage. `forget` and native retention report one of four outcomes
+(deleted, partially deleted, preserved, uncertain) and never claim success unless the commit is verified gone.
+
+### Checking repository health
+
+* The storage's **active** indicator for a REST repository means only that a TCP connection to the server
+  succeeded. It does **not** show that credentials are accepted, that the repository password is right, or that the
+  repository is intact. For a local repository it shows that the mount guard passed.
+* `pve-restic status <storage>` makes an authenticated request and reports one of `ok`, `absent`,
+  `wrong-password`, `locked` or `unavailable`. Run it after changing credentials or the server.
+* `pve-restic check <storage>` runs a native `restic check` of the whole repository; add `--read-data-subset=N%`
+  for a sampled deep check. A clean check proves repository integrity, not that a guest boots.
+
+### Other commands
 
 * `pve-restic cleanup <storage> [--min-age-hours N]` lists uncommitted (orphan) groups. `--apply --yes` removes
   only groups whose every snapshot is at least N hours old (default 24, minimum 1), and refuses while any restic
-  lock holder exists. Foreign and committed snapshots are never selected. Disabled on append-only storages.
-* `pve-restic prune <storage> [--apply --yes]` runs repository-wide `restic prune` (dry-run without `--apply`).
-  Requires the exclusive-access contract in section D; disabled on append-only storages.
+  lock holder exists. Foreign and committed snapshots are never selected.
+* `pve-restic prune <storage> [--apply --yes]` runs repository-wide `restic prune`. Requires the exclusive-access
+  contract in section D.
+* `pve-restic list <storage> [--json] [--cached]` lists recovery points, rejected and incomplete groups; it
+  validates every point unless `--cached` is given.
 * `pve-restic host-config <storage> [--preview]` backs up an explicit list of host configuration as a separate
   `type:host-config` snapshot. Secrets and key material are excluded (see `ResticPlugin.pm`
   `@HOST_CONFIG_EXCLUDES`). Recover manually with `restic restore --include <path> --target <dir>` and compare before
   copying anything; never overwrite networking, cluster or security configuration blindly. `/etc/pve` is read live,
   not as a point-in-time snapshot.
-* `pve-restic export <storage> <new-file> [--include-secrets --yes]` writes connection details with mode 0600 and
-  refuses to overwrite. Without `--include-secrets` no password is written. Recovery never depends on this file:
-  the repository URL, credentials and restic password entered in the native Add Storage wizard are sufficient.
+* `pve-restic export <storage> <new-file> [--include-secrets --yes]` writes connection details (including a pinned
+  certificate fingerprint) with mode 0600 and refuses to overwrite. Without `--include-secrets` no password is
+  written. Recovery never depends on this file: the repository URL, credentials and restic password entered in the
+  native Add Storage wizard are sufficient.
+* `pve-restic unlock <storage>` removes stale locks only.

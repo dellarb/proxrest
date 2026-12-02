@@ -36,9 +36,9 @@ Values: `[A-Za-z0-9][A-Za-z0-9._-]{0,127}`; no escaping is needed because nothin
 ## Manifest (example)
 ```json
 {
-  "application": "pve-restic", "schema": 1, "provider_version": "0.1.0~spike1",
+  "application": "pve-restic", "schema": 1, "provider_version": "0.1.0~beta2",
   "backup_uuid": "ca09f099-b832-4d05-a439-3aae4bd681a4", "backup_time": 1796052083,
-  "type": "qemu", "vmid": 9901, "name": "spike-vm", "source_node": "pve-dev", "namespace": "pve-dev",
+  "type": "qemu", "vmid": 101, "name": "web-vm", "source_node": "pve1", "namespace": "pve1",
   "guest_id": "6c19ceeb-a513-4e9b-a252-ba76976b4a5a", "guest_id_source": "smbios1-uuid",
   "consistency": "pve-snapshot-access", "exclusions": [],
   "components": [
@@ -65,3 +65,9 @@ restic dump <disk-id> /drive-scsi0.raw > /dev/<target-volume>         # or: qemu
 restic dump <rootfs-id> /rootfs.tar | tar -x --numeric-owner --xattrs --xattrs-include='user.*' --acls -C <dir>
 ```
 Verified in `tests/integration/70-manual-extract.sh` (result: PASS).
+
+## Local state that is not part of the format
+Nothing outside the repository is needed to read it. The plugin keeps only disposable local caches under
+`/var/cache/pve-restic/<storage>/`: restic's own metadata cache and a catalogue validation cache (one JSON file per
+validated recovery point, named by a hash of repository ID, validation schema version, commit snapshot ID and the
+exact component snapshot IDs). Removing either loses no data and changes no result, only the speed of the next listing.

@@ -6,11 +6,21 @@ The PVE node, repository password, REST credentials, TLS trust configuration and
 
 The plugin invokes Restic and helper programs with argument arrays rather than a shell. Repository passwords and REST credentials are passed through process environments or root-readable PVE secret files and are redacted from task output. Configure the storage through the native PVE UI so PVE manages its secret files.
 
+All writers to one repository share a single trust boundary. Every writer holds the repository password, so each can read all guests' data and publish recovery points that look genuine for any guest or namespace; without server-side append-only enforcement each can also delete them. Tags and namespaces organise recovery points but provide no isolation. Use a separate repository and password for every party that must not trust the others.
+
+## Reading the storage status
+
+For a REST repository the native **active** indicator only means that a TCP connection to the server succeeded. It does not show that REST credentials, the repository password, the certificate trust or the repository's integrity are valid. Use `pve-restic status <storage>` for an authenticated probe and `pve-restic check <storage>` for an integrity check.
+
 ## Append-only and destructive maintenance
 
 Append-only mode is only meaningful when the server independently enforces it. The plugin refuses retention deletion, orphan cleanup and prune for append-only storage. For writable repositories, native retention targets exact committed recovery points. Repository-wide prune and external maintenance can affect unrelated snapshots and namespaces.
 
 Before repository-wide destructive maintenance, restrict access to one maintenance operator, stop all writers and restores, and keep that exclusive window for the whole operation. Restic locks cover individual commands, not the entire multi-command backup transaction. An empty lock list or orphan age alone cannot prove that another client is idle. See the [recovery runbook](recovery.md#d-shared-repository-maintenance).
+
+## Catalogue validation cache
+
+For routine inventory browsing the plugin remembers, per recovery point, that validation already succeeded. Each entry is a small JSON file under `/var/cache/pve-restic/<storage>/catalogue/` (directory 0700, files 0600, root-owned, written atomically) that names the repository ID and snapshot IDs only: no credentials and no guest configuration. The cache cannot make a recovery point appear that restic does not list, and it is ignored for restore, deletion and retention. A missing, corrupt, foreign-owned or wrongly-permitted entry is treated as absent. Anyone who can already write as root on the node can forge entries, but could equally replace the plugin itself; the cache widens no boundary. Deleting the directory has no consequence other than a slower next listing.
 
 ## Data exposure and recovery
 
@@ -25,7 +35,7 @@ Recovery does not restore external passthrough devices, bind mounts excluded fro
 - Guest configuration and firewall dumps are limited to 1 MiB using snapshot metadata and bounded capture. PVE 9.3.1 buffers output by line before invoking callbacks, so a malformed oversized single-line dump can temporarily exceed the capture limit.
 - Local repository safety depends on the configured mountpoint being the intended mounted filesystem.
 - Host-config capture reads live PVE configuration and is not atomic.
-- Current release-candidate security review is incomplete. See [compatibility and verification status](compatibility.md) for unresolved Phase 4 checks. Do not treat this candidate as having passed the release security gate.
+- See [compatibility and verification status](compatibility.md) for what has and has not been verified. This is a beta candidate: do not rely on it as the only copy of production data.
 
 ## Restore-side review (code reading plus unit tests)
 

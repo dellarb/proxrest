@@ -8,7 +8,7 @@
 | Debian | Debian 13 / Trixie through the supported PVE release | Tested on Debian 13.5. |
 | Restic | `>= 0.18.0` | Debian Restic 0.18.0 tested. |
 | Local filesystem repository | Mounted local filesystem | Native VM and LXC round trips recorded. |
-| REST repository | HTTP and HTTPS; TLS certificate validation or configured fingerprint pin | HTTP, pinned HTTPS and append-only cases recorded on pve-dev. |
+| REST repository | HTTP and HTTPS; TLS certificate validation or configured fingerprint pin | HTTP, pinned HTTPS and append-only cases recorded on the disposable PVE 9.3.1 test host. |
 | Guest types | QEMU VM and unprivileged LXC container | Both native backup and restore paths tested on PVE 9.3.1. Privileged LXC backup is refused. |
 
 PVE 8.x is unsupported. Later PVE versions are a policy target, not a verified compatibility claim. API compatibility warnings may be emitted by PVE even when the plugin works on the tested release.

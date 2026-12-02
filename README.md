@@ -28,7 +28,9 @@ Configure the storage entirely in the Proxmox web UI:
 3. Choose **initialize** only for an empty repository. Use **attach** for an existing one.
 4. Enable **Append-only server** only when the REST server enforces append-only access.
 5. For a local repository, set **Is Mountpoint** to the already-mounted filesystem path.
-6. Add the storage and confirm it is active in the native storage view.
+6. Add the storage. Proxmox checks the repository before saving it.
+
+The **active** indicator for a REST storage only shows that the server accepted a TCP connection; it does not prove that credentials or the repository password are valid. Run `pve-restic status <storage>` for an authenticated check (see the [recovery runbook](docs/recovery.md#checking-repository-health)).
 
 For a REST repository, use a Restic URL such as `rest:https://backup.example.net/repository`; configure the server CA or the storage's certificate fingerprint pin in the wizard. Do not disable TLS verification.
 
@@ -37,6 +39,8 @@ Create scheduled jobs at **Datacenter → Backup → Add**, select this storage,
 ## Operate and recover
 
 Browse recovery points in the storage's native **Backups** view. Use **Browse namespace** to filter the list. The write namespace defaults to the source node name. Native retention applies to complete logical recovery points. Deletion, orphan cleanup and prune are unavailable for append-only storage.
+
+Deleting recovery points is immediate for **Remove** and native retention, whereas `pve-restic cleanup` and `prune` preview by default; the [runbook](docs/recovery.md#which-operation-deletes-what) lists exactly what each operation does. Browsing a large inventory is accelerated by a disposable cache that can be deleted at any time.
 
 The detailed [recovery runbook](docs/recovery.md) covers reconnecting a new host, native restore, stock-Restic extraction, repository maintenance, host-config export and limitations. The [repository format](docs/repository-format.md) documents the schema and manual extraction format.
 
@@ -51,12 +55,14 @@ The repository and native Restic are sufficient for recovery; the original PVE s
 
 ## Build and verify
 
-Build a Debian package from this checkout (replace the version on each build):
+Build a Debian package from this checkout (replace the version on each build; the build is reproducible, so identical sources and version give an identical checksum):
 
 ```sh
-packaging/build-deb.sh 0.1.0~beta1
-sha256sum build/pve-restic_0.1.0~beta1_all.deb
+packaging/build-deb.sh 0.1.0~beta2
+sha256sum build/pve-restic_0.1.0~beta2_all.deb
 ```
+
+The package installs this README, the changelog and the operator documents (recovery runbook, repository format, security model, compatibility, benchmarks and release notes) under `/usr/share/doc/pve-restic/`.
 
 To remove the plugin, first remove the Restic storage in **Datacenter → Storage**, then run `apt remove pve-restic` on each node. Package removal leaves repository data and PVE storage definitions or secret files untouched; export the connection details if needed before removal and remove stale storage definitions explicitly in the UI.
 
@@ -71,7 +77,7 @@ tests/selftest-assertions.sh
 The native integration harness runs only as root on the marked disposable PVE host:
 
 ```sh
-RESULTS=/root/spike-results bash tests/integration/run-all.sh
+RESULTS=/root/results bash tests/integration/run-all.sh
 ```
 
 Read `build/test-runs/latest/failures.txt` and the corresponding detail logs after an offline test run; do not rerun solely to obtain more output. Integration setup and destructive-test safeguards are described in `tests/integration/` and the project-level runbook.
