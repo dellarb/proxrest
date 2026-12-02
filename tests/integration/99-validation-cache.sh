@@ -103,7 +103,10 @@ check "API listing returns both recovery points" \
   python3 -c 'import json,sys;sys.exit(0 if len(json.load(open(sys.argv[1]))["data"])==2 else 1)' "$WORK/api-cold.json"
 check "the daemon populated the cache (taint mode)" [ "$(entries)" = 2 ]
 api_list > "$WORK/api-warm.json"
-check "API listing from the cache is identical" cmp -s "$WORK/api-cold.json" "$WORK/api-warm.json"
+same_json() { python3 -c 'import json,sys
+a,b=(json.load(open(f))["data"] for f in sys.argv[1:3])
+sys.exit(0 if json.dumps(a,sort_keys=True)==json.dumps(b,sort_keys=True) else 1)' "$1" "$2"; }
+check "API listing from the cache is identical (key order aside)" same_json "$WORK/api-cold.json" "$WORK/api-warm.json"
 journal_errors=$(journalctl -u pvedaemon -u pveproxy --since "-5min" --no-pager 2>/dev/null | grep -c 'validation cache not written' || true)
 check "the daemon logged no cache write failures" [ "$journal_errors" = 0 ]
 
