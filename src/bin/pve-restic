@@ -22,7 +22,8 @@ usage: pve-restic <command> ...
   status <storage>                  probe repository (never initializes)
   init <storage>                    explicitly initialize a NEW repository
   set-secret <storage> repo|rest    read secret from stdin and store it
-  list <storage> [--json]           recovery points (all namespaces), rejected and incomplete groups
+  list <storage> [--json] [--cached]  recovery points (all namespaces), rejected and incomplete groups;
+                                    --cached reuses earlier successful validations (as the web UI does)
   forget <volid>                    delete one logical recovery point (commit first)
   check <storage> [restic check args...]   native 'restic check' (whole repository!)
   cleanup <storage> [--min-age-hours N] [--apply --yes]   preview/remove old uncommitted groups
@@ -68,7 +69,8 @@ if ($cmd eq 'status') {
 } elsif ($cmd eq 'list') {
     my ($scfg, $storeid) = storage(shift @ARGV);
     my $json = grep { $_ eq '--json' } @ARGV;
-    my ($points, $rejected, $incomplete) = RS::recovery_points($scfg, $storeid);
+    my $cached = grep { $_ eq '--cached' } @ARGV; # browse like the web UI; default validates every point
+    my ($points, $rejected, $incomplete) = RS::recovery_points($scfg, $storeid, use_cache => $cached);
     if ($json) {
         my @p = map { my %h = %$_; delete $h{manifest}; $h{commit} = $h{commit}->{id};
             $h{components} = { map { $_ => $h{components}->{$_}->{id} } keys %{ $h{components} } };

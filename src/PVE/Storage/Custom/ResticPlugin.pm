@@ -307,9 +307,10 @@ sub list_volumes {
     my ($class, $storeid, $scfg, $vmid, $content_types) = @_;
     return [] if !grep { $_ eq 'backup' } @$content_types;
 
-    # The write namespace must never filter discovery on a fresh host.
+    # The write namespace must never filter discovery on a fresh host. Browsing may reuse an earlier
+    # successful validation of exactly the same snapshots; restore and retention never do.
     my ($points) = RS::recovery_points($scfg, $storeid,
-        vmid => $vmid, namespace => $scfg->{'restic-list-namespace'});
+        vmid => $vmid, namespace => $scfg->{'restic-list-namespace'}, use_cache => 1);
     return [map { point_info($storeid, $_) } @$points];
 }
 

@@ -730,22 +730,188 @@ sub group_points {
     return (\@points, \@rejected, \@incomplete);
 }
 
+# ---------- disposable validation cache ----------
+#
+# Validating one recovery point costs two restic invocations (manifest and guest config read-back).
+# For routine inventory browsing the result is remembered, one small JSON file per successfully
+# validated point, under the storage's existing local cache directory. The cache is only an
+# optimisation of "validation already succeeded for exactly these immutable snapshots":
+#   * the repository stays authoritative: membership always comes from `restic snapshots`;
+#   * the key covers the repository ID, the validation schema version, the commit snapshot ID and the
+#     exact component snapshot IDs, so any change of membership is a miss;
+#   * only successes are stored (a rejection or a transient failure is never remembered);
+#   * only browsing (use_cache) reads it; restore, retention and deletion always validate afresh;
+#   * entries hold no credentials and no guest configuration;
+#   * any missing, malformed, foreign-owned or wrongly-permitted entry is simply a miss, and every
+#     cache failure is swallowed: removing the whole directory only makes the next listing slower.
+our $CACHE_ROOT = '/var/cache/pve-restic';
+our $VALIDATION_SCHEMA = 1;
+my $CACHE_SUBDIR = 'catalogue';
+my $CACHE_ENTRY_MAX = 65536;
+
+# Restic repository ID (`restic cat config`), undef when it cannot be read.
+sub repo_identity {
+    my ($scfg, $storeid) = @_;
+    my $out = eval { run($scfg, $storeid, ['cat', 'config', '--no-lock'], timeout => 120) };
+    my $c = defined($out) ? eval { decode_json($out) } : undef;
+    return (ref($c) eq 'HASH' && !ref($c->{id}) && ($c->{id} // '') =~ /\A([0-9a-f]{64})\z/) ? $1 : undef;
+}
+
+sub cache_key {
+    my ($repo, $point) = @_;
+    require Digest::SHA;
+    my @members = map { "$_=$point->{components}->{$_}->{id}" } sort keys %{ $point->{components} };
+    return Digest::SHA::sha256_hex(join("\0", 'pve-restic-validation', $repo, $VALIDATION_SCHEMA,
+        $point->{commit}->{id}, @members));
+}
+
+sub cache_entry {
+    my ($repo, $point) = @_;
+    return {
+        v => $VALIDATION_SCHEMA, repo => $repo, uuid => $point->{uuid}, commit => $point->{commit}->{id},
+        components => { map { $_ => $point->{components}->{$_}->{id} } keys %{ $point->{components} } },
+    };
+}
+
+# The cache directory, created root-only (0700) when missing; undef when it cannot be trusted.
+sub cache_dir {
+    my ($storeid, $create) = @_;
+    return undef if ($storeid // '') !~ /\A([A-Za-z0-9][A-Za-z0-9._-]*)\z/;
+    my $parent = "$CACHE_ROOT/$1";
+    my $dir = "$parent/$CACHE_SUBDIR";
+    my $trusted = sub {
+        my @st = lstat($_[0]) or return 0;
+        return S_ISDIR($st[2]) && $st[4] == $> && !($st[2] & 0077);
+    };
+    return $dir if $trusted->($dir);
+    return undef if !$create || -e $dir || -l $dir;
+    for my $d ($parent, $dir) {
+        next if -d $d && !-l $d;
+        my $old = umask(0077);
+        my $ok = mkdir($d, 0700);
+        umask($old);
+        return undef if !$ok;
+    }
+    return $trusted->($dir) ? $dir : undef;
+}
+
+# Read one entry file safely; undef on any irregularity.
+sub cache_read_file {
+    my ($path) = @_;
+    sysopen(my $fh, $path, O_RDONLY | O_NOFOLLOW) or return undef;
+    my @st = stat($fh);
+    return undef if !@st || !S_ISREG($st[2]) || $st[4] != $> || ($st[2] & 0077) || $st[3] != 1
+        || $st[7] > $CACHE_ENTRY_MAX;
+    my $raw = '';
+    my $n = sysread($fh, $raw, $CACHE_ENTRY_MAX);
+    return undef if !defined($n);
+    my $e = eval { decode_json($raw) };
+    return ref($e) eq 'HASH' ? $e : undef;
+}
+
+# Has exactly this point already been validated (same repository, schema, commit and components)?
+sub cache_lookup {
+    my ($dir, $repo, $point) = @_;
+    my $hit = eval {
+        my $key = cache_key($repo, $point);
+        my $e = cache_read_file("$dir/$key.json") or return 0;
+        my $want = cache_entry($repo, $point);
+        return 0 if ref($e->{components}) ne 'HASH' || keys(%{ $e->{components} }) != keys(%{ $want->{components} });
+        for my $k (qw(v repo uuid commit)) {
+            return 0 if ref($e->{$k}) || ($e->{$k} // '') ne $want->{$k};
+        }
+        for my $c (keys %{ $want->{components} }) {
+            return 0 if ref($e->{components}->{$c}) || ($e->{components}->{$c} // '') ne $want->{components}->{$c};
+        }
+        return 1;
+    };
+    return $hit ? 1 : 0;
+}
+
+# Atomic write: temporary file in the same directory, then rename. Failure is silent.
+sub cache_store {
+    my ($dir, $repo, $point) = @_;
+    eval {
+        my $key = cache_key($repo, $point);
+        my $tmp = "$dir/.tmp.$$." . int(rand(1e9));
+        my $old = umask(0077);
+        my $ok = sysopen(my $fh, $tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+        umask($old);
+        return if !$ok;
+        my $written = syswrite($fh, JSON->new->canonical->encode(cache_entry($repo, $point)));
+        if (!close($fh) || !defined($written) || !rename($tmp, "$dir/$key.json")) {
+            unlink($tmp);
+        }
+    };
+}
+
+# Opportunistically drop entries that can no longer match: other repositories, other schema versions,
+# changed membership, vanished points and abandoned temporary files. $current maps the cache key
+# of every point in the repository's current listing. $only_uuid limits the sweep to one backup when
+# the listing was filtered.
+sub cache_sweep {
+    my ($dir, $repo, $current, $only_uuid) = @_;
+    eval {
+        opendir(my $dh, $dir) or return;
+        for my $name (readdir($dh)) {
+            my $path;
+            if ($name =~ /\A(\.tmp\.[0-9]+\.[0-9]+)\z/) {
+                my $f = "$dir/$1";
+                my $mtime = (lstat($f))[9];
+                unlink($f) if defined($mtime) && time() - $mtime > 3600;
+                next;
+            }
+            next if $name !~ /\A([0-9a-f]{64})\.json\z/;
+            my $key = $1;
+            $path = "$dir/$name";
+            next if $current->{$key};
+            my $e = cache_read_file($path);
+            # entries of another backup are untouched by a filtered listing, unless unreadable
+            next if $only_uuid && $e && ($e->{repo} // '') eq $repo && ($e->{uuid} // '') ne $only_uuid;
+            unlink($path);
+        }
+        closedir($dh);
+    };
+}
+
+# Returns ($valid_points, $rejected, $incomplete).
+# opts: namespace, vmid, type, uuid (filters); use_cache => 1 lets a previous successful validation
+# of exactly the same snapshots stand in for the read-back (inventory browsing only - never restore,
+# retention or deletion). A successful validation always refreshes the cache.
 sub recovery_points {
     my ($scfg, $storeid, %opts) = @_;
     my $snaps = list_snapshots($scfg, $storeid, $opts{uuid});
     my ($points, $rejected, $incomplete) = group_points($snaps);
+
+    my ($repo, $dir, %current);
+    my $cache_ready = sub {
+        return $dir if defined($dir);
+        $repo = repo_identity($scfg, $storeid) // '';
+        $dir = ($repo ne '' ? cache_dir($storeid, 1) : undef) // '';
+        return $dir;
+    };
+
     my @valid;
     for my $p (@$points) {
         next if defined($opts{namespace}) && $p->{ns} ne $opts{namespace};
         next if defined($opts{vmid}) && $p->{vmid} != $opts{vmid};
         next if defined($opts{type}) && $p->{type} ne $opts{type};
+        if ($opts{use_cache} && length($cache_ready->()) && cache_lookup($dir, $repo, $p)) {
+            push @valid, $p;
+            next;
+        }
         my ($manifest, $error) = validate_point($scfg, $storeid, $p);
         if ($error) {
             push @$rejected, { uuid => $p->{uuid}, reason => $error };
         } else {
             $p->{manifest} = $manifest;
             push @valid, $p;
+            cache_store($dir, $repo, $p) if length($cache_ready->());
         }
+    }
+    if (length($dir // '')) {
+        $current{ cache_key($repo, $_) } = 1 for @$points;
+        cache_sweep($dir, $repo, \%current, $opts{uuid});
     }
     return (\@valid, $rejected, $incomplete);
 }
