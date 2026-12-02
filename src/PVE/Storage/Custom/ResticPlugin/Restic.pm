@@ -1082,10 +1082,17 @@ sub read {
     };
     alarm(0);
     if (!$ok) {
-        # a mount that stopped answering or died is abandoned for the rest of this listing
-        $self->{broken} = 1 if $@ =~ /timed out|Transport endpoint|Input\/output/ || waitpid($self->{pid} // -1, WNOHANG) != 0;
+        # One failed read only costs that file a `restic dump`. The mount is abandoned for the rest of
+        # this listing when it stopped answering, its process is gone, or reads keep failing.
+        my $why = "$@";
+        $self->{fallbacks}++;
+        $self->{consecutive}++;
+        $self->{broken} = 1 if $why =~ /timed out/ || $self->{consecutive} >= 5
+            || (defined($self->{pid}) && !kill(0, $self->{pid}));
+        $self->{last_error} = $why =~ s/\s+\z//r;
         return $fallback->();
     }
+    $self->{consecutive} = 0;
     return (undef, "$path is too large") if length($raw) > $limit;
     return ($raw, undef);
 }
@@ -1179,7 +1186,11 @@ sub recovery_points {
         1;
     };
     my $fatal = $@;
+    my $fallbacks = $session ? ($session->{fallbacks} // 0) : 0;
+    my $last_error = $session ? ($session->{last_error} // '') : '';
     $session->close() if $session;   # always, before any error is rethrown
+    warn "pve-restic: $fallbacks file read(s) from the batch mount fell back to restic dump for '$storeid' ($last_error)\n"
+        if $fallbacks;
     die $fatal if $failed;
 
     my @valid;
