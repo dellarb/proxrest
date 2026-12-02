@@ -134,29 +134,44 @@ sub check_settings {
 }
 
 # Pin or validate the HTTPS server certificate when the storage is saved.
+#
+# PVE hands these hooks the effective, merged storage configuration: on update the unmodified
+# options (including 'restic-fingerprint') are already present in $scfg, so a storage is never left
+# with a fingerprint but no trust material. The pin is only rewritten when it is missing, invalid
+# or the endpoint now presents a certificate that matches the configured fingerprint; anything else
+# keeps the previous pin or fails closed.
 sub apply_tls_trust {
-    my ($storeid, $scfg, $check_trust) = @_;
+    my ($storeid, $scfg) = @_;
+    my $want = RS::configured_fingerprint($scfg);
     my ($host, $port) = RS::https_endpoint($scfg);
-    my $want = RS::normalize_fingerprint($scfg->{'restic-fingerprint'});
-    die "restic-fingerprint must be a SHA-256 fingerprint (64 hex digits)\n"
-        if length($scfg->{'restic-fingerprint'} // '') && !$want;
     if (!defined($host)) {
-        die "restic-fingerprint applies only to rest:https:// repositories\n" if $want;
+        die "restic-fingerprint applies only to rest:https:// repositories\n" if defined($want);
         return;
     }
-    if (!$want) {
-        unlink RS::pin_path($storeid);
-        return if !$check_trust; # edits must not be blocked by an unreachable or changed endpoint
-        my ($pem, $fp, $trusted) = RS::fetch_server_cert($host, $port);
-        die "server certificate is not trusted by the system CAs; if you trust it, set restic-fingerprint to $fp\n"
-            if !$trusted;
+    my $pin = RS::pin_path($storeid);
+    if (!defined($want)) {
+        # system trust: no pin may stay behind, or restic would keep trusting a rotated certificate
+        unlink $pin if -e $pin;
         return;
     }
+    if (-f $pin) {
+        my $have_fp = eval { RS::certificate_fingerprint(PVE::Tools::file_get_contents($pin)) };
+        # the existing pin already satisfies the configuration: keep it untouched
+        return if defined($have_fp) && $have_fp eq $want;
+    }
+
     my ($pem, $fp) = RS::fetch_server_cert($host, $port);
-    die "server certificate fingerprint $fp does not match restic-fingerprint\n" if $fp ne $want;
-    $scfg->{'restic-fingerprint'} = $want;
+    die "server certificate fingerprint $fp does not match restic-fingerprint $want\n" if $fp ne $want;
     mkdir "/etc/pve/priv/storage";
-    PVE::Tools::file_set_contents(RS::pin_path($storeid), $pem, 0600, 1);
+    PVE::Tools::file_set_contents($pin, $pem, 0600, 1);
+    return;
+}
+
+# Refuse storages that would silently fall back to system trust at backup/restore time.
+sub check_tls_trust {
+    my ($storeid, $scfg) = @_;
+    RS::pinned_ca($scfg, $storeid);
+    return;
 }
 
 sub on_add_hook {
@@ -175,7 +190,8 @@ sub on_add_hook {
         $scfg->{namespace} = PVE::INotify::nodename();
     }
     check_settings($scfg);
-    apply_tls_trust($storeid, $scfg, 1);
+    apply_tls_trust($storeid, $scfg);
+    check_tls_trust($storeid, $scfg);
 
     RS::setup_repository($scfg, $storeid, $action, $param{'restic-password'}, $param{password})
         if defined($action);
@@ -190,6 +206,7 @@ sub on_update_hook {
     my ($class, $storeid, $scfg, %param) = @_;
     check_settings($scfg);
     apply_tls_trust($storeid, $scfg);
+    check_tls_trust($storeid, $scfg);
     RS::set_secret($storeid, 'restic-pw', $param{'restic-password'})
         if exists($param{'restic-password'});
     RS::set_secret($storeid, 'rest-pw', $param{password}) if exists($param{password});
@@ -278,29 +295,67 @@ sub update_volume_attribute {
         . " immutable)\n";
 }
 
+# Delete one logical recovery point, commit first.
+#
+# Outcome (never 'success' unless the whole point is gone):
+#   deleted    commit and every component snapshot are gone
+#   partial    commit gone, some component snapshots remain (orphaned, invisible - not a point)
+#   preserved  the commit is still present: the recovery point is unchanged and still usable
+#   uncertain  the repository could not be read back: state unknown
+#
+# restic forget exits 0 although the backend may refuse the removal (an append-only server
+# answering 403, a network loss), so every deletion is verified against a fresh listing.
 sub forget_point {
     my ($class, $scfg, $storeid, $p, $logfunc) = @_;
     die "storage '$storeid' is append-only - deletion disabled\n" if $scfg->{'restic-append-only'};
     $logfunc //= sub { print "$_[1]\n" };
-    # commit first: an interruption leaves orphans, never a damaged visible point
-    RS::run($scfg, $storeid, ['forget', $p->{commit}->{id}]);
-    # restic forget can exit 0 although the backend refused the removal (e.g. an
-    # append-only server answering 403) - verify before touching components.
-    my $left = RS::list_snapshots($scfg, $storeid, $p->{uuid});
-    die "a commit for $p->{uuid} remains after forget; components left untouched\n"
-        if grep {
-            $_->{id} eq $p->{commit}->{id} || grep { $_ eq 'component:commit' } @{ $_->{tags} // [] }
-        } @$left;
-    $logfunc->('info', "removed commit $p->{commit}->{id} of recovery point $p->{uuid}");
+    my $uuid = $p->{uuid};
+    my $commit_id = $p->{commit}->{id};
     my @ids = sort map { $_->{id} } values %{ $p->{components} };
-    RS::run($scfg, $storeid, ['forget', @ids]) if @ids;
-    $left = RS::list_snapshots($scfg, $storeid, $p->{uuid});
-    my %target = map { $_ => 1 } @ids;
-    my @remaining = grep { $target{$_->{id}} } @$left;
-    die "recovery point $p->{uuid}: " . scalar(@remaining) . " component snapshot(s) could not be"
-        . " removed (now orphaned, invisible)\n" if @remaining;
+    my %target = map { $_ => 1 } ($commit_id, @ids);
+
+    # undef: the repository could not be listed (outcome unknown)
+    my $present = sub {
+        my $left = eval { RS::list_snapshots($scfg, $storeid, $uuid) };
+        return undef if !$left;
+        return [sort map { $_->{id} } grep { $target{$_->{id}} } @$left];
+    };
+
+    my $attempt = eval { RS::run($scfg, $storeid, ['forget', $commit_id]); 1 };
+    my $left = $present->();
+    if (!$left) {
+        $logfunc->('err', "recovery point $uuid: the repository could not be read back after the"
+            . " delete command - outcome UNCERTAIN, check the repository before retrying");
+        return 'uncertain';
+    }
+    if (grep { $_ eq $commit_id } @$left) {
+        my $why = $attempt ? 'the backend refused the removal' : ($@ =~ s/\s+\z//r);
+        $logfunc->('err', "recovery point $uuid was NOT deleted ($why); the commit is still present,"
+            . " the recovery point remains usable and its components were left untouched");
+        return 'preserved';
+    }
+    $logfunc->('info', "removed commit $commit_id of recovery point $uuid");
+
+    if (@ids) {
+        eval { RS::run($scfg, $storeid, ['forget', @ids]) };
+        $logfunc->('warn', "component removal command failed: " . ($@ =~ s/\s+\z//r)) if $@;
+    }
+    $left = $present->();
+    if (!$left) {
+        $logfunc->('err', "recovery point $uuid: commit removed, but the component state could not be"
+            . " verified - outcome UNCERTAIN (the point is no longer listable)");
+        return 'uncertain';
+    }
+    my @remaining = grep { $_ ne $commit_id } @$left;
+    if (@remaining) {
+        $logfunc->('warn', "recovery point $uuid: commit removed, but " . scalar(@remaining)
+            . " component snapshot(s) remain (orphaned, hidden): component cleanup was incomplete."
+            . " The point itself is gone; run 'restic prune' manually to reclaim space");
+        return 'partial';
+    }
     $logfunc->('info', "removed " . scalar(@ids) . " component snapshot(s); run 'restic prune'"
         . " manually to reclaim space");
+    return 'deleted';
 }
 
 # Remove uncommitted (orphan) groups older than $min_age seconds. Preview unless $apply.
@@ -389,11 +444,16 @@ sub host_config_backup {
 # Write connection details to a new 0600 file. Secrets only with explicit confirmation.
 sub export_recovery {
     my ($class, $scfg, $storeid, $path, $secrets) = @_;
-    die "output path must be absolute\n" if ($path // '') !~ m!^/!;
+    die "output path must be absolute\n" if !defined($path) || $path !~ m!^/!;
     my @lines = ("# pve-restic recovery export for storage '$storeid'",
         "# Enter these values in Datacenter > Storage > Add > Restic on the replacement host.",
         "repository: " . RS::repo_display($scfg));
-    for my $k (qw(namespace username restic-verify restic-compression restic-append-only is_mountpoint)) {
+    # Trust material: the pinned certificate fingerprint is required to reattach a pinned HTTPS
+    # storage. The local pin file itself is not exported; the new host fetches and verifies it.
+    my $fp = eval { RS::configured_fingerprint($scfg) };
+    push @lines, "restic-fingerprint: $fp" if defined($fp);
+    for my $k (qw(namespace username restic-verify restic-compression restic-append-only restic-list-namespace
+        is_mountpoint)) {
         push @lines, "$k: $scfg->{$k}" if defined($scfg->{$k}) && $scfg->{$k} ne '';
     }
     if ($secrets) {
@@ -418,6 +478,13 @@ sub free_image {
     return undef;
 }
 
+# PVE retention driver. PVE (and vzdump) report the number of entries marked 'remove' in the
+# returned list as 'pruned N backup(s)', so a mark must reflect the verified outcome only:
+#   remove  the recovery point was deleted in this run
+#   keep    the recovery point is still present (retention kept it, the deletion failed and it was
+#           preserved, the outcome is uncertain, or the storage is append-only)
+# Components left behind by an incomplete deletion are not recovery points: they stay hidden and are
+# never counted.
 sub prune_backups {
     my ($class, $scfg, $storeid, $keep, $vmid, $type, $dryrun, $logfunc) = @_;
     $logfunc //= sub { print "$_[1]\n" };
@@ -437,21 +504,42 @@ sub prune_backups {
         };
     }
 
+    my %why = (
+        preserved => 'the recovery point is preserved',
+        partial => 'the recovery point was deleted but its component cleanup was incomplete',
+        uncertain => 'the outcome is uncertain (repository could not be read back)',
+        deleted => 'deleted',
+    );
+
     my $res = [];
     for my $g (sort keys %groups) {
         my $list = $groups{$g};
         PVE::Storage::prune_mark_backup_group($list, $keep);
         for my $e (@$list) {
             my $p = delete $e->{_point};
-            if ($e->{mark} eq 'remove' && !$dryrun) {
-                if ($scfg->{'restic-append-only'}) {
+            my $mark = $e->{mark};
+            if (defined($mark) && $mark eq 'remove') {
+                if ($dryrun) {
+                    # preview only: nothing is deleted, the computed mark is reported unchanged
+                } elsif ($scfg->{'restic-append-only'}) {
                     $logfunc->('warn', "append-only: not removing $e->{volid}");
-                    $e->{mark} = 'keep';
+                    $mark = 'keep';
                 } else {
-                    eval { $class->forget_point($scfg, $storeid, $p, $logfunc) };
-                    $logfunc->('err', "removing $e->{volid} failed: $@") if $@;
+                    my $outcome = eval { $class->forget_point($scfg, $storeid, $p, $logfunc) };
+                    if (my $err = $@) {
+                        $outcome = 'uncertain';
+                        $logfunc->('err', "removing $e->{volid} failed: " . ($err =~ s/\s+\z//r));
+                    }
+                    $outcome = 'uncertain' if !defined($outcome);
+                    if ($outcome eq 'deleted') {
+                        $e->{removed} = 1;
+                    } else {
+                        $logfunc->('warn', "$e->{volid}: not counted as pruned - $why{$outcome}");
+                        $mark = 'keep';
+                    }
                 }
             }
+            $e->{mark} = $mark if defined($mark);
             push @$res, $e;
         }
     }
@@ -477,8 +565,9 @@ sub check_connection {
 
 sub activate_storage {
     my ($class, $storeid, $scfg, $cache) = @_;
-    # mount guard only; the password is checked by every restic invocation
+    # mount guard and TLS trust material only; the password is checked by every restic invocation
     RS::check_mount_guard($scfg, $storeid);
+    check_tls_trust($storeid, $scfg);
     return 1;
 }
 

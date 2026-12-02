@@ -1,0 +1,259 @@
+#!/usr/bin/perl
+# Unit tests for truthful retention outcomes (commit first, verify every deletion).
+#
+# The plugin lives in PVE::Storage::Custom::ResticPlugin, which can only be compiled on a PVE host
+# (PVE::Storage::Plugin). Offline, the two pure subs under test are lifted out of the source and
+# compiled with a stub prune_mark_backup_group; on a PVE host (LOAD_RETENTION_PLUGIN=1) the
+# installed module is used as-is.
+use strict;
+use warnings;
+use FindBin;
+use lib "$FindBin::Bin/../support";
+use ProxTest;
+
+use PVE::Storage::Custom::ResticPlugin::Restic;
+my $PLUGIN = 'PVE::Storage::Custom::ResticPlugin';
+
+BEGIN {
+    if (($ENV{LOAD_RETENTION_PLUGIN} // '') eq 'load') {
+        require PVE::Storage::Custom::ResticPlugin;
+    }
+}
+
+# Snapshot fixtures: a commit plus components per recovery point.
+my ($COMMIT_A, $COMMIT_B) = ('a' x 64, 'b' x 64);
+my (%PRESENT, @POINTS);   # snapshot ids currently in the fake repository
+our $LIST_ERROR;    # set to make the repository unreadable
+our $FORGET_ERROR;  # set to make the delete command die
+our @FORGET_CALLS;
+
+sub make_point {
+    my ($uuid, $commit, $ctime) = @_;
+    my $components = {
+        config => { id => substr($commit, 0, 63) . '1' },
+        'disk-drive-scsi0' => { id => substr($commit, 0, 63) . '2' },
+    };
+    return { uuid => $uuid, type => 'qemu', vmid => 100, ns => 'h1', guest => 'g1', ctime => $ctime,
+        node => 'n1', commit => { id => $commit }, components => $components, size => 3,
+        volname => "backup/qemu/100/2026-01-01T00:00:00Z/$uuid" };
+}
+
+sub reset_fixture {
+    @POINTS = (
+        make_point('11111111-1111-4111-8111-111111111111', $COMMIT_A, 100),
+        make_point('22222222-2222-4222-8222-222222222222', $COMMIT_B, 200),
+    );
+    %PRESENT = map { $_ => 1 }
+        map { ($_->{commit}->{id}, map { $_->{id} } values %{ $_->{components} }) } @POINTS;
+    ($LIST_ERROR, $FORGET_ERROR) = (undef, undef);
+    @FORGET_CALLS = ();
+}
+
+# Plugin subs, with restic replaced by the in-memory repository above.
+sub plugin_fns {
+    my ($src) = @_;
+    my $body = '';
+    for my $name (qw(forget_point prune_backups)) {
+        my ($sub) = $src =~ /^(sub \Q$name\E \{.*?^\}\n)/ms or die "cannot extract sub $name";
+        $body .= $sub;
+    }
+    my $code = "package $PLUGIN;\nuse strict;\nuse warnings;\nuse PVE::INotify;\nuse PVE::Storage::Custom::ResticPlugin::Restic;\n"
+        . "BEGIN { *RS:: = \\*PVE::Storage::Custom::ResticPlugin::Restic:: }\n"
+        . "sub PVE::Storage::prune_mark_backup_group { my (\$entries) = \@_; \$entries->[-1]{mark} = 'keep'; \$entries->[0]{mark} = 'remove'; return; }\n"
+        . "$body\n1;\n";
+    my $ok = do { no strict 'refs'; eval $code };
+    die "cannot load the plugin retention subs: $@" if !$ok;
+}
+
+my $PLUGIN_SRC = do { local (@ARGV, $/) = ("$FindBin::Bin/../../src/PVE/Storage/Custom/ResticPlugin.pm"); <> };
+if (($ENV{LOAD_RETENTION_PLUGIN} // '') ne 'load') {
+    plugin_fns($PLUGIN_SRC);
+}
+
+{
+    no warnings 'redefine';
+    # default: the repository and the delete command behave
+    *PVE::Storage::Custom::ResticPlugin::Restic::recovery_points = sub {
+        my (undef, undef, %opts) = @_;
+        return [[], []] if defined($opts{uuid});
+        return ([@POINTS], []);
+    };
+    *PVE::Storage::Custom::ResticPlugin::Restic::list_snapshots = sub {
+        my (undef, undef, $uuid) = @_;
+        die "repository unavailable\n" if $LIST_ERROR;
+        my ($point) = grep { $_->{uuid} eq $uuid } @POINTS;
+        return [] if !$point || !defined($uuid);
+        my @ids;
+        push @ids, $point->{commit}->{id};
+        # a component id is a distinct snapshot: never confuse a component hash with an id
+        push @ids, map { $_->{id} } @{ [ values %{ $point->{components} } ] };
+        @ids = grep { $PRESENT{$_} } @ids;
+        return [map { { id => $_, tags => ['pve-restic', "backup:$uuid"] } } @ids];
+    };
+    *PVE::Storage::Custom::ResticPlugin::Restic::run = sub {
+        my (undef, undef, $args) = @_;
+        push @FORGET_CALLS, [@$args];
+        die "restic forbidden\n" if $FORGET_ERROR;
+        # a well-behaved backend removes exactly the snapshots it was asked to forget
+        delete $PRESENT{$_} for grep { $PRESENT{$_} } @{ $args }[ 1 .. $#$args ];
+        return (0, '', '');
+    };
+}
+
+case 'complete-deletion' => sub {
+    reset_fixture();
+    my ($point) = @POINTS;
+    my @log;
+    my $outcome = $PLUGIN->forget_point({}, 's', $point, sub { push @log, "$_[0]: $_[1]" });
+    is($outcome, 'deleted', 'complete removal is reported as deleted');
+    ok(!$PRESENT{ $point->{commit}->{id} }, 'commit snapshot removed');
+    ok(scalar(grep { $PRESENT{ $_->{id} } } values %{ $point->{components} }) == 0, 'component snapshots removed');
+    like(join("\n", @log), qr/removed commit/, 'commit removal logged');
+};
+
+case 'delete-command-reports-success-but-commit-remains' => sub {
+    reset_fixture();
+    my ($point) = @POINTS;
+    # restic forget exits 0 although the backend refused it: nothing disappears from the listing
+    local *PVE::Storage::Custom::ResticPlugin::Restic::run = sub {
+        my (undef, undef, $args) = @_;
+        push @FORGET_CALLS, [@$args];
+        return (0, '', '');
+    };
+    # the repository still lists everything, including the commit: %PRESENT is untouched here
+    my @log;
+    my $outcome = $PLUGIN->forget_point({}, 's', $point, sub { push @log, "$_[0]: $_[1]" });
+    is($outcome, 'preserved', 'a refused deletion is reported as preserved, never deleted');
+    like(join("\n", @log), qr/NOT deleted/, 'the operator sees that nothing was deleted');
+};
+
+case 'commit-deletion-with-incomplete-cleanup' => sub {
+    reset_fixture();
+    my ($point) = @POINTS;
+    # the commit goes away but the backend refuses some component removals
+    # the listing comes from %PRESENT, which only loses the commit below
+    local *PVE::Storage::Custom::ResticPlugin::Restic::run = sub {
+        my (undef, undef, $args) = @_;
+        push @FORGET_CALLS, [@$args];
+        my $commit = $point->{commit}->{id};
+        # the first forget (commit first) is honoured; component removals are silently refused
+        delete $PRESENT{$commit} if $args->[0] eq 'forget' && grep { $_ eq $commit } @$args;
+        return (0, '', '');
+    };
+    my @log;
+    my $outcome = $PLUGIN->forget_point({}, 's', $point, sub { push @log, "$_[0]: $_[1]" });
+    is($outcome, 'partial', 'lingering components are reported as a partial deletion');
+    like(join("\n", @log), qr/component cleanup was incomplete/, 'the incomplete cleanup is explained');
+    ok(!$PRESENT{ $point->{commit}->{id} }, 'the commit itself is gone');
+};
+
+case 'unreadable-repository-is-uncertain' => sub {
+    reset_fixture();
+    my ($point) = @POINTS;
+    base_defaults();
+    $LIST_ERROR = 'repository offline';
+    my @log;
+    my $outcome = $PLUGIN->forget_point({}, 's', $point, sub { push @log, "$_[0]: $_[1]" });
+    is($outcome, 'uncertain', 'a repository that cannot be read back gives an uncertain outcome');
+    like(join("\n", @log), qr/UNCERTAIN/, 'uncertainty is stated, not success');
+    reset_fixture_labels();
+};
+
+case 'delete-command-failure-keeps-the-point' => sub {
+    reset_fixture();
+    my ($point) = @POINTS;
+    base_defaults();
+    $FORGET_ERROR = 'network unreachable';
+    my @log;
+    my $outcome = $PLUGIN->forget_point({}, 's', $point, sub { push @log, "$_[0]: $_[1]" });
+    is($outcome, 'preserved', 'a failed delete command preserves the recovery point');
+    ok($PRESENT{ $point->{commit}->{id} }, 'the commit is still present');
+    like(join("\n", @log), qr/NOT deleted/, 'the failure is reported');
+};
+
+case 'retention-marks-reflect-outcomes' => sub {
+    reset_fixture();
+    base_defaults();
+    # a backend that honours exactly the snapshots it is asked to forget
+    local *PVE::Storage::Custom::ResticPlugin::Restic::run = sub {
+        my (undef, undef, $args) = @_;
+        push @FORGET_CALLS, [@$args];
+        delete $PRESENT{$_} for grep { $PRESENT{$_} } @{ $args }[ 1 .. $#$args ];
+        return (0, '', '');
+    };
+    my $list = $PLUGIN->prune_backups({ namespace => 'h1' }, 's', { 'keep-last' => 1 }, undef, undef, 0, sub { });
+    is(scalar(@$list), 2, 'both recovery points are reported');
+    is($list->[0]{mark}, 'remove', 'a deleted recovery point is marked remove');
+    is($list->[0]{removed}, 1, 'and is marked as actually removed for PVE');
+    is($list->[1]{mark}, 'keep', 'the retained recovery point is kept');
+};
+
+case 'retention-never-counts-a-preserved-point' => sub {
+    reset_fixture();
+    base_defaults();
+    # deletion is refused: the repository still lists everything
+    local *PVE::Storage::Custom::ResticPlugin::Restic::run = sub { push @FORGET_CALLS, [@$_[2]]; return (0, '', '') };
+    local *PVE::Storage::Custom::ResticPlugin::Restic::list_snapshots = sub {
+        my (undef, undef, $uuid) = @_;
+        my ($p) = grep { $_->{uuid} eq $uuid } @POINTS;
+        return [map { { id => $_, tags => ['pve-restic'] } } ($p->{commit}->{id}, values %{ $p->{components} })];
+    };
+    my $list = $PLUGIN->prune_backups({ namespace => 'h1' }, 's', { 'keep-last' => 1 }, undef, undef, 0, sub { });
+    is(scalar(grep { ($_->{mark} // '') eq 'remove' } @$list), 0,
+        'a recovery point that is still present is never marked remove (PVE counts those as pruned)');
+    is(scalar(grep { !$_->{removed} } @$list), 2, 'no point claims a removal');
+};
+
+case 'retention-preview-keeps-its-marks' => sub {
+    reset_fixture();
+    base_defaults();
+    my $list = $PLUGIN->prune_backups({ namespace => 'h1' }, 's', { 'keep-last' => 1 }, undef, undef, 1, sub { });
+    is(scalar(@FORGET_CALLS), 0, 'a dry run never deletes');
+    is($list->[0]{mark}, 'remove', 'a preview still shows what would be removed');
+    ok(!$list->[0]{removed}, 'nothing is reported as removed in a preview');
+};
+
+case 'append-only-never-deletes' => sub {
+    reset_fixture();
+    base_defaults();
+    my @log;
+    my $list = $PLUGIN->prune_backups({ namespace => 'h1', 'restic-append-only' => 1 }, 's',
+        { 'keep-last' => 1 }, undef, undef, 0, sub { push @log, "$_[0]: $_[1]" });
+    is(scalar(@FORGET_CALLS), 0, 'append-only storage is never written to');
+    is($list->[0]{mark}, 'keep', 'nothing is reported as removed');
+    like(join("\n", @log), qr/append-only/, 'the refusal is logged');
+    ok(!eval { $PLUGIN->forget_point({ 'restic-append-only' => 1 }, 's', $POINTS[0]) }, 'direct deletion is refused too');
+};
+
+
+sub base_defaults {
+    no warnings 'redefine';
+    *PVE::Storage::Custom::ResticPlugin::Restic::recovery_points = sub {
+        my (undef, undef, %opts) = @_;
+        return [[], []] if defined($opts{uuid});
+        return ([@POINTS], []);
+    };
+    *PVE::Storage::Custom::ResticPlugin::Restic::list_snapshots = sub {
+        my (undef, undef, $uuid) = @_;
+        die "repository unavailable\n" if $LIST_ERROR;
+        my ($point) = grep { $_->{uuid} eq $uuid } @POINTS;
+        return [] if !$point || !defined($uuid);
+        my @ids;
+        push @ids, $point->{commit}->{id};
+        # a component id is a distinct snapshot: never confuse a component hash with an id
+        push @ids, map { $_->{id} } @{ [ values %{ $point->{components} } ] };
+        @ids = grep { $PRESENT{$_} } @ids;
+        return [map { { id => $_, tags => ['pve-restic', "backup:$uuid"] } } @ids];
+    };
+    *PVE::Storage::Custom::ResticPlugin::Restic::run = sub {
+        my (undef, undef, $args) = @_;
+        push @FORGET_CALLS, [@$args];
+        die "restic forbidden\n" if $FORGET_ERROR;
+        return (0, '', '');
+    };
+}
+
+sub reset_fixture_labels {
+    ($LIST_ERROR, $FORGET_ERROR) = (undef, undef);
+}
+

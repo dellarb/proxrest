@@ -119,10 +119,40 @@ sub pin_path { return "/etc/pve/priv/storage/$_[0].ca.pem" }
 sub normalize_fingerprint {
     my ($f) = @_;
     return undef if !defined($f);
-    $f =~ s/^\s*(?:sha-?256[:=\s]*)//i;
-    $f =~ s/[:\s]//g;
+    $f =~ s/^\s*//;
+    $f =~ s/\s*$//;
+    return undef if !length($f);
+    $f =~ s/^sha-?256[:=\s]*//i;
+    $f =~ s/[\s:_-]//g;
     return undef if $f !~ m/^[0-9a-fA-F]{64}$/;
     return join(':', uc($f) =~ m/(..)/g);
+}
+
+# A value that is present but is not a fingerprint must never fall back to system trust.
+sub configured_fingerprint {
+    my ($scfg) = @_;
+    my $raw = $scfg->{'restic-fingerprint'};
+    return undef if !defined($raw) || $raw eq '';
+    my $fp = normalize_fingerprint($raw)
+        or die "restic-fingerprint must be a SHA-256 fingerprint (64 hex digits)\n";
+    return $fp;
+}
+
+# Fail closed for pinned HTTPS storages whose local trust material is gone.
+# RESTIC_CACERT must never point at a missing file: restic would fall back to system trust.
+sub pinned_ca {
+    my ($scfg, $storeid) = @_;
+    my $fp = configured_fingerprint($scfg);
+    return undef if !defined($fp);
+    my $pin = pin_path($storeid);
+    my $pem = eval { PVE::Tools::file_get_contents($pin) } if -f $pin;
+    die "$storeid: pinned certificate for restic-fingerprint is missing ($pin) - refusing to"
+        . " connect with system trust\n" if !-f $pin;
+    # restic trusts the whole file: it must be the certificate the fingerprint was verified for
+    my $have = eval { certificate_fingerprint($pem // '') };
+    die "$storeid: pinned certificate $pin is unusable or does not match restic-fingerprint -"
+        . " refusing to connect with system trust\n" if !defined($have) || $have ne $fp;
+    return $pin;
 }
 
 sub https_endpoint {
@@ -133,26 +163,36 @@ sub https_endpoint {
     return ($host, $port // 443);
 }
 
-# Returns ($pem, $fingerprint, $trusted) for the presented leaf certificate.
+# Returns ($pem, $fingerprint, $trusted) for the presented leaf certificate. $trusted reports the
+# system trust store only; a configured fingerprint never depends on it.
 sub fetch_server_cert {
     my ($host, $port) = @_;
     ($host) = $host =~ m/^([A-Za-z0-9.:_-]+)$/ or die "invalid host name\n";
     ($port) = $port =~ m/^(\d+)$/ or die "invalid port\n";
     local $ENV{PATH} = '/usr/sbin:/usr/bin:/sbin:/bin';
     my ($out, $err) = ('', '');
-    my $code = 0;
+    # -verify_return_error makes openssl abort on an untrusted chain: the certificate is still
+    # printed, so the fingerprint can be compared whatever the system trust store says.
     eval { PVE::Tools::run_command(['openssl', 's_client', '-connect', "$host:$port", '-servername', $host,
-        '-verify_return_error', '-verify_hostname', $host, '-showcerts'], input => '', timeout => 20,
+        '-verify_hostname', $host, '-showcerts'], input => '', timeout => 20,
         outfunc => sub { $out .= "$_[0]\n" }, errfunc => sub { $err .= "$_[0]\n" }, noerr => 1) };
     my ($pem) = $out =~ m/(-----BEGIN CERTIFICATE-----\n.*?-----END CERTIFICATE-----\n)/s;
     die "no TLS certificate received from $host:$port\n" if !$pem;
-    my $trusted = $out =~ m/Verification: OK|Verify return code: 0 \(ok\)/ ? 1 : 0;
-    my $fp = '';
-    PVE::Tools::run_command(['openssl', 'x509', '-noout', '-fingerprint', '-sha256'], input => $pem,
-        outfunc => sub { $fp .= $_[0] });
-    $fp =~ s/^.*=//;
-    $fp = normalize_fingerprint($fp) // die "could not compute certificate fingerprint\n";
+    my $trusted = $out =~ m/Verification: OK/ ? 1 : 0;
+    my $fp = certificate_fingerprint($pem);
     return ($pem, $fp, $trusted);
+}
+
+# SHA-256 fingerprint ('AA:BB:..') of the first certificate in a PEM text.
+sub certificate_fingerprint {
+    my ($pem) = @_;
+    ($pem) = $pem =~ m/(-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----)/s
+        or die "no certificate in PEM text\n";
+    my ($out, $err) = ('', '');
+    PVE::Tools::run_command(['openssl', 'x509', '-noout', '-fingerprint', '-sha256'], input => $pem,
+        outfunc => sub { $out .= $_[0] }, errfunc => sub { $err .= $_[0] });
+    $out =~ s/^.*=//;
+    return normalize_fingerprint($out) // die "could not compute certificate fingerprint\n";
 }
 
 # ---------- local mount guard ----------
@@ -219,8 +259,7 @@ sub restic_env {
         $env->{RESTIC_REST_PASSWORD} = $restpw;
     }
     if (is_rest($scfg)) {
-        my $pin = pin_path($storeid);
-        $env->{RESTIC_CACERT} = $pin if $scfg->{'restic-fingerprint'} && -f $pin;
+        $env->{RESTIC_CACERT} = pinned_ca($scfg, $storeid);
         return ($env);
     }
 
