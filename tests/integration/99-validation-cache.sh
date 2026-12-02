@@ -26,7 +26,9 @@ check() { # check DESCRIPTION COMMAND...
   local d=$1; shift
   if "$@"; then pass "$d"; else bad "$d"; fi
 }
+TOKEN_ID=valcache-$$
 cleanup() {
+  pveum user token remove root@pam "$TOKEN_ID" >/dev/null 2>&1 || true
   destroy_guest "$VM_RESTORE" >/dev/null 2>&1 || true
   destroy_guest "$CT_RESTORE" >/dev/null 2>&1 || true
   pvesm remove "$S" >/dev/null 2>&1 || true
@@ -86,6 +88,24 @@ traced "$WORK/warm" pvesm list "$S"
 check "warm listing performs no restic dump" [ "$(calls_of "$WORK/warm" dump)" = 0 ]
 check "warm listing still lists snapshots from restic" [ "$(calls_of "$WORK/warm" snapshots)" -ge 1 ]
 check "warm listing gives the same inventory" diff -q "$BASE" <(listing)
+
+# ---- 2b: the web UI path (pvedaemon runs under Perl taint mode, `pvesm` does not) ----
+# Listing through the real API must populate the cache too: tainted restic output once made every
+# cache write fail silently inside the daemon while the CLI looked fine.
+SECRET=$(pveum user token add root@pam "$TOKEN_ID" --privsep 0 --output-format json | python3 -c 'import json,sys;print(json.load(sys.stdin)["value"])')
+api_list() {
+  curl -sk --max-time 180 -H "Authorization: PVEAPIToken=root@pam!$TOKEN_ID=$SECRET" \
+    "https://127.0.0.1:8006/api2/json/nodes/$(hostname)/storage/$S/content?content=backup"
+}
+rm -rf "/var/cache/pve-restic/$S"
+api_list > "$WORK/api-cold.json"
+check "API listing returns both recovery points" \
+  python3 -c 'import json,sys;sys.exit(0 if len(json.load(open(sys.argv[1]))["data"])==2 else 1)' "$WORK/api-cold.json"
+check "the daemon populated the cache (taint mode)" [ "$(entries)" = 2 ]
+api_list > "$WORK/api-warm.json"
+check "API listing from the cache is identical" cmp -s "$WORK/api-cold.json" "$WORK/api-warm.json"
+journal_errors=$(journalctl -u pvedaemon -u pveproxy --since "-5min" --no-pager 2>/dev/null | grep -c 'validation cache not written' || true)
+check "the daemon logged no cache write failures" [ "$journal_errors" = 0 ]
 
 # ---- 3: loss of the cache has no functional consequence ----
 rm -rf "/var/cache/pve-restic/$S"
