@@ -23,7 +23,7 @@ tar payload. The firewall snapshot is optional. Groups without a commit are hidd
 commits are rejected with a reason.
 
 Discovery resolves physical snapshot IDs from the validated tags. This permits IDs to change during
-stock Restic copy or rewrite operations. Native Restic copy portability still needs integration testing.
+stock Restic copy or rewrite operations.
 
 ## Tags
 ```
@@ -53,21 +53,32 @@ No credentials are ever stored in manifests or tags.
 ## PVE volume ID
 `<storage>:backup/<type>/<vmid>/<YYYY-MM-DDTHH:MM:SSZ>/<backup-uuid>`, derived from the commit's tags.
 
-## Manual extraction with stock restic (no plugin)
-```sh
-export RESTIC_REPOSITORY=... RESTIC_PASSWORD_FILE=...      # REST: also RESTIC_REST_USERNAME / RESTIC_REST_PASSWORD
-restic snapshots --tag pve-restic,component:commit                    # all recovery points
-restic snapshots --tag pve-restic,component:commit,type:qemu,vmid:101 # one guest
-restic dump <commit-id> /manifest.json                                # what belongs to it
-restic snapshots --tag pve-restic,backup:<uuid>                       # its components
-restic dump <config-id> /qemu-server.conf > 101.conf
-restic dump <disk-id> /drive-scsi0.raw > /dev/<target-volume>         # or: qemu-img convert from a `restic mount` path
-restic dump <rootfs-id> /rootfs.tar | tar -x --numeric-owner --xattrs --xattrs-include='user.*' --acls -C <dir>
-```
-Verified in `tests/integration/70-manual-extract.sh` (result: PASS).
+## Manual extraction with stock Restic
 
-## Local state that is not part of the format
-Nothing outside the repository is needed to read it. The plugin keeps only disposable local caches under
-`/var/cache/pve-restic/<storage>/`: restic's own metadata cache and a catalogue validation cache (one JSON file per
-validated recovery point, named by a hash of repository ID, validation schema version, commit snapshot ID and the
-exact component snapshot IDs). Removing either loses no data and changes no result, only the speed of the next listing.
+1. Set `RESTIC_REPOSITORY` (use `rest:https://…` for a REST endpoint) and `RESTIC_PASSWORD_FILE`. For authenticated REST, also set `RESTIC_REST_USERNAME` and `RESTIC_REST_PASSWORD`.
+2. Find the recovery point and read its manifest. This example selects a VM with ID 101. For a container, use `type:lxc`.
+
+   ```sh
+   restic snapshots --tag pve-restic,component:commit,type:qemu,vmid:101
+   restic dump COMMIT_ID /manifest.json
+   restic snapshots --tag pve-restic,backup:BACKUP_UUID
+   ```
+
+   Use the manifest’s `backup_uuid` to list the components. Match each component by its tag and use the current snapshot IDs from that listing. Replace the uppercase placeholders in the examples with those values.
+3. Extract the guest config and payload into a fresh working directory. For a VM, repeat the disk command for each disk in the manifest.
+
+   ```sh
+   restic dump CONFIG_ID /qemu-server.conf > qemu-server.conf
+   restic dump DISK_ID /drive-scsi0.raw > drive-scsi0.raw
+   ```
+
+   For a container, save the config and extract the root filesystem as root to preserve numeric ownership.
+
+   ```sh
+   restic dump CONFIG_ID /pct.conf > pct.conf
+   restic dump ROOTFS_ID /rootfs.tar > rootfs.tar
+   mkdir rootfs
+   tar -xf rootfs.tar --numeric-owner --xattrs --xattrs-include='user.*' --acls -C rootfs
+   ```
+
+   If the manifest includes a firewall component, extract `/firewall.conf` from that snapshot too. Verify the output before using it. On Proxmox, import VM disk images with `qm importdisk` and use the archived `#qmdump#map` entries to match drives.

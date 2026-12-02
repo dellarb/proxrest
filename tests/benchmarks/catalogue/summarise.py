@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Turn bench.sh's results.tsv into the markdown tables used by docs/benchmarks.md.
+"""Turn bench.sh's results.tsv into Markdown benchmark tables.
 usage: summarise.py results.tsv"""
 import sys, statistics, collections
 rows = collections.defaultdict(lambda: collections.defaultdict(list))
