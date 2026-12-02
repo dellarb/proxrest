@@ -3,7 +3,7 @@
 # 127.0.0.1:18091, scripted-but-format-exact recovery points from tests/benchmarks/catalogue/seed-points.py):
 #   * a cold listing uses ONE `restic mount` and no `restic dump`, and leaves nothing behind
 #   * its result is identical to serial validation (malformed manifests and missing components included)
-#   * cancellation (SIGTERM), a killed worker (SIGKILL, swept by the next listing), a killed mount and a
+#   * cancellation (SIGTERM, timeout), a killed worker (SIGKILL, swept by the next listing), a killed mount and a
 #     backend that disappears mid-listing never leave a mount, directory or restic process behind
 #   * a transient backend failure is an error, never a rejection, and is never cached
 # Run ON the disposable PVE host as root.
@@ -112,23 +112,25 @@ drop_cache
 pve-restic list "$S" --json --cached > "$W/mountkill.json" 2> "$W/mountkill.err" &
 LP=$!
 if wait_mount; then pkill -KILL -f '^/usr/bin/restic mount' || true; else bad "the mount never appeared (mount-kill case)"; fi
-wait "$LP" 2>/dev/null; RC=$?
+wait "$LP" 2>/dev/null && RC=0 || RC=$?
 check "listing survives a killed mount" [ "$RC" = 0 ]
 check "with an identical result" diff <(norm "$W/serial.json") <(norm "$W/mountkill.json")
 check "and no leftovers" clean_now
 
 # ---- 5. backend disappears mid-listing: an error, never a rejection, never cached ----
 drop_cache
-pve-restic list "$S" --json --cached > "$W/backend.json" 2> "$W/backend.err" &
+# restic retries a vanished backend for many minutes; the timeout (SIGTERM) is the worker being cancelled
+timeout 45 pve-restic list "$S" --json --cached > "$W/backend.json" 2> "$W/backend.err" &
 LP=$!
 if wait_mount; then stop_server; else bad "the mount never appeared (backend case)"; fi
-wait "$LP" 2>/dev/null; RC=$?
+wait "$LP" 2>/dev/null && RC=0 || RC=$?
 if [ "$RC" = 0 ]; then
   # the listing may legitimately finish from the already-loaded mount before the server went away;
   # then it must still equal the serial result
   check "(finished before the outage) result identical" diff <(norm "$W/serial.json") <(norm "$W/backend.json")
 else
-  check "the failure is an error, not a result" [ ! -s "$W/backend.json" ]
+  check "the failure is an error or a cancellation, never a (partial) result" [ ! -s "$W/backend.json" ]
+  check "nothing was cached for the failed listing" [ "$(cache_entries)" = 0 ]
 fi
 check "no leftovers after a backend outage" clean_now
 start_server || bad "cannot restart the REST server"
