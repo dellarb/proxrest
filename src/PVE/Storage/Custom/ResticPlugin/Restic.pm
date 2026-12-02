@@ -1016,6 +1016,39 @@ use PVE::Tools qw(run_command);
 
 sub DESTROY { $_[0]->close() if $_[0]->{priv} && !$_[0]->{closed} }
 
+# Warm restic's caches for the files about to be read. Over a high-latency link every first read costs
+# several round trips, so a few short-lived helper processes read a share each concurrently; the
+# listing itself still reads and validates every file in order. Helpers only read, hold no state and
+# are reaped by close(). $paths are mount-relative names such as "ids/1a2b3c4d/manifest.json".
+our $PREFETCH_WORKERS = 16;
+sub prefetch {
+    my ($self, $paths) = @_;
+    return if $self->{closed} || $self->{broken} || !@$paths;
+    my $n = @$paths < $PREFETCH_WORKERS ? scalar(@$paths) : $PREFETCH_WORKERS;
+    for my $w (0 .. $n - 1) {
+        my @mine = map { $paths->[$_] } grep { $_ % $n == $w } 0 .. $#$paths;
+        my $pid = fork();
+        next if !defined($pid);
+        if (!$pid) {
+            $SIG{$_} = 'DEFAULT' for qw(TERM INT HUP);
+            eval {
+                local $SIG{ALRM} = sub { POSIX::_exit(0) };
+                alarm($PVE::Storage::Custom::ResticPlugin::Restic::MOUNT_READ_TIMEOUT);
+                for my $rel (@mine) {
+                    next if $rel !~ m!\A(ids/[0-9a-f]{8}/[A-Za-z0-9][A-Za-z0-9._-]{0,127})\z!;
+                    if (sysopen(my $fh, "$self->{mnt}/$1", O_RDONLY | O_NOFOLLOW)) {
+                        my $buf;
+                        sysread($fh, $buf, 1024 * 1024 + 1);
+                        close($fh);
+                    }
+                }
+            };
+            POSIX::_exit(0);
+        }
+        push @{ $self->{helpers} }, $pid;
+    }
+}
+
 # Same contract as catalogue_file: ($content, $error). Anything unusual is delegated to `$fallback`
 # (restic dump), which stays the authority for "missing", "too large" and transient failures.
 sub read {
@@ -1053,6 +1086,10 @@ sub close {
     return if $self->{closed}++;
     my $mnt = $self->{mnt};
     eval { run_command(['fusermount3', '-u', '-z', $mnt], noerr => 1, quiet => 1) } if defined($mnt) && $mnt =~ m!\A/run/pve-restic/cat-[0-9]+-[0-9]+/m\z!;
+    for my $h (@{ delete $self->{helpers} // [] }) {
+        kill('KILL', $h);
+        waitpid($h, 0);
+    }
     if (my $pid = delete $self->{pid}) {
         kill('TERM', $pid);
         for (1 .. 100) { last if waitpid($pid, WNOHANG) != 0; usleep(100_000) }
@@ -1106,6 +1143,15 @@ sub recovery_points {
         $session = eval { catalogue_mount_open($scfg, $storeid, $snaps, $todo[0]->{commit}->{id}) };
         warn "pve-restic: batch validation unavailable for '$storeid' (" . ($@ =~ s/\s+\z//r)
             . "); validating one recovery point at a time\n" if !$session;
+    }
+    if ($session) {
+        my @paths;
+        for my $p (@todo) {
+            my $cfg = $p->{type} eq 'qemu' ? 'qemu-server.conf' : 'pct.conf';
+            push @paths, 'ids/' . substr($p->{commit}->{id}, 0, 8) . '/manifest.json',
+                'ids/' . substr($p->{components}->{config}->{id}, 0, 8) . "/$cfg";
+        }
+        eval { $session->prefetch(\@paths) };
     }
     my $reader = $session ? sub {
         my ($snap, $path) = @_;
