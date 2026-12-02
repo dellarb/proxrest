@@ -202,6 +202,8 @@ sub on_add_hook {
     return;
 }
 
+# PVE calls on_update_hook($storeid, $opts, %sensitive) with only the CHANGED (and newly set)
+# options; the stored configuration arrives through on_update_hook_full's $scfg (api >= 13).
 sub on_update_hook {
     my ($class, $storeid, $scfg, %param) = @_;
     check_settings($scfg);

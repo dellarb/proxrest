@@ -19,6 +19,50 @@ guard_id() {
 
 log() { echo "[$(date -u +%H:%M:%S)] $*"; }
 
+# grep/pgrep/comparison assertions for use under `set -euo pipefail`.
+# A bare negated command (`! grep ...`) is not an assertion under errexit: when grep exits 2 (file
+# missing, unreadable) `!` turns that into success. These helpers keep the three outcomes apart:
+#   assert_grep <pattern> <file> [grep args...]   0 = pattern found, 1 = not found, 2 = grep error
+#   assert_no_match <file> <pattern> [args]       passes only when grep exited 1 (a real no-match)
+#   expect_failure <command...>                   requires a non-zero exit (a guard must refuse)
+#   assert_not_called <command...>                requires the command to be absent or refuse (127 allowed)
+assert_grep() {
+  local pattern=$1 file=$2 rc=0; shift 2
+  grep -E -- "$pattern" "$@" "$file" || rc=$?
+  if [ "$rc" -eq 2 ]; then
+    echo "assert_grep: grep failed (rc=2) on '$file' for pattern '$pattern'" >&2
+    return 2
+  fi
+  return "$rc"
+}
+assert_no_match() {
+  local file=$1 pattern=$2 rc=0; shift 2
+  grep -E -- "$pattern" "$@" "$file" || rc=$?
+  case "$rc" in
+    0) echo "assert_no_match: '$pattern' unexpectedly found in '$file'" >&2; return 1 ;;
+    1) return 0 ;;
+    *) echo "assert_no_match: grep failed (rc=$rc) on '$file' for pattern '$pattern'" >&2; return 2 ;;
+  esac
+}
+expect_failure() {
+  local rc=0
+  "$@" >/dev/null 2>&1 || rc=$?
+  if [ "$rc" -eq 0 ]; then
+    echo "expect_failure: '$*' succeeded but should have failed" >&2
+    return 1
+  fi
+  return 0
+}
+assert_not_called() {
+  local rc=0
+  "$@" >/dev/null 2>&1 || rc=$?
+  case "$rc" in
+    0) echo "assert_not_called: '$*' ran and succeeded" >&2; return 1 ;;
+    127) return 0 ;;
+    *) return 0 ;;
+  esac
+}
+
 # record a JSON result line: name status detail
 record() {
   local name=$1 status=$2; shift 2

@@ -40,10 +40,13 @@ restic ls latest > "$RESULTS/$NAME.ls"
 grep -q '/etc/pve/storage.cfg' "$RESULTS/$NAME.ls"
 grep -q 'zz-test.fw' "$RESULTS/$NAME.ls"
 grep -q 'pve-restic-inventory.txt' "$RESULTS/$NAME.ls"
-! grep -E '/priv|\.key$|\.pem$|authkey|shadow|tfa' "$RESULTS/$NAME.ls"
-# not exposed as a guest backup
-pve-restic list "$S" > "$RESULTS/$NAME.list" 2>&1
-! grep -qE 'qemu|lxc' "$RESULTS/$NAME.list" || ! grep -q host-config "$RESULTS/$NAME.list"
+# the exclusion list must really be applied: a no-match is required, a grep/file error is fatal
+assert_no_match "$RESULTS/$NAME.ls" '/priv|\.key$|\.pem$|authkey|shadow|tfa' -i
+# not exposed as a guest backup: the listing must succeed and be a real no-match, not a failure
+pve-restic list "$S" > "$RESULTS/$NAME.list" 2>&1 \
+  || { echo "pve-restic list failed; its output cannot prove anything" >&2; exit 1; }
+assert_no_match "$RESULTS/$NAME.list" 'qemu|lxc'
+assert_no_match "$RESULTS/$NAME.list" host-config
 pve-restic cleanup "$S" > "$RESULTS/$NAME.cleanup" 2>&1
 grep -q 'eligible groups: 0' "$RESULTS/$NAME.cleanup"
 [ "$(restic snapshots --json | python3 -c 'import json,sys;print(len(json.load(sys.stdin)))')" = 1 ]
@@ -52,13 +55,16 @@ grep -q 'eligible groups: 0' "$RESULTS/$NAME.cleanup"
 E="$W/export-plain"; X="$W/export-secret"
 pve-restic export "$S" "$E" > "$RESULTS/$NAME.export1" 2>&1
 [ "$(stat -c %a "$E")" = 600 ]
-! grep -q "$PW" "$E"
+assert_no_match "$E" "$PW"   # no secret in a plain export
 grep -q "$RESTIC_REPOSITORY" "$E"
 if pve-restic export "$S" "$W/nope" --include-secrets > "$RESULTS/$NAME.export-noconfirm" 2>&1; then exit 1; fi
-[ ! -e "$W/nope" ]
+[ ! -e "$W/nope" ] || { echo 'a refused export created its target' >&2; exit 1; }
 pve-restic export "$S" "$X" --include-secrets --yes > "$RESULTS/$NAME.export2" 2>&1
 [ "$(stat -c %a "$X")" = 600 ]
 grep -q "$PW" "$X"
-! grep -rq "$PW" "$RESULTS/$NAME".* || { echo 'secret leaked into artifacts' >&2; exit 1; }
+# every artifact must be free of the repository password
+for artifact in "$RESULTS/$NAME".*; do
+  assert_no_match "$artifact" "$PW"
+done
 if pve-restic export "$S" "$X" > /dev/null 2>&1; then exit 1; fi   # never overwrites
 record "$NAME" PASS "host-config snapshot separate from guests, key material excluded; export 0600, secrets only with --yes"

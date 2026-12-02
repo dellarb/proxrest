@@ -65,6 +65,7 @@ Run the offline suite from the repository root:
 ```sh
 tests/run.sh
 tests/selftest-runner.sh
+tests/selftest-assertions.sh
 ```
 
 The native integration harness runs only as root on the marked disposable PVE host:

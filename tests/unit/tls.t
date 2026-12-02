@@ -100,9 +100,8 @@ sub apply { return eval { $PLUGIN_NAME->apply_tls_trust($_[0]); 1 } }
 sub check { return eval { $PLUGIN_NAME->check_tls_trust($_[0]); 1 } }
 sub err { my $e = $@; $e =~ s/\s+$//; return $e }
 
-my $PLUGIN = 'PVE::Storage::Custom::ResticPlugin';
-# Fixture certificate bodies, declared before the endpoint stand-in below refers to them.
-# --load: the real module, here: only the self-contained trust helpers, injected verbatim
+# Lift the trust hooks out of the plugin source: the module itself needs a full PVE installation.
+# LOAD_TLS_PLUGIN=load uses the installed module instead (run on a PVE host).
 sub inline_plugin {
     my ($file) = @_;
     return '' if ($ENV{LOAD_TLS_PLUGIN} // '') eq 'load';
@@ -113,33 +112,47 @@ sub inline_plugin {
     # installed package is used directly instead of the helpers below
     my $text = join('', @lines);
     my $body = '';
-    for my $name (qw(apply_tls_trust check_tls_trust export_recovery)) {
+    for my $name (qw(check_settings apply_tls_trust check_tls_trust export_recovery on_add_hook on_update_hook)) {
         my ($sub) = $text =~ /^(sub \Q$name\E \{.*?^\}\n)/ms or die "cannot extract sub $name";
         $body .= $sub;
     }
     return $body;
 }
-# The trust helpers are lifted out of the plugin source so the lifecycle can be tested without a PVE
-# installation. On a PVE host, test/pve-host/trust-hooks.t exercises the compiled plugin instead.
 $inlined = inline_plugin("$FindBin::Bin/../../src/PVE/Storage/Custom/ResticPlugin.pm");
 if (length $inlined) {
-    my $package = $PLUGIN;
+    my $package = $PLUGIN_NAME;
     my $code = <<"EOP";
 package $package;
+use parent qw(PVE::Storage::Plugin);
 use strict;
 use warnings;
 use JSON;
 use File::Path;
 use Fcntl qw(O_WRONLY O_CREAT O_EXCL O_NOFOLLOW);
+use PVE::INotify;
 use PVE::Tools;
 use PVE::Storage::Custom::ResticPlugin::Restic;
 BEGIN { *RS:: = \\*PVE::Storage::Custom::ResticPlugin::Restic:: }
+sub api { return 14 }
+# Only the trust hooks are exercised here: repository setup and secrets are host-side concerns.
+sub setup_stubs {
+    no warnings 'redefine';
+    *PVE::Storage::Custom::ResticPlugin::Restic::setup_repository = sub { return };
+    *PVE::Storage::Custom::ResticPlugin::Restic::set_secret = sub { return };
+}
+setup_stubs();
 $inlined
 1;
 EOP
     my $loaded = do { no strict 'refs'; eval $code };
     die "cannot load the plugin trust helpers: $@" if !$loaded;
-    # Captured before any test case runs: the file-scope lexical overrides would leak into it.
+}
+
+# PVE's storage update path: the hooks receive the stored configuration plus the changed options.
+sub create_storage { return $PLUGIN_NAME->create_storage('test', $_[0], %{ $_[1] // {} }) }
+sub update_storage {
+    my ($stored, $changed, $sensitive) = @_;
+    return $PLUGIN_NAME->update_storage('test', $stored, $changed, %{ $sensitive // {} });
 }
 
 case 'initial-attachment' => sub {
@@ -154,14 +167,16 @@ case 'initial-attachment' => sub {
 case 'unrelated-edit-keeps-pin' => sub {
     unlink_pin();
     ($served, $EP) = ($FP_A, 'A');
-    apply(scfg('restic-fingerprint' => $FP_A));
+    my $stored = create_storage({ 'restic-repo' => repo(), 'restic-fingerprint' => $FP_A,
+        'restic-setup' => 'attach', 'restic-password' => 'secret' }, { 'restic-password' => 'secret' });
+    is($stored->{'restic-fingerprint'}, $FP_A, 'the fingerprint is stored with the storage');
     my $before = slurp($PIN);
     ($served, $EP) = ('never presented', 'A'); # any endpoint contact during this edit would fail
-    my $edited = scfg('restic-fingerprint' => $FP_A, 'restic-verify' => 'basic',
-        'restic-compression' => 'off', namespace => 'other');
-    ok(apply($edited), 'an unrelated edit does not depend on the endpoint') or note_t(err());
+    # PVE passes only the changed options: the fingerprint is not among them
+    my $effective = update_storage($stored, { 'restic-verify' => 'basic', namespace => 'other' });
+    is($effective->{'restic-fingerprint'}, $FP_A, 'the effective configuration keeps the fingerprint');
     is(slurp($PIN), $before, 'existing trust material is preserved');
-    ok(check($edited), 'runtime trust check still passes');
+    ok(check($effective), 'runtime trust check still passes');
 };
 
 case 'valid-rotation' => sub {

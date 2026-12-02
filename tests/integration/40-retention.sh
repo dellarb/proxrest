@@ -32,10 +32,12 @@ for s in "$S" "$S2"; do
 done
 
 inventory() { restic snapshots --json > "$ART/$1.raw.json"; }
+# Run a native command and require (a) success and (b) no failure marker in its log. assert_no_match
+# separates "the marker is absent" from "grep could not read the log", so a broken log file fails.
 native() {
   local file=$1; shift
   "$@" > "$ART/$file.log" 2>&1 || return
-  ! grep -Eiq '(^|[[:space:]])(error|fatal|failed|refused)(:|[[:space:]]|$)|still present|left untouched' "$ART/$file.log"
+  assert_no_match "$ART/$file.log" '(^|[[:space:]])(error|fatal|failed|refused)(:|[[:space:]]|$)|still present|left untouched' -i
 }
 
 qm status "$VM_SRC" | grep -q running || qm start "$VM_SRC"
@@ -102,6 +104,13 @@ assert old.keys() - new.keys() == expected, (old.keys() - new.keys(), expected)
 assert not new.keys() - old.keys(), new.keys() - old.keys()
 PY
 }
+
+# The native task summary PVE prints is the operator-visible pruning result: it counts every entry
+# PVE received the 'remove' mark for as pruned. An unsuccessful deletion must never be counted.
+CASE=native-prune-summary
+native prune-with-summary pvesm prune-backups "$S" --keep-last 1 --vmid "$VM_SRC" --type qemu
+assert_grep '^pruned 1 backup\(s\)' "$ART/prune-with-summary.log"
+assert_no_match "$ART/prune-with-summary.log" 'not counted as pruned|NOT deleted|UNCERTAIN'
 
 CASE=retention-scoped
 inventory before

@@ -64,7 +64,8 @@ pve-restic cleanup "$S" --apply --yes > "$RESULTS/$NAME.apply" 2>&1
 [ "$(count)" = 3 ]
 restic snapshots --json | grep -q "backup:$NEW"      # young orphan kept
 restic snapshots --json | grep -q foreign-unknown    # foreign snapshot untouched
-! restic snapshots --json | grep -q "backup:$OLD"
+restic snapshots --json > "$W/after.json" 2> "$W/after.err"
+assert_no_match "$W/after.json" "backup:$OLD"   # the aged orphan is gone; a failed listing is an error
 pve-restic prune "$S" > "$RESULTS/$NAME.prune-preview" 2>&1
 pve-restic prune "$S" --apply --yes > "$RESULTS/$NAME.prune" 2>&1
 record "$NAME" PASS "preview, age check, confirmation, append-only and active-writer refusal, scoped removal and prune"

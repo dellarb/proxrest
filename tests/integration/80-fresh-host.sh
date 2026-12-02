@@ -39,7 +39,9 @@ pvesm status --storage local-lvm | awk '$1=="local-lvm" && $3=="active"{ok=1} EN
 BOOT=$(cat /proc/sys/kernel/random/boot_id)
 case "${1:-}" in
   preflight)
-    ! grep -q '^restic:' /etc/pve/storage.cfg || fail "Restic storage definitions already exist"
+    # a real absence check: the file must exist and be readable, and contain no Restic section
+    [ -r /etc/pve/storage.cfg ] || fail "cannot read /etc/pve/storage.cfg"
+    if assert_grep '^restic:' /etc/pve/storage.cfg; then fail "Restic storage definitions already exist"; fi
     if [ -d /etc/pve/priv/storage ]; then
       [ -z "$(find /etc/pve/priv/storage -type f \( -name '*.restic-pw' -o -name '*.rest-pw' \))" ] \
         || fail "Restic storage credentials already exist"
