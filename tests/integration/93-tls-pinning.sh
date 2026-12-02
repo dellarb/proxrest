@@ -43,37 +43,40 @@ cat /proc/sys/kernel/random/uuid | pve-restic set-secret "$S" repo >/dev/null
 pve-restic init "$S" > "$RESULTS/$NAME.init" 2>&1
 pve-restic status "$S" > "$RESULTS/$NAME.status" 2>&1
 grep -qx 'state: ok' "$RESULTS/$NAME.status"
+# Failures below must never be swallowed by the EXIT trap: report them and exit.
+die() { record "$NAME" FAIL "$*"; exit 1; }
+
 # 4. an unrelated option edit keeps the pin: the endpoint is never re-fetched for it
 BEFORE=$(sha256sum /etc/pve/priv/storage/$S.ca.pem | cut -d' ' -f1)
-pvesm set "$S" --namespace n1 > "$RESULTS/$NAME.edit" 2>&1
+pvesm set "$S" --namespace n1 > "$RESULTS/$NAME.edit" 2>&1 || die 'an unrelated edit was refused'
 AFTER=$(sha256sum /etc/pve/priv/storage/$S.ca.pem | cut -d' ' -f1)
-[ "$BEFORE" = "$AFTER" ] || { echo 'an unrelated edit rewrote the pin' >&2; exit 1; }
+[ "$BEFORE" = "$AFTER" ] || die 'an unrelated edit rewrote the pin'
 pve-restic status "$S" > "$RESULTS/$NAME.status-after-edit" 2>&1
-grep -qx 'state: ok' "$RESULTS/$NAME.status-after-edit"
+grep -qx 'state: ok' "$RESULTS/$NAME.status-after-edit" || die 'the storage is not usable after an unrelated edit'
 
 # 5. a fingerprint the server does not present is refused and the working pin is kept
-if pvesm set "$S" --restic-fingerprint "$BAD" > "$RESULTS/$NAME.rotate-bad" 2>&1; then exit 1; fi
-assert_grep 'does not match restic-fingerprint' "$RESULTS/$NAME.rotate-bad"
+if pvesm set "$S" --restic-fingerprint "$BAD" > "$RESULTS/$NAME.rotate-bad" 2>&1; then die 'a wrong rotation was accepted'; fi
+assert_grep 'does not match restic-fingerprint' "$RESULTS/$NAME.rotate-bad" || die 'the rotation refusal does not name the mismatch'
 [ "$(sha256sum /etc/pve/priv/storage/$S.ca.pem | cut -d' ' -f1)" = "$BEFORE" ] \
-  || { echo 'a refused rotation overwrote the pin' >&2; exit 1; }
+  || die 'a refused rotation overwrote the pin'
 pve-restic status "$S" > "$RESULTS/$NAME.status-after-bad-rotation" 2>&1
-grep -qx 'state: ok' "$RESULTS/$NAME.status-after-bad-rotation"
+grep -qx 'state: ok' "$RESULTS/$NAME.status-after-bad-rotation" || die 'a refused rotation broke the working configuration'
 
 # 6. re-setting the same fingerprint is a no-op, and the pin still works
-pvesm set "$S" --restic-fingerprint "$FP" > "$RESULTS/$NAME.rotate-same" 2>&1
+pvesm set "$S" --restic-fingerprint "$FP" > "$RESULTS/$NAME.rotate-same" 2>&1 || die 're-setting the same fingerprint was refused'
 pve-restic status "$S" > "$RESULTS/$NAME.status-after-same" 2>&1
-grep -qx 'state: ok' "$RESULTS/$NAME.status-after-same"
+grep -qx 'state: ok' "$RESULTS/$NAME.status-after-same" || die 'the storage is not usable after re-setting its fingerprint'
 
 # 7. missing certificate material fails closed: no silent fallback to system trust
 mv /etc/pve/priv/storage/$S.ca.pem "$W/pin.saved"
 if pve-restic status "$S" > "$RESULTS/$NAME.missing-pin" 2>&1; then
-  echo 'a pinned storage without its certificate reported success' >&2; exit 1
+  die 'a pinned storage without its certificate reported success'
 fi
-assert_grep 'pinned certificate .* is missing' "$RESULTS/$NAME.missing-pin"
+assert_grep 'pinned certificate .* is missing' "$RESULTS/$NAME.missing-pin" || die 'the missing pin is not reported' 
 mv "$W/pin.saved" /etc/pve/priv/storage/$S.ca.pem
 
 # 8. the recovery export carries the fingerprint (never the pin file)
 pve-restic export "$S" "$W/export" > "$RESULTS/$NAME.export" 2>&1
-assert_grep "^restic-fingerprint: $FP$" "$W/export"
-assert_no_match "$W/export" 'BEGIN CERTIFICATE'
+assert_grep "^restic-fingerprint: $FP$" "$W/export" || die 'the export lacks the fingerprint'
+assert_no_match "$W/export" 'BEGIN CERTIFICATE' || die 'the export contains certificate material'
 record "$NAME" PASS "untrusted refused with fingerprint hint; wrong and malformed pins refused; unrelated edits keep the pin; bad rotations preserved it; a missing pin fails closed; the export carries the fingerprint"

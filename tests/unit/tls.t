@@ -10,6 +10,7 @@ use File::Path qw(make_path);
 use lib "$FindBin::Bin/../support";
 use ProxTest;
 
+use PVE::Storage;
 use PVE::Storage::Custom::ResticPlugin::Restic;
 my $R = 'PVE::Storage::Custom::ResticPlugin::Restic';
 our $PLUGIN_NAME = 'PVE::Storage::Custom::ResticPlugin';
@@ -31,6 +32,7 @@ BEGIN {
 
 # Work inside a private tree: the pin path, endpoint and helpers are all redirected.
 our $served;   # fingerprint the endpoint presents; undef means unreachable
+our $trusted = 1;   # system trust of the presented certificate (as if it were in the CA store)
 my $EP = '';   # set per case: the certificate the endpoint presents
 my $dir = tempdir(CLEANUP => 1);
 my $PIN = "$dir/etc/pve/priv/storage/test.ca.pem";
@@ -45,7 +47,7 @@ make_path("$dir/etc/pve/priv/storage");   # the real hook creates this under PVE
     # Only the TLS handshake is replaced; the pin write and read-back are the plugin's own code.
     *PVE::Storage::Custom::ResticPlugin::Restic::fetch_server_cert = sub {
         die "no TLS certificate received from backup.example:443\n" if !defined($served);
-        return (pem_of($EP), $served);
+        return (pem_of($EP), $served, $trusted);
     };
     # The plugin reads a stored pin back with `openssl x509`; the offline suite has no certificate
     # tooling, so the fixture body identifies the certificate instead.
@@ -95,7 +97,8 @@ sub unlink_pin { unlink($PIN) }
 
 sub repo { return 'rest:https://backup.example:443/repo' }
 sub scfg { return { 'restic-repo' => repo(), @_ } }
-sub apply { return eval { $PLUGIN_NAME->apply_tls_trust($_[0]); 1 } }
+# $check_trust: 1 = attach/activation (the endpoint's trust is verified), 0 = storage update
+sub apply { return eval { $PLUGIN_NAME->apply_tls_trust($_[0], $_[1] // 1); 1 } }
 
 sub check { return eval { $PLUGIN_NAME->check_tls_trust($_[0]); 1 } }
 sub err { my $e = $@; $e =~ s/\s+$//; return $e }
@@ -112,7 +115,8 @@ sub inline_plugin {
     # installed package is used directly instead of the helpers below
     my $text = join('', @lines);
     my $body = '';
-    for my $name (qw(check_settings apply_tls_trust check_tls_trust export_recovery on_add_hook on_update_hook)) {
+    for my $name (qw(check_settings effective_config apply_tls_trust check_tls_trust export_recovery
+        on_add_hook on_update_hook)) {
         my ($sub) = $text =~ /^(sub \Q$name\E \{.*?^\}\n)/ms or die "cannot extract sub $name";
         $body .= $sub;
     }
@@ -131,6 +135,7 @@ use File::Path;
 use Fcntl qw(O_WRONLY O_CREAT O_EXCL O_NOFOLLOW);
 use PVE::INotify;
 use PVE::Tools;
+use PVE::Storage;
 use PVE::Storage::Custom::ResticPlugin::Restic;
 BEGIN { *RS:: = \\*PVE::Storage::Custom::ResticPlugin::Restic:: }
 sub api { return 14 }
@@ -148,10 +153,15 @@ EOP
     die "cannot load the plugin trust helpers: $@" if !$loaded;
 }
 
-# PVE's storage update path: the hooks receive the stored configuration plus the changed options.
 sub create_storage { return $PLUGIN_NAME->create_storage('test', $_[0], %{ $_[1] // {} }) }
+
+# PVE's storage update path (PVE::API2::Storage::Config::update): check_config() keeps only the
+# changed options, PVE::Storage::Plugin::on_update_hook_full hands the plugin's on_update_hook those
+# changed options, and the plugin must reconstruct the effective configuration from them.
 sub update_storage {
     my ($stored, $changed, $sensitive) = @_;
+    # the stored section, as PVE has persisted it when the hook runs (under the storage lock)
+    local $PVE::Storage::CONFIG = { ids => { test => { %$stored } } };
     return $PLUGIN_NAME->update_storage('test', $stored, $changed, %{ $sensitive // {} });
 }
 
@@ -245,6 +255,15 @@ case 'system-trust-clears-pin' => sub {
     ok(apply($plain), 'clearing the fingerprint is accepted');
     ok(!-f $PIN, 'the stale pin is removed so restic uses system trust again');
     ok(check($plain), 'runtime check passes without a pin');
+};
+
+case 'system-trust-requires-a-trusted-certificate' => sub {
+    unlink_pin();
+    ($served, $EP) = ($FP_A, 'A');
+    local $trusted = 0;
+    ok(!apply(scfg()), 'an untrusted certificate is refused without a fingerprint');
+    like(err(), qr/set restic-fingerprint to \Q$FP_A\E/, 'the refusal names the fingerprint to verify');
+    ok(!-f $PIN, 'a refused attach writes no trust material');
 };
 
 case 'fingerprint-requires-https' => sub {

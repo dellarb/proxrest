@@ -141,7 +141,7 @@ sub check_settings {
 # or the endpoint now presents a certificate that matches the configured fingerprint; anything else
 # keeps the previous pin or fails closed.
 sub apply_tls_trust {
-    my ($storeid, $scfg) = @_;
+    my ($storeid, $scfg, $check_trust) = @_;
     my $want = RS::configured_fingerprint($scfg);
     my ($host, $port) = RS::https_endpoint($scfg);
     if (!defined($host)) {
@@ -150,7 +150,15 @@ sub apply_tls_trust {
     }
     my $pin = RS::pin_path($storeid);
     if (!defined($want)) {
-        # system trust: no pin may stay behind, or restic would keep trusting a rotated certificate
+        # Offline edits must stay possible (e.g. temporarily disabling a storage whose endpoint is
+        # down). Deactivation is enforced at activation time (activate_storage, check_tls_trust).
+        return if !$check_trust;
+        # System trust. Prove the endpoint's certificate is trusted by the system CAs and name the
+        # fingerprint an operator has to verify out of band; a rejected storage keeps its old pin.
+        my ($pem, $fp, $trusted) = RS::fetch_server_cert($host, $port);
+        die "server certificate is not trusted by the system CAs; if you trust it, set"
+            . " restic-fingerprint to $fp\n" if !$trusted;
+        # no pin may stay behind, or restic would keep trusting a rotated certificate
         unlink $pin if -e $pin;
         return;
     }
@@ -190,9 +198,8 @@ sub on_add_hook {
         $scfg->{namespace} = PVE::INotify::nodename();
     }
     check_settings($scfg);
-    apply_tls_trust($storeid, $scfg);
+    apply_tls_trust($storeid, $scfg, 1);
     check_tls_trust($storeid, $scfg);
-
     RS::setup_repository($scfg, $storeid, $action, $param{'restic-password'}, $param{password})
         if defined($action);
 
@@ -202,16 +209,48 @@ sub on_add_hook {
     return;
 }
 
-# PVE calls on_update_hook($storeid, $opts, %sensitive) with only the CHANGED (and newly set)
-# options; the stored configuration arrives through on_update_hook_full's $scfg (api >= 13).
+# PVE's on_update_hook_full hands on_update_hook the *changed* options as the base configuration
+# (PVE 9.3.1: on_update_hook($storeid, $update, %sensitive)), and the storage_config it reads for
+# the full section is section-local in practice. The effective configuration is therefore rebuilt
+# from the cluster configuration (the hook runs under the storage lock) with the changed options
+# merged on top and deleted options dropped. TLS trust and settings are checked on that result,
+# never on a fragment: a lone 'restic-fingerprint' is not a repository.
+sub effective_config {
+    my ($stored, $changed, $delete) = @_;
+    my $eff = { %{ $stored // {} }, %{ $changed // {} } };
+    delete $eff->{$_} for @{ $delete // [] };
+    return $eff;
+}
+
 sub on_update_hook {
     my ($class, $storeid, $scfg, %param) = @_;
-    check_settings($scfg);
-    apply_tls_trust($storeid, $scfg);
-    check_tls_trust($storeid, $scfg);
-    RS::set_secret($storeid, 'restic-pw', $param{'restic-password'})
-        if exists($param{'restic-password'});
-    RS::set_secret($storeid, 'rest-pw', $param{password}) if exists($param{password});
+    # The update hook runs under PVE's storage configuration lock; read the stored section and merge
+    # the change onto it (a plain local update must not depend on network access).
+    my $stored = eval { PVE::Storage::storage_config(PVE::Storage::config(), $storeid, 1) } // $scfg;
+    # PVE 9.3.1 passes the changed options as the base $scfg of this call; an explicit 'update'
+    # key (other/future harnesses) takes precedence when present.
+    my $changed = ref($param{update}) eq 'HASH' ? $param{update} : $scfg;
+    my $effective = effective_config($stored, $changed, $param{delete});
+    my %secrets = ref($param{sensitive}) eq 'HASH' ? %{ $param{sensitive} } : %param;
+    check_settings($effective);
+    # Trust material first: a fingerprint change is verified against the endpoint and refused
+    # (never silently accepted) when the presented certificate does not match, which keeps the
+    # previous pin. If this fails for a network reason, the edit still succeeds (an unreachable
+    # server must not block an unrelated edit); activation re-verifies the pin (check_tls_trust).
+    my $refused;
+    eval { apply_tls_trust($storeid, $effective, 1); 1 } or $refused = $@;
+    if ($refused) {
+        # A configuration error or a mismatching certificate is always fatal: the storage keeps its
+        # previous configuration and trust material. Only an unreachable endpoint may be saved.
+        die $refused if $refused =~ /must be a SHA-256 fingerprint|only to rest:https|does not match/;
+        eval { apply_tls_trust($storeid, $effective, 0); 1 }
+            or die $refused;
+        warn "pve-restic: $storeid: " . ($refused =~ s/\s+\z//r)
+            . " (saved; the certificate is re-verified on activation)\n";
+    }
+    RS::set_secret($storeid, 'restic-pw', $secrets{'restic-password'})
+        if exists($secrets{'restic-password'});
+    RS::set_secret($storeid, 'rest-pw', $secrets{password}) if exists($secrets{password});
     return;
 }
 

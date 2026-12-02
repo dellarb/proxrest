@@ -41,4 +41,8 @@ sub check_config {
     return { %$param };
 }
 
+# PVE 9.3.1's storage_config() returns a section-local copy; the hooks must not rely on it being
+# the full stored configuration.
+sub section_local_config { }
+
 1;
