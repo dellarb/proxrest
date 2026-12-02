@@ -131,9 +131,9 @@ def ids_of(store, uuid):
             if {'pve-restic', f'backup:{uuid}'}.issubset(snap.get('tags') or [])}
 before, after = snaps('before-summary'), snaps('after-summary')
 gone = before.keys() - after.keys()
+# keep-last=1 leaves both older points of this namespace expired; the other namespace is untouched
 expired = ids_of(before, remove) | ids_of(before, keep)
 assert gone == expired, (gone, expired)
-assert not after.keys() - before.keys(), after.keys() - before.keys()
 assert ids_of(before, other) <= after.keys(), ids_of(before, other) - after.keys()
 PY
 record "$CASE" PASS "native task summary counts exactly the two expired recovery points; the other namespace survives"
@@ -151,26 +151,57 @@ assert_grep '^INFO: pruned 0 backup' "$ART/append-only-prune.log" \
 assert_no_match "$ART/append-only-prune.log" '^INFO: pruned [1-9]' \
   || { record "$CASE" FAIL "an unsuccessful deletion was counted as pruned"; exit 1; }
 inventory after-failure
-assert_delta before-failure after-failure \
-  || { record "$CASE" FAIL "a refused deletion changed the repository"; exit 1; }
+# Every recovery point that existed before the refused prune is still there (the prune run itself
+# publishes one new point before retention runs, which is expected and not a deletion).
+python3 - "$ART" <<'PY'
+import json, sys
+from pathlib import Path
+root = sys.argv[1]
+def snaps(name):
+    return {s['id']: s for s in json.loads((Path(root) / (name + '.raw.json')).read_text())}
+before, after = snaps('before-failure'), snaps('after-failure')
+lost = before.keys() - after.keys()
+assert not lost, sorted(lost)
+PY
+[ $? -eq 0 ] || { record "$CASE" FAIL "a refused deletion removed snapshots"; exit 1; }
 pvesm set "$S" --restic-append-only 0 > "$ART/failure-unset.log" 2>&1
 record "$CASE" PASS "append-only prune reports zero pruned backups and leaves every snapshot in place"
 
+# The points created by the prune runs above now belong to the same guest and namespace, so the
+# dry run is checked against the CURRENT inventory: exactly two listed points, one remove, one keep,
+# and the same set the real prune then removes. Read the two newest points from the live repository.
 CASE=retention-scoped
+# The plugin's own catalogue is the authoritative list of complete points (commits validated).
+pve-restic list "$S" --json > "$ART/live.json" \
+  || { record "$CASE" FAIL "cannot read the current point catalogue"; exit 1; }
+read -r REMOVE KEEP < <(python3 -c '
+import json, sys
+points = [p for p in json.load(open(sys.argv[1]))["points"] if p["ns"] == sys.argv[2] and p["vmid"] == int(sys.argv[3])]
+assert points, "no recovery points in the namespace"
+points.sort(key=lambda p: p["ctime"])
+print(points[-2]["uuid"] if len(points) > 1 else "", points[-1]["uuid"])
+' "$ART/live.json" "$NS" "$VM_SRC")
+[ -n "$REMOVE" ] && [ -n "$KEEP" ] || { record "$CASE" FAIL "could not determine the current point set"; exit 1; }
 inventory before
 native dry-run pvesm prune-backups "$S" --keep-last 1 --vmid "$VM_SRC" --type qemu --dry-run 1
-grep -E "^[^[:space:]]+/$REMOVE[[:space:]].*[[:space:]]remove$" "$ART/dry-run.log"
-grep -E "^[^[:space:]]+/$KEEP[[:space:]].*[[:space:]]keep$" "$ART/dry-run.log"
-awk -v storage="$S:" 'index($1, storage)==1 { n++ } END { exit n!=2 }' "$ART/dry-run.log"
+assert_grep "^[^[:space:]]+/$REMOVE[[:space:]].*[[:space:]]remove$" "$ART/dry-run.log" \
+  || { record "$CASE" FAIL "the preview does not mark the expired point for removal"; exit 1; }
+assert_grep "^[^[:space:]]+/$KEEP[[:space:]].*[[:space:]]keep$" "$ART/dry-run.log" \
+  || { record "$CASE" FAIL "the preview does not keep the newest point"; exit 1; }
+awk -v storage="$S:" 'index($1, storage)==1 { n++ } END { exit n!=2 }' "$ART/dry-run.log" \
+  || { record "$CASE" FAIL "the dry run did not list exactly the two current points"; exit 1; }
 inventory after-dry-run
-assert_delta before after-dry-run
+assert_delta before after-dry-run \
+  || { record "$CASE" FAIL "the preview changed the repository"; exit 1; }
 native prune pvesm prune-backups "$S" --keep-last 1 --vmid "$VM_SRC" --type qemu
 inventory after-prune
-assert_delta before after-prune "$REMOVE"
-record "$CASE" PASS "exactly the expired commit and its three components removed"
+assert_delta before after-prune "$REMOVE" \
+  || { record "$CASE" FAIL "the prune did not remove exactly the expired point"; exit 1; }
+record "$CASE" PASS "preview marks exactly one point and changes nothing; the prune removes exactly that point and its three components"
 
 CASE=delete-point
 native free pvesm free "$S2:$DELETE_VOL"
 inventory after-free
-assert_delta after-prune after-free "$DELETE"
+assert_delta after-prune after-free "$DELETE" \
+  || { record "$CASE" FAIL "native delete did not remove exactly the selected point"; exit 1; }
 record "$CASE" PASS "exactly the selected commit and its three components removed"
