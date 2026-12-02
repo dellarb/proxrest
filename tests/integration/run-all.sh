@@ -42,6 +42,7 @@ run_case 92-hostile-restore-paths.sh
 run_case 93-tls-pinning.sh
 run_case 94-rate-compression.sh
 run_case 95-secrets-notification.sh
+run_case 99-validation-cache.sh
 for gap in network full restore-interrupt restore-full delete; do
   run_case 96-failure-gaps.sh "$gap"
 done
