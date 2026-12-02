@@ -592,6 +592,15 @@ sub select_orphans {
 
 # ---------- catalogue ----------
 
+# Read-only catalogue commands may use more parallel connections to a REST server: restic's default of
+# 5 makes loading hundreds of small snapshot files latency-bound (900 snapshots: 10 s at 50 ms round
+# trip with 5 connections, 3.8 s with 16). Bounded, REST only, never used for backups.
+our $REST_READ_CONNECTIONS = 16;
+sub read_options {
+    my ($scfg) = @_;
+    return is_rest($scfg) ? ('-o', "rest.connections=$REST_READ_CONNECTIONS") : ();
+}
+
 sub list_snapshots {
     my ($scfg, $storeid, $uuid) = @_;
     die "bad backup uuid\n" if defined($uuid) && $uuid !~ $UUID_RE;
@@ -599,7 +608,7 @@ sub list_snapshots {
     my $tags = defined($uuid) ? "$APP_TAG,backup:$uuid" : $APP_TAG;
     # --no-lock: snapshot files are immutable; listing must work read-only and
     # must not contend with running backups.
-    my $out = run($scfg, $storeid, ['snapshots', '--json', '--no-lock', '--tag', $tags],
+    my $out = run($scfg, $storeid, ['snapshots', '--json', '--no-lock', read_options($scfg), '--tag', $tags],
         timeout => 300);
     my $list = eval { decode_json($out) };
     die "unable to parse restic snapshot list: $@" if $@;
@@ -957,6 +966,7 @@ sub catalogue_mount_open {
         my ($raw_env, $anchor) = restic_env($scfg, $storeid);
         $self->{anchor} = $anchor;
         my $env = untaint_env($raw_env);
+        my @read_opts = read_options($scfg);
         my $pid = fork() // die "fork failed: $!\n";
         if (!$pid) {
             # a failure before exec must never return into the PVE worker
@@ -967,7 +977,7 @@ sub catalogue_mount_open {
                 open(STDOUT, '>', "$priv/mount.log");
                 open(STDERR, '>&', \*STDOUT);
                 $ENV{PATH} = '/usr/sbin:/usr/bin:/sbin:/bin';
-                exec(map { untaint($_) } ($RESTIC, 'mount', '--no-lock', '--tag', $APP_TAG, $mnt))
+                exec(map { untaint($_) } ($RESTIC, 'mount', '--no-lock', @read_opts, '--tag', $APP_TAG, $mnt))
                     or die "exec failed: $!\n";
             };
             POSIX::_exit(255);
