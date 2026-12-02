@@ -4,8 +4,9 @@
 . "$(dirname "$0")/lib.sh"
 NAME=secrets-notification
 S=restic-secrets-test
-VM=${VM_SRC_OVERRIDE:-9961}
+VM=${VM_SRC_OVERRIDE:-$VM_SRC}
 guard_id "$VM"
+if [ "$(qm status "$VM")" = 'status: running' ]; then qm stop "$VM"; fi
 [ "$(qm status "$VM")" = 'status: stopped' ]
 W=$(mktemp -d)
 finish() {

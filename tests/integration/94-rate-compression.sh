@@ -3,23 +3,29 @@
 . "$(dirname "$0")/lib.sh"
 NAME=rate-compression
 S=restic-rate-test
-VM=${VM_SRC_OVERRIDE:-9961}
+VM=9964
 guard_id "$VM"
-[ "$(qm status "$VM")" = 'status: stopped' ]
-DISK=$(qm config "$VM" | awk -F'[ ,:]+' '$1=="scsi1"{print $3}')
-DEV=$(pvesm path "local-lvm:$DISK")
-lvchange -ay "$(echo "$DEV" | sed 's#/dev/##')" >/dev/null 2>&1 || true
-[ -b "$DEV" ] || { echo "guest disk $DEV is not a block device" >&2; exit 1; }
+if qm status "$VM" >/dev/null 2>&1 || pct status "$VM" >/dev/null 2>&1; then
+  echo "refusing to overwrite guest $VM" >&2; exit 1
+fi
 W=$(mktemp -d)
 finish() {
   local status=$?
   if [ "${ADDED:-0}" = 1 ]; then pvesm remove "$S" || status=1; fi
   if [ -n "${SERVER:-}" ]; then kill "$SERVER" 2>/dev/null || true; wait "$SERVER" 2>/dev/null || true; fi
+  if [ "${CREATED:-0}" = 1 ]; then destroy_guest "$VM" || status=1; fi
   rm -rf -- "$W"
   if (( status )); then record "$NAME" FAIL "see $RESULTS/$NAME.*"; fi
   exit "$status"
 }
 trap finish EXIT
+qm create "$VM" --name rate-fixture --memory 128 --scsihw virtio-scsi-pci >/dev/null
+CREATED=1
+qm set "$VM" --scsi1 local-lvm:1 >/dev/null
+DISK=$(qm config "$VM" | awk -F'[ ,]' '$1=="scsi1:"{print $2}')
+DEV=$(pvesm path "$DISK")
+lvchange -ay "$(echo "$DEV" | sed 's#/dev/##')" >/dev/null 2>&1 || true
+[ -b "$DEV" ] || { echo "guest disk $DEV is not a block device" >&2; exit 1; }
 if ss -H -ltn 'sport = :18008' | grep -q .; then echo 'port 18008 in use' >&2; exit 1; fi
 cat /proc/sys/kernel/random/uuid > "$W/password"
 

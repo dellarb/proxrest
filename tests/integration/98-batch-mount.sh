@@ -31,6 +31,7 @@ cleanup() {
 }
 finish() {
   local status=$?
+  if [ -n "${HELD:-}" ]; then kill -CONT "$HELD" 2>/dev/null || true; kill -TERM "$HELD" 2>/dev/null || true; wait "$HELD" 2>/dev/null || true; fi
   cleanup
   if (( status || FAILS )); then record "$NAME" FAIL "$FAILS failed check(s), exit $status; see $W"; exit 1; fi
 }
@@ -94,6 +95,31 @@ LP=$!
 if wait_mount; then kill -TERM "$LP"; else bad "the mount never appeared"; fi
 wait "$LP" 2>/dev/null || true
 check "SIGTERM leaves no mount, directory or process" clean_now
+
+# A second worker's stale sweep must leave a live worker's mount alone.
+drop_cache
+pve-restic list "$S" --json --cached > "$W/held.json" 2> "$W/held.err" &
+HELD=$!
+ACTIVE=
+for _ in $(seq 1 600); do
+  ACTIVE=$(find /run/pve-restic -maxdepth 1 -type d -name "cat-$HELD-*" -print -quit)
+  [ -n "$ACTIVE" ] && mountpoint -q "$ACTIVE/m" && break
+  sleep 0.02
+done
+if [ -n "$ACTIVE" ] && mountpoint -q "$ACTIVE/m"; then
+  kill -STOP "$HELD"
+  check "live worker has a mounted catalogue" mountpoint -q "$ACTIVE/m"
+  pve-restic list "$S" --json --cached > "$W/concurrent.json" 2> "$W/concurrent.err" || bad "concurrent listing failed"
+  check "another worker preserved the active mount" mountpoint -q "$ACTIVE/m"
+  kill -CONT "$HELD"
+  wait "$HELD" || bad "held listing failed"
+  HELD=
+  check "held listing remains correct" diff <(norm "$W/serial.json") <(norm "$W/held.json")
+  check "concurrent listing remains correct" diff <(norm "$W/serial.json") <(norm "$W/concurrent.json")
+  check "concurrent workers clean up" clean_now
+else
+  bad "the mount never appeared (concurrent case)"
+fi
 
 # ---- 3. SIGKILL of the worker: the leftovers are swept by the next listing ----
 drop_cache
