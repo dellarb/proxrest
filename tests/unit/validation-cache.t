@@ -304,3 +304,99 @@ PERL
     like($out, qr/created=1/, 'the cache directory is created from a tainted storage ID');
     like($out, qr/left=0/, 'a full sweep under taint mode removes the obsolete entry');
 };
+
+# ---- batch validation through one mount (the mount itself is faked; real mounts: 98-batch-mount.sh) ----
+{
+    package FakeMount; use JSON;
+    our ($opened, $closed, $reads, %fallback_path, $fail_open);
+    sub reset { ($opened, $closed, $reads, %fallback_path, $fail_open) = (0, 0, 0); }
+    sub opener {
+        die "no FUSE here\n" if $fail_open;
+        $opened++;
+        return bless {}, 'FakeMount';
+    }
+    sub read {
+        my ($self, $snap, $path, $fallback) = @_;
+        $reads++;
+        return $fallback->() if $fallback_path{$path};
+        my ($r) = grep { grep { $_->{id} eq $snap->{id} } @{ $_->{snaps} } } values %repo;
+        my $out = $path eq '/manifest.json' ? do { my %m = %{ $r->{manifest} }; $m{vmid} += 1 if $reject_vmid; encode_json(\%m) } : $r->{config};
+        return ($out, undef);
+    }
+    sub close { $closed++ }
+}
+*PVE::Storage::Custom::ResticPlugin::Restic::catalogue_mount_open = \&FakeMount::opener;
+
+case 'cold-listing-uses-one-mount-and-no-dumps' => sub {
+    reset_repo(); FakeMount::reset(); add_point($_) for 1 .. 6;
+    my ($p, $rej) = rp(use_cache => 1);
+    is(scalar(@$p), 6, 'all points listed');
+    is(scalar(@$rej), 0, 'none rejected');
+    is($FakeMount::opened, 1, 'one mount for the whole listing');
+    is($FakeMount::closed, 1, 'and it was closed');
+    is(dumps(), 0, 'no per-file restic dump');
+    is($FakeMount::reads, 12, 'manifest and config of every point read from the mount');
+    is(scalar(@{[entries()]}), 6, 'results are cached as usual');
+    FakeMount::reset();
+    ($p) = rp(use_cache => 1);
+    is($FakeMount::opened, 0, 'a warm listing opens no mount');
+};
+
+case 'batch-threshold-and-authoritative-paths' => sub {
+    reset_repo(); FakeMount::reset(); add_point($_) for 1 .. 2;
+    rp(use_cache => 1);
+    is($FakeMount::opened, 0, 'two uncached points are validated one by one');
+    reset_repo(); FakeMount::reset(); add_point($_) for 1 .. 6;
+    my ($p) = rp();
+    is(scalar(@$p), 6, 'retention-style listing works');
+    is($FakeMount::opened, 0, 'listing without use_cache never mounts');
+    is(dumps(), 12, 'and validates with restic dump');
+    FakeMount::reset(); %calls = ();
+    $find_point->({}, 'test', $p->[0]{volname});
+    is($FakeMount::opened, 0, 'restore lookup never mounts');
+};
+
+case 'batch-rejects-like-serial-validation' => sub {
+    reset_repo(); FakeMount::reset(); add_point($_) for 1 .. 5;
+    $reject_vmid = 1;   # every manifest now disagrees with its commit
+    my ($p, $rej) = rp(use_cache => 1);
+    is(scalar(@$p), 0, 'malformed manifests are not listed');
+    is(scalar(@$rej), 5, 'each is rejected with a reason');
+    like($rej->[0]{reason}, qr/manifest 'vmid'/, 'same reason as serial validation');
+    is(scalar(@{[entries()]}), 0, 'rejections are not cached');
+    is($FakeMount::closed, 1, 'mount closed');
+    $reject_vmid = 0;
+    # a component that vanished is a membership fact decided before any mount is needed
+    add_point(9); splice(@{ $repo{ uuid(9) }{snaps} }, 0, 1);
+    ($p, $rej) = rp(use_cache => 1);
+    is(scalar(@$p), 5, 'valid points listed');
+    ok((grep { $_->{reason} =~ /missing component 'config'/ } @$rej), 'missing component reported');
+};
+
+case 'mount-problems-fall-back-to-dump' => sub {
+    reset_repo(); FakeMount::reset(); add_point($_) for 1 .. 4;
+    %FakeMount::fallback_path = ('/qemu-server.conf' => 1);
+    my ($p) = rp(use_cache => 1);
+    is(scalar(@$p), 4, 'unreadable-from-mount files are read with dump');
+    is(dumps(), 4, 'one dump per fallback file');
+    system('rm', '-rf', "$root/test"); FakeMount::reset(); %calls = ();
+    $FakeMount::fail_open = 1;
+    my @warn; local $SIG{__WARN__} = sub { push @warn, @_ };
+    ($p) = rp(use_cache => 1);
+    is(scalar(@$p), 4, 'listing works when no mount can be made');
+    is(dumps(), 8, 'by validating one at a time');
+    like("@warn", qr/batch validation unavailable.*no FUSE/s, 'and says so');
+};
+
+case 'transient-failure-during-batch-closes-the-mount' => sub {
+    reset_repo(); FakeMount::reset(); add_point($_) for 1 .. 4;
+    %FakeMount::fallback_path = ('/manifest.json' => 1);
+    $dump_fails = 1;
+    ok(!eval { rp(use_cache => 1); 1 }, 'listing aborts on a transient read failure');
+    like($@, qr/connection reset/, 'with the real cause');
+    is($FakeMount::closed, 1, 'the mount was closed before the error propagated');
+    is(scalar(@{[entries()]}), 0, 'nothing cached');
+    $dump_fails = 0; %FakeMount::fallback_path = (); FakeMount::reset();
+    my ($p) = rp(use_cache => 1);
+    is(scalar(@$p), 4, 'recovers once the repository answers');
+};

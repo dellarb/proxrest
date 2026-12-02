@@ -10,7 +10,9 @@ use warnings;
 use Fcntl qw(:DEFAULT :mode);
 use File::Temp;
 use JSON;
-use POSIX qw(strftime);
+use File::Path qw(make_path remove_tree);
+use POSIX qw(strftime :sys_wait_h);
+use Time::HiRes qw(usleep);
 use Sys::Hostname qw(hostname);
 
 use PVE::Tools qw(run_command file_read_firstline);
@@ -893,6 +895,182 @@ sub cache_sweep {
     };
 }
 
+# ---------- batch read-back through one restic mount ----------
+#
+# Validating a point costs two `restic dump` processes (about 1 s per point, each re-opening the
+# repository). When several points need validation (a cold cache) ONE `restic mount` serves all the
+# same files as ordinary reads. The validation rules are unchanged: the same files are read from the
+# same immutable snapshots and handed to validate_point. The mount is an accelerator only:
+#   * any problem (no FUSE, mount failed or died, unreadable file, short-ID collision, timeout) falls
+#     back to `restic dump` for that file, so a rejection is never decided from a mount problem;
+#   * it is used for inventory browsing only (use_cache), never for restore, deletion or retention;
+#   * it is read-only, root-private (0700 directory under /run/pve-restic), and always torn down.
+our $BATCH_MIN = 3;            # fewer uncached points than this are validated one by one
+our $RUNDIR = '/run/pve-restic';
+our $MOUNT_READY_TIMEOUT = 120; # seconds until the mount must expose the snapshots
+our $MOUNT_READ_TIMEOUT = 120;  # seconds for one file read
+my $mount_seq = 0;
+
+# Remove mounts left behind by workers that were killed without cleaning up (SIGKILL, power loss).
+sub sweep_stale_catalogue_mounts {
+    return if !-d $RUNDIR;
+    opendir(my $dh, $RUNDIR) or return;
+    my @names = readdir($dh);
+    closedir($dh);
+    for my $name (@names) {
+        next if $name !~ /\A(cat-([0-9]+)-[0-9]+)\z/;
+        my ($dirname, $pid) = ($1, $2);
+        next if $pid == $$ || kill(0, $pid);   # the owner is still running
+        my $priv = "$RUNDIR/$dirname";
+        if (open(my $pf, '<', "$priv/restic.pid")) {
+            my ($rp) = (<$pf> // '') =~ /\A([0-9]+)/;
+            close($pf);
+            if ($rp && open(my $cl, '<', "/proc/$rp/cmdline")) {
+                my $cmd = do { local $/; <$cl> } // '';
+                close($cl);
+                kill('KILL', $rp) if $cmd =~ /restic\0mount\0/;
+            }
+        }
+        eval { run_command(['fusermount3', '-u', '-z', "$priv/m"], noerr => 1, quiet => 1) };
+        remove_tree($priv) if !mountpoints()->{"$priv/m"};
+    }
+}
+
+# Mount the pve-restic snapshots read-only and return a session, or die. $snaps is the full snapshot
+# list (used to detect short-ID collisions: the mount names snapshots by their first 8 hex digits).
+sub catalogue_mount_open {
+    my ($scfg, $storeid, $snaps, $first_id) = @_;
+    sweep_stale_catalogue_mounts();
+    make_path($RUNDIR, { mode => 0711 });
+    my $priv = "$RUNDIR/cat-$$-" . ++$mount_seq;
+    my $mnt = "$priv/m";
+    remove_tree($priv) if -d $priv && !mountpoints()->{$mnt};
+    mkdir($priv, 0700) or die "mkdir $priv: $!\n";
+    chmod(0700, $priv);
+    mkdir($mnt, 0700) or die "mkdir $mnt: $!\n";
+
+    my %by_short;
+    $by_short{ substr($_->{id}, 0, 8) }++ for @$snaps;
+    my $self = bless { priv => $priv, mnt => $mnt, collide => { map { $_ => 1 } grep { $by_short{$_} > 1 } keys %by_short } },
+        'PVE::Storage::Custom::ResticPlugin::Restic::CatalogueMount';
+    my $ok = eval {
+        my ($raw_env, $anchor) = restic_env($scfg, $storeid);
+        $self->{anchor} = $anchor;
+        my $env = untaint_env($raw_env);
+        my $pid = fork() // die "fork failed: $!\n";
+        if (!$pid) {
+            # a failure before exec must never return into the PVE worker
+            eval {
+                @ENV{ keys %$env } = values %$env;
+                delete $ENV{RESTIC_PASSWORD};
+                open(STDIN, '<', '/dev/null');
+                open(STDOUT, '>', "$priv/mount.log");
+                open(STDERR, '>&', \*STDOUT);
+                $ENV{PATH} = '/usr/sbin:/usr/bin:/sbin:/bin';
+                exec(map { untaint($_) } ($RESTIC, 'mount', '--no-lock', '--tag', $APP_TAG, $mnt))
+                    or die "exec failed: $!\n";
+            };
+            POSIX::_exit(255);
+        }
+        $self->{pid} = $pid;
+        if (open(my $pf, '>', "$priv/restic.pid")) { print $pf "$pid\n"; close($pf); }
+        # install cancellation handlers: leave nothing behind when the worker is told to stop
+        for my $sig (qw(TERM INT HUP)) {
+            $self->{old_sig}{$sig} = $SIG{$sig};
+            $SIG{$sig} = sub {
+                $self->close();
+                $SIG{$sig} = 'DEFAULT';
+                kill($sig, $$);
+            };
+        }
+        my ($short) = ($first_id // '') =~ /\A([0-9a-f]{8})/ or die "bad snapshot id\n";
+        my $end = time() + $MOUNT_READY_TIMEOUT;
+        until (-d "$mnt/ids/$short") {
+            if (waitpid($pid, WNOHANG) != 0) {
+                delete $self->{pid};
+                my $log = eval { PVE::Tools::file_get_contents("$priv/mount.log", 8192) } // '';
+                die "restic mount exited early: " . redact($log) . "\n";
+            }
+            die "restic mount did not expose the snapshots in time\n" if time() > $end;
+            usleep(50_000);
+        }
+        1;
+    };
+    if (!$ok) {
+        my $e = $@ || "mount failed\n";
+        $self->close();
+        die $e;
+    }
+    return $self;
+}
+
+package PVE::Storage::Custom::ResticPlugin::Restic::CatalogueMount;
+
+use strict;
+use warnings;
+use Fcntl qw(O_RDONLY O_NOFOLLOW);
+use POSIX qw(:sys_wait_h);
+use Time::HiRes qw(usleep);
+use File::Path qw(remove_tree);
+use PVE::Tools qw(run_command);
+
+sub DESTROY { $_[0]->close() if $_[0]->{priv} && !$_[0]->{closed} }
+
+# Same contract as catalogue_file: ($content, $error). Anything unusual is delegated to `$fallback`
+# (restic dump), which stays the authority for "missing", "too large" and transient failures.
+sub read {
+    my ($self, $snap, $path, $fallback) = @_;
+    my $id = $snap->{id} // '';
+    my ($short) = $id =~ /\A([0-9a-f]{8})[0-9a-f]{56}\z/;
+    my ($file) = $path =~ m!\A(/[A-Za-z0-9][A-Za-z0-9._-]{0,127})\z!;
+    return $fallback->() if !defined($short) || !defined($file) || $self->{broken} || $self->{closed}
+        || $self->{collide}->{$short}
+        || (($snap->{summary} // {})->{total_bytes_processed} // 0) > 1024 * 1024;
+    my $limit = 1024 * 1024;
+    my $raw;
+    my $ok = eval {
+        local $SIG{ALRM} = sub { die "read timed out\n" };
+        alarm($PVE::Storage::Custom::ResticPlugin::Restic::MOUNT_READ_TIMEOUT);
+        sysopen(my $fh, "$self->{mnt}/ids/$short$file", O_RDONLY | O_NOFOLLOW) or die "open: $!\n";
+        my $n = sysread($fh, $raw, $limit + 1);
+        die "read: $!\n" if !defined($n);
+        close($fh);
+        1;
+    };
+    alarm(0);
+    if (!$ok) {
+        # a mount that stopped answering or died is abandoned for the rest of this listing
+        $self->{broken} = 1 if $@ =~ /timed out|Transport endpoint|Input\/output/ || waitpid($self->{pid} // -1, WNOHANG) != 0;
+        return $fallback->();
+    }
+    return (undef, "$path is too large") if length($raw) > $limit;
+    return ($raw, undef);
+}
+
+# Idempotent teardown: unmount, stop restic, remove the private directory. Never dies.
+sub close {
+    my ($self) = @_;
+    return if $self->{closed}++;
+    my $mnt = $self->{mnt};
+    eval { run_command(['fusermount3', '-u', '-z', $mnt], noerr => 1, quiet => 1) } if defined($mnt) && $mnt =~ m!\A/run/pve-restic/cat-[0-9]+-[0-9]+/m\z!;
+    if (my $pid = delete $self->{pid}) {
+        kill('TERM', $pid);
+        for (1 .. 100) { last if waitpid($pid, WNOHANG) != 0; usleep(100_000) }
+        if (waitpid($pid, WNOHANG) == 0) { kill('KILL', $pid); waitpid($pid, 0); }
+    }
+    for my $sig (keys %{ $self->{old_sig} // {} }) {
+        $SIG{$sig} = $self->{old_sig}->{$sig} // 'DEFAULT';
+    }
+    my $priv = $self->{priv};
+    eval {
+        remove_tree($priv) if defined($priv) && $priv =~ m!\A/run/pve-restic/cat-[0-9]+-[0-9]+\z!
+            && !PVE::Storage::Custom::ResticPlugin::Restic::mountpoints()->{$mnt};
+    };
+    delete $self->{anchor};
+}
+
+package PVE::Storage::Custom::ResticPlugin::Restic;
+
 # Returns ($valid_points, $rejected, $incomplete).
 # opts: namespace, vmid, type, uuid (filters); use_cache => 1 lets a previous successful validation
 # of exactly the same snapshots stand in for the read-back (inventory browsing only - never restore,
@@ -910,26 +1088,50 @@ sub recovery_points {
         return $dir;
     };
 
-    my @valid;
+    my (%result, @todo);
     for my $p (@$points) {
         next if defined($opts{namespace}) && $p->{ns} ne $opts{namespace};
         next if defined($opts{vmid}) && $p->{vmid} != $opts{vmid};
         next if defined($opts{type}) && $p->{type} ne $opts{type};
         if ($opts{use_cache} && length($cache_ready->()) && cache_lookup($dir, $repo, $p)) {
-            push @valid, $p;
+            $result{ $p->{uuid} } = [1];
             next;
         }
-        my ($manifest, $error) = validate_point($scfg, $storeid, $p);
-        if ($error) {
-            push @$rejected, { uuid => $p->{uuid}, reason => $error };
-        } else {
-            $p->{manifest} = $manifest;
-            push @valid, $p;
-            if (length($cache_ready->())) {
+        push @todo, $p;
+    }
+
+    # A cold cache: serve all read-backs of this browse from ONE restic mount (see above).
+    my $session;
+    if ($opts{use_cache} && @todo >= $BATCH_MIN) {
+        $session = eval { catalogue_mount_open($scfg, $storeid, $snaps, $todo[0]->{commit}->{id}) };
+        warn "pve-restic: batch validation unavailable for '$storeid' (" . ($@ =~ s/\s+\z//r)
+            . "); validating one recovery point at a time\n" if !$session;
+    }
+    my $reader = $session ? sub {
+        my ($snap, $path) = @_;
+        return $session->read($snap, $path, sub { catalogue_file($scfg, $storeid, $snap, $path) });
+    } : undef;
+    my $failed = !eval {
+        for my $p (@todo) {
+            my ($manifest, $error) = validate_point($scfg, $storeid, $p, $reader);
+            $result{ $p->{uuid} } = [0, $manifest, $error];
+            if (!$error && length($cache_ready->())) {
                 my $failure = cache_store($dir, $repo, $p);
                 $store_failure //= $failure;
             }
         }
+        1;
+    };
+    my $fatal = $@;
+    $session->close() if $session;   # always, before any error is rethrown
+    die $fatal if $failed;
+
+    my @valid;
+    for my $p (@$points) {
+        my $r = $result{ $p->{uuid} } or next;
+        if ($r->[0]) { push @valid, $p; }
+        elsif ($r->[2]) { push @$rejected, { uuid => $p->{uuid}, reason => $r->[2] }; }
+        else { $p->{manifest} = $r->[1]; push @valid, $p; }
     }
     # a cache that cannot be written only costs speed; say so once per listing, never fail
     warn "pve-restic: validation cache not written for '$storeid' ($store_failure); listing is unaffected\n"
@@ -993,9 +1195,12 @@ sub catalogue_file {
     return ($raw, undef);
 }
 
+# $reader->($snapshot, $path) returns ($content, $error) like catalogue_file; the default reads with
+# `restic dump`. Batch browsing passes a reader that serves the same files from one restic mount.
 sub validate_point {
-    my ($scfg, $storeid, $point) = @_;
-    my ($raw, $err) = catalogue_file($scfg, $storeid, $point->{commit}, '/manifest.json');
+    my ($scfg, $storeid, $point, $reader) = @_;
+    $reader //= sub { catalogue_file($scfg, $storeid, @_) };
+    my ($raw, $err) = $reader->($point->{commit}, '/manifest.json');
     return (undef, $err) if $err;
     my $m = eval { decode_json($raw) };
     return (undef, 'malformed manifest') if ref($m) ne 'HASH';
@@ -1054,7 +1259,7 @@ sub validate_point {
         return (undef, "component '$part' missing from manifest") if !$seen{$part};
     }
 
-    my ($config, $config_err) = catalogue_file($scfg, $storeid, $point->{components}->{config}, $config_path);
+    my ($config, $config_err) = $reader->($point->{components}->{config}, $config_path);
     return (undef, $config_err) if $config_err;
     if (($m->{guest_id_source} // '') eq 'pve-uid') {
         my ($meta) = $config =~ /^meta:[ \t]*([^\n]*)/m;
