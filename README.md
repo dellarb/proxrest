@@ -2,7 +2,7 @@
 
 `pve-restic` is a native Proxmox VE custom storage plugin that stores VM and unprivileged LXC recovery points in ordinary Restic repositories. Backups are created by PVE's normal `vzdump` jobs and appear in the native Backups view. VM disks stream directly between PVE and Restic; the plugin does not stage full disk images on local storage.
 
-The project is independent and is not affiliated with or endorsed by Proxmox or Restic. This is a release candidate for owner review, not a public release. See [known compatibility and verification limits](docs/compatibility.md) before relying on it.
+The project is independent and is not affiliated with or endorsed by Proxmox or Restic. This is an unqualified release candidate for owner review, not a public release. See [known compatibility and verification limits](docs/compatibility.md) before relying on it.
 
 ## Requirements
 
@@ -82,4 +82,5 @@ Read `build/test-runs/latest/failures.txt` and the corresponding detail logs aft
 - [Performance measurements](docs/benchmarks.md)
 - [Recovery runbook](docs/recovery.md)
 - [Repository format](docs/repository-format.md)
+- [Proposed release notes](docs/release-notes.md)
 - [Changelog](CHANGELOG.md)
