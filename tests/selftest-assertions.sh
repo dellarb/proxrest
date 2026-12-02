@@ -27,6 +27,13 @@ printf 'failure marker: boom\n' > "$T/bad"
 if assert_no_match "$T/bad" 'failure marker|fatal' >/dev/null 2>&1; then bad "assert_no_match passed on a matching fixture"; else ok; fi
 if assert_grep 'no-such-text' "$T/bad" >/dev/null; then bad "assert_grep passed on an absent pattern"; else ok; fi
 
+# --- grep options may precede the pattern (-i, -x); they are not mistaken for the file name
+printf 'ERROR: boom\n' > "$T/upper"
+assert_no_match -i "$T/upper" 'error' >/dev/null 2>&1; [ $? -eq 1 ] && ok || bad "assert_no_match -i refuses an upper-case match"
+printf 'exact line\n' > "$T/exact"
+assert_grep -x 'exact line' "$T/exact" >/dev/null; [ $? -eq 0 ] && ok || bad "assert_grep -x matches an exact line"
+assert_no_match -x "$T/exact" 'exact' >/dev/null 2>&1; [ $? -eq 0 ] && ok || bad "assert_no_match -x accepts a partial line"
+
 # --- a missing file is an error (2), never a no-match
 assert_no_match "$T/does-not-exist" 'anything' 2>/dev/null; rc=$?
 [ "$rc" -eq 2 ] && ok || bad "assert_no_match on a missing file returned $rc, expected 2"

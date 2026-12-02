@@ -22,13 +22,16 @@ log() { echo "[$(date -u +%H:%M:%S)] $*"; }
 # grep/pgrep/comparison assertions for use under `set -euo pipefail`.
 # A bare negated command (`! grep ...`) is not an assertion under errexit: when grep exits 2 (file
 # missing, unreadable) `!` turns that into success. These helpers keep the three outcomes apart:
-#   assert_grep <pattern> <file> [grep args...]   0 = pattern found, 1 = not found, 2 = grep error
-#   assert_no_match <file> <pattern> [args]       passes only when grep exited 1 (a real no-match)
-#   expect_failure <command...>                   requires a non-zero exit (a guard must refuse)
-#   assert_not_called <command...>                requires the command to be absent or refuse (127 allowed)
+#   assert_grep [args...] <pattern> <file>   0 = pattern found, 1 = not found, 2 = grep error
+#   assert_no_match [args...] <file> <pattern>   passes only when grep exited 1 (a real no-match)
+#   expect_failure <command...>               requires a non-zero exit (a guard must refuse)
+#   assert_not_called <command...>            requires the command to be absent (127) or to fail
+# grep options (e.g. -i, -x) may precede the pattern in both helpers.
 assert_grep() {
-  local pattern=$1 file=$2 rc=0; shift 2
-  grep -E -- "$pattern" "$@" "$file" || rc=$?
+  local args=() pattern file rc=0
+  while [ "$#" -gt 2 ] && [ "${1#-}" != "$1" ]; do args+=("$1"); shift; done
+  pattern=$1 file=$2
+  grep -E "${args[@]}" -- "$pattern" "$file" || rc=$?
   if [ "$rc" -eq 2 ]; then
     echo "assert_grep: grep failed (rc=2) on '$file' for pattern '$pattern'" >&2
     return 2
@@ -36,8 +39,10 @@ assert_grep() {
   return "$rc"
 }
 assert_no_match() {
-  local file=$1 pattern=$2 rc=0; shift 2
-  grep -E -- "$pattern" "$@" "$file" || rc=$?
+  local args=() file pattern rc=0
+  while [ "$#" -gt 2 ] && [ "${1#-}" != "$1" ]; do args+=("$1"); shift; done
+  file=$1 pattern=$2
+  grep -E "${args[@]}" -- "$pattern" "$file" || rc=$?
   case "$rc" in
     0) echo "assert_no_match: '$pattern' unexpectedly found in '$file'" >&2; return 1 ;;
     1) return 0 ;;

@@ -622,7 +622,7 @@ sub backup_container {
 }
 
 sub backup_cleanup {
-    my ($self, $vmid, $vmtype, $success, $info, $returned) = @_;
+    my ($self, $vmid, $vmtype, $success, $info) = @_;
     my $b = $self->{backup};
     my $res = {};
 
@@ -673,22 +673,7 @@ sub backup_cleanup {
         }
     }
     delete $self->{backup};
-    return $res if !$success;
-
-    # PVE counts the 'remove' marks of the returned list as successfully pruned backups (vzdump), so
-    # a recovery point that is still present must never be reported as removed. The plugin keeps no
-    # per-point mark state either: only an entry it deleted in this run carries 'remove'.
-    my $out = [];
-    for my $e (@{ $returned // [] }) {
-        my $mark = $e->{mark};
-        if (defined($mark) && $mark eq 'remove' && !$e->{removed}) {
-            $self->log('err', "$e->{volid} is still present; reporting it as kept although retention"
-                . " selected it for removal");
-            $mark = 'keep';
-        }
-        push @$out, { %$e, (defined($mark) ? (mark => $mark) : ()) };
-    }
-    return $out;
+    return $res;
 }
 
 # ---------------- restore ----------------

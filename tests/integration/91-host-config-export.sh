@@ -41,7 +41,7 @@ grep -q '/etc/pve/storage.cfg' "$RESULTS/$NAME.ls"
 grep -q 'zz-test.fw' "$RESULTS/$NAME.ls"
 grep -q 'pve-restic-inventory.txt' "$RESULTS/$NAME.ls"
 # the exclusion list must really be applied: a no-match is required, a grep/file error is fatal
-assert_no_match "$RESULTS/$NAME.ls" '/priv|\.key$|\.pem$|authkey|shadow|tfa' -i
+assert_no_match -i "$RESULTS/$NAME.ls" '/priv|\.key$|\.pem$|authkey|shadow|tfa'
 # not exposed as a guest backup: the listing must succeed and be a real no-match, not a failure
 pve-restic list "$S" > "$RESULTS/$NAME.list" 2>&1 \
   || { echo "pve-restic list failed; its output cannot prove anything" >&2; exit 1; }

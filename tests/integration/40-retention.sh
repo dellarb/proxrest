@@ -37,7 +37,7 @@ inventory() { restic snapshots --json > "$ART/$1.raw.json"; }
 native() {
   local file=$1; shift
   "$@" > "$ART/$file.log" 2>&1 || return
-  assert_no_match "$ART/$file.log" '(^|[[:space:]])(error|fatal|failed|refused)(:|[[:space:]]|$)|still present|left untouched' -i
+  assert_no_match -i "$ART/$file.log" '(^|[[:space:]])(error|fatal|failed|refused)(:|[[:space:]]|$)|still present|left untouched'
 }
 
 qm status "$VM_SRC" | grep -q running || qm start "$VM_SRC"
@@ -107,10 +107,54 @@ PY
 
 # The native task summary PVE prints is the operator-visible pruning result: it counts every entry
 # PVE received the 'remove' mark for as pruned. An unsuccessful deletion must never be counted.
+#
+# The native task summary PVE prints is what an operator sees: vzdump counts every entry PVE got the
+# 'remove' mark for as a pruned backup. Taking keep-last=1 after this new backup leaves the two
+# older points of THIS namespace expired; the newest point of the other namespace (same guest id,
+# different group) must be untouched. "pruned 2" is exactly those two and nothing else.
 CASE=native-prune-summary
-native prune-with-summary pvesm prune-backups "$S" --keep-last 1 --vmid "$VM_SRC" --type qemu
-assert_grep '^pruned 1 backup\(s\)' "$ART/prune-with-summary.log"
+inventory before-summary
+native prune-with-summary vzdump "$VM_SRC" --storage "$S" --mode snapshot --fleecing enabled=1,storage=local-lvm \
+  --prune-backups keep-last=1
+assert_grep '^INFO: pruned 2 backup' "$ART/prune-with-summary.log" \
+  || { record "$CASE" FAIL "the native task did not report exactly two pruned backups"; exit 1; }
 assert_no_match "$ART/prune-with-summary.log" 'not counted as pruned|NOT deleted|UNCERTAIN'
+inventory after-summary
+python3 - "$ART" "$REMOVE" "$KEEP" "$DELETE" <<'PY'
+import json, sys
+from pathlib import Path
+root, remove, keep, other = sys.argv[1:]
+def snaps(name):
+    return {s['id']: s for s in json.loads((Path(root) / (name + '.raw.json')).read_text())}
+def ids_of(store, uuid):
+    return {sid for sid, snap in store.items()
+            if {'pve-restic', f'backup:{uuid}'}.issubset(snap.get('tags') or [])}
+before, after = snaps('before-summary'), snaps('after-summary')
+gone = before.keys() - after.keys()
+expired = ids_of(before, remove) | ids_of(before, keep)
+assert gone == expired, (gone, expired)
+assert not after.keys() - before.keys(), after.keys() - before.keys()
+assert ids_of(before, other) <= after.keys(), ids_of(before, other) - after.keys()
+PY
+record "$CASE" PASS "native task summary counts exactly the two expired recovery points; the other namespace survives"
+
+# An unsuccessful deletion must be reported as such and counted as zero pruned backups.
+CASE=failed-deletion-not-counted
+inventory before-failure
+pvesm set "$S" --restic-append-only 1 > "$ART/failure-set.log" 2>&1
+native append-only-prune vzdump "$VM_SRC" --storage "$S" --mode snapshot --fleecing enabled=1,storage=local-lvm \
+  --prune-backups keep-last=1
+assert_grep 'append-only: not removing' "$ART/append-only-prune.log" \
+  || { record "$CASE" FAIL "append-only storage was not protected"; exit 1; }
+assert_grep '^INFO: pruned 0 backup' "$ART/append-only-prune.log" \
+  || { record "$CASE" FAIL "an unsuccessful deletion was counted as pruned"; exit 1; }
+assert_no_match "$ART/append-only-prune.log" '^INFO: pruned [1-9]' \
+  || { record "$CASE" FAIL "an unsuccessful deletion was counted as pruned"; exit 1; }
+inventory after-failure
+assert_delta before-failure after-failure \
+  || { record "$CASE" FAIL "a refused deletion changed the repository"; exit 1; }
+pvesm set "$S" --restic-append-only 0 > "$ART/failure-unset.log" 2>&1
+record "$CASE" PASS "append-only prune reports zero pruned backups and leaves every snapshot in place"
 
 CASE=retention-scoped
 inventory before
