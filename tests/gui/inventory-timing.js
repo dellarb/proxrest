@@ -27,10 +27,21 @@ assert.ok(PVE_URL && PVE_PASS && storage);
     await page.goto(`${PVE_URL}/#v1:0:=storage%2F${NODE}%2F${storage}:4:::::::`);
     let apiStart = null;
     page.on('request', r => { if (r.url().includes(`/storage/${storage}/content`) && apiStart === null) apiStart = Date.now(); });
-    const api = page.waitForResponse(r => r.url().includes(`/storage/${storage}/content`), { timeout: 600000 });
+    const waitMs = Number(process.env.WAIT_MS || 600000);
+    const api = page.waitForResponse(r => r.url().includes(`/storage/${storage}/content`), { timeout: waitMs });
+    // a request the browser gives up on (ExtJS aborts after its own timeout) never produces a response
+    const aborted = new Promise(res => page.on('requestfailed', r => {
+      if (r.url().includes(`/storage/${storage}/content`)) res({ failed: r.failure() && r.failure().errorText });
+    }));
     const clickAt = Date.now();
     await page.getByText('Backups', { exact: true }).first().click();
-    const resp = await api;
+    const first = await Promise.race([api, aborted]);
+    if (first && first.failed !== undefined) {
+      result.api_aborted_after_ms = Date.now() - clickAt;
+      result.api_abort_reason = first.failed;
+      throw new Error('the browser abandoned the listing request');
+    }
+    const resp = first;
     result.api_status = resp.status();
     result.api_ms = Date.now() - (apiStart ?? clickAt);
     const rows = page.locator('.x-grid-row');

@@ -50,8 +50,11 @@ Rehearse recovery before you need it. On a clean standalone PVE node (not the pr
 package and follow section A to attach the repository exactly as a replacement host would: repository location,
 repository password and REST access only. Then, in the native web UI:
 
-1. Confirm that the **Backups** view lists the recovery points of the original guests. On a first attach the
-   list can take a while (see "Inventory listing speed" below); reopen the view if it is slow.
+1. Confirm that the **Backups** view lists the recovery points of the original guests. A repository this node
+   has never listed before is validated at about one second per recovery point (see "Inventory listing speed"
+   below), and the web UI gives up after 30 seconds. Warm the cache once from a shell instead:
+   `pve-restic list <storage> --cached > /dev/null`. Alternatively reload the Backups view; the server keeps
+   going and each reload shows more progress.
 2. Restore one VM and one container to unused VMIDs and, if needed, to different storage.
 3. Before starting a restored guest, check its network bridge, storage and mount mappings, and keep it
    isolated from the production network until you have done so.
@@ -68,7 +71,9 @@ disposable validation cache in `/var/cache/pve-restic/<storage>/catalogue/` (one
 validated point). It never decides what exists: the repository always supplies the current list of snapshots,
 and a point is shown from the cache only if it was previously validated with exactly the same snapshots.
 Restore, deletion and retention ignore the cache and validate afresh. You may delete the directory at any time;
-the next listing is merely slower while it rebuilds. See [benchmarks](benchmarks.md) for measured timings.
+the next listing is merely slower while it rebuilds. See [benchmarks](benchmarks.md) for measured timings: a warm
+listing of 300 recovery points took under 2.5 seconds, a cold one over five minutes (about ten minutes over a
+50 ms round-trip link).
 
 ## D. Shared-repository maintenance
 
