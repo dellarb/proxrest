@@ -6,7 +6,7 @@ the provider publishes, so the plugin's catalogue validation does the same work 
 (snapshot listing, grouping, manifest and guest-config read-back). Synthetic points are used only to
 populate benchmarks quickly; every correctness test uses real native backups.
 
-usage: seed-points.py COUNT [--first N] [--guests G] [--jobs J]
+usage: seed-points.py COUNT [--first N] [--guests G] [--jobs J] [--bad N]
 env:   RESTIC_REPOSITORY, RESTIC_PASSWORD_FILE (and RESTIC_REST_USERNAME/PASSWORD for REST)
 """
 import json, os, subprocess, sys, uuid, hashlib
@@ -25,7 +25,7 @@ def restic(args, data):
             return j['snapshot_id'], j['total_bytes_processed']
     sys.exit('no restic summary')
 
-def make(i, guests):
+def make(i, guests, bad=0):
     vmid = 9800 + (i % guests)
     u = str(uuid.UUID(hashlib.md5(b'bench-%d' % i).hexdigest()))
     guest = str(uuid.UUID(hashlib.md5(b'guest-%d' % vmid).hexdigest()))
@@ -46,8 +46,9 @@ def make(i, guests):
         if role == 'disk':
             c['device'] = 'drive-scsi0'
         comps.append(c)
+    mvmid = vmid + 1 if bad and i % bad == 0 else vmid   # --bad N: every Nth manifest disagrees with its commit
     manifest = {'application': 'pve-restic', 'schema': 1, 'provider_version': 'bench', 'backup_uuid': u,
-                'type': 'qemu', 'vmid': vmid, 'name': 'bench-vm', 'source_node': 'pve-dev',
+                'type': 'qemu', 'vmid': mvmid, 'name': 'bench-vm', 'source_node': 'pve-dev',
                 'namespace': 'pve-dev', 'guest_id': guest, 'guest_id_source': 'smbios1-uuid',
                 'backup_time': t, 'consistency': 'pve-snapshot-access', 'components': comps,
                 'exclusions': []}
@@ -57,13 +58,14 @@ def make(i, guests):
 
 def main():
     a = sys.argv[1:]
-    count = int(a[0]); first = 1; guests = 10; jobs = 4
+    count = int(a[0]); first = 1; guests = 10; jobs = 4; bad = 0
     for k in range(1, len(a), 2):
         if a[k] == '--first': first = int(a[k + 1])
         elif a[k] == '--guests': guests = int(a[k + 1])
         elif a[k] == '--jobs': jobs = int(a[k + 1])
+        elif a[k] == '--bad': bad = int(a[k + 1])
         else: sys.exit('bad option ' + a[k])
     with ThreadPoolExecutor(jobs) as ex:
-        list(ex.map(lambda i: make(i, guests), range(first, first + count)))
+        list(ex.map(lambda i: make(i, guests, bad), range(first, first + count)))
 
 main()
