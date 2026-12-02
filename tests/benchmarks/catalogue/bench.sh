@@ -6,7 +6,7 @@
 #   native-cold      `pvesm list` with the validation cache removed (restic's own cache kept)
 #   native-warm      `pvesm list` again, three repeats (validation cache populated)
 #   native-cold-all  same, validation cache AND restic's metadata cache removed (first-ever listing)
-#   proto-*          prototype cold read-back strategies (batch-read.py), outside the plugin
+#   mount-leftovers  entries left in /run/pve-restic after the listings (must be 0)
 # Cold serial listings take ~1 s per point; set SKIP_COLD_AT=300 to skip it at that size.
 set -u
 KIND=${1:?backend}; OUT=${2:?outfile}
@@ -62,14 +62,8 @@ for n in $SIZES; do
   c=$(ls /var/cache/pve-restic/$STORE/catalogue | wc -l)
   rec cache-entries "$c" ""
   # first-ever listing on a host: the validation cache and restic's own metadata cache are both empty
-  if [ "$n" -le 100 ]; then
-    rm -rf /var/cache/pve-restic/$STORE; mkdir -p /var/cache/pve-restic
-    s=$(t pvesm list $STORE); rec native-cold-all "$s" ""
-  fi
-  # prototypes of batch read-back (they only read; nothing is cached)
-  for m in serial parallel:3 mount; do
-    [ "$m" = serial ] && [ "$n" -gt 100 ] && continue
-    r=$(python3 "$HERE/batch-read.py" $m | awk -F'\t' '{print $3}'); rec "proto-$m" "$r" ""
-  done
+  rm -rf /var/cache/pve-restic/$STORE; mkdir -p /var/cache/pve-restic
+  s=$(t pvesm list $STORE); rec native-cold-all "$s" ""
+  leftovers=$(ls /run/pve-restic 2>/dev/null | wc -l); rec mount-leftovers "$leftovers" ""
   tc qdisc del dev lo root >/dev/null 2>&1
 done
