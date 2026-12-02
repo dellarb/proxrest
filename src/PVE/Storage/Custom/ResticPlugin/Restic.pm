@@ -761,8 +761,12 @@ sub cache_key {
     my ($repo, $point) = @_;
     require Digest::SHA;
     my @members = map { "$_=$point->{components}->{$_}->{id}" } sort keys %{ $point->{components} };
-    return Digest::SHA::sha256_hex(join("\0", 'pve-restic-validation', $repo, $VALIDATION_SCHEMA,
+    my $digest = Digest::SHA::sha256_hex(join("\0", 'pve-restic-validation', $repo, $VALIDATION_SCHEMA,
         $point->{commit}->{id}, @members));
+    # The inputs come from restic output, which PVE's daemons treat as tainted; the hex digest is
+    # a safe file name once it has been matched explicitly (rename/unlink refuse tainted paths).
+    my ($safe) = $digest =~ /\A([0-9a-f]{64})\z/ or die "bad cache key\n";
+    return $safe;
 }
 
 sub cache_entry {
@@ -828,21 +832,35 @@ sub cache_lookup {
     return $hit ? 1 : 0;
 }
 
-# Atomic write: temporary file in the same directory, then rename. Failure is silent.
+# Atomic write: temporary file in the same directory, then rename. Never dies; returns undef on
+# success or the reason it could not write (the caller reports it once and carries on).
 sub cache_store {
     my ($dir, $repo, $point) = @_;
+    my $failure;
     eval {
         my $key = cache_key($repo, $point);
         my $tmp = "$dir/.tmp.$$." . int(rand(1e9));
         my $old = umask(0077);
         my $ok = sysopen(my $fh, $tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+        my $why = "$!";
         umask($old);
-        return if !$ok;
-        my $written = syswrite($fh, JSON->new->canonical->encode(cache_entry($repo, $point)));
-        if (!close($fh) || !defined($written) || !rename($tmp, "$dir/$key.json")) {
+        if (!$ok) { $failure = "cannot create entry: $why"; return; }
+        my $json = JSON->new->canonical->encode(cache_entry($repo, $point));
+        my $written = syswrite($fh, $json);
+        # Evaluate everything derived from tainted restic output in its own statement: rename and
+        # unlink die if tainted data was touched earlier in the same statement.
+        my $complete = (defined($written) && $written == length($json)) ? 1 : 0;
+        my $closed = close($fh) ? 1 : 0;
+        if (!$complete || !$closed) {
+            $failure = "cannot write entry: $!";
+            unlink($tmp);
+        } elsif (!rename($tmp, "$dir/$key.json")) {
+            $failure = "cannot write entry: $!";
             unlink($tmp);
         }
     };
+    $failure //= "cannot write entry: $@" if $@;
+    return $failure;
 }
 
 # Opportunistically drop entries that can no longer match: other repositories, other schema versions,
@@ -861,9 +879,10 @@ sub cache_sweep {
                 unlink($f) if defined($mtime) && time() - $mtime > 3600;
                 next;
             }
-            next if $name !~ /\A([0-9a-f]{64})\.json\z/;
-            my $key = $1;
-            $path = "$dir/$name";
+            # readdir names are tainted under -T; only the captured (untainted) text becomes a path
+            next if $name !~ /\A(([0-9a-f]{64})\.json)\z/;
+            my ($file, $key) = ($1, $2);
+            $path = "$dir/$file";
             next if $current->{$key};
             my $e = cache_read_file($path);
             # entries of another backup are untouched by a filtered listing, unless unreadable
@@ -883,7 +902,7 @@ sub recovery_points {
     my $snaps = list_snapshots($scfg, $storeid, $opts{uuid});
     my ($points, $rejected, $incomplete) = group_points($snaps);
 
-    my ($repo, $dir, %current);
+    my ($repo, $dir, %current, $store_failure);
     my $cache_ready = sub {
         return $dir if defined($dir);
         $repo = repo_identity($scfg, $storeid) // '';
@@ -906,9 +925,15 @@ sub recovery_points {
         } else {
             $p->{manifest} = $manifest;
             push @valid, $p;
-            cache_store($dir, $repo, $p) if length($cache_ready->());
+            if (length($cache_ready->())) {
+                my $failure = cache_store($dir, $repo, $p);
+                $store_failure //= $failure;
+            }
         }
     }
+    # a cache that cannot be written only costs speed; say so once per listing, never fail
+    warn "pve-restic: validation cache not written for '$storeid' ($store_failure); listing is unaffected\n"
+        if defined($store_failure);
     if (length($dir // '')) {
         $current{ cache_key($repo, $_) } = 1 for @$points;
         cache_sweep($dir, $repo, \%current, $opts{uuid});

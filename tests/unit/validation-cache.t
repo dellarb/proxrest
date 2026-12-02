@@ -264,3 +264,43 @@ case 'temporary-file-sweep' => sub {
     ok(!-e $old, 'abandoned temporary file removed');
     ok(-e $young, 'recent temporary file (a concurrent writer) kept');
 };
+
+# pvedaemon and vzdump run under `perl -T`; restic output is tainted there. Entries written from tainted
+# snapshot IDs once failed with "Insecure dependency in rename" - which only appeared in the real daemon.
+case 'writes-under-taint-mode' => sub {
+    my $tdir = tempdir(CLEANUP => 1);
+    mkdir("$tdir/cache", 0700) or die $!;
+    my $script = <<'PERL';
+use strict; use warnings;
+use Scalar::Util qw(tainted);
+use PVE::Storage::Custom::ResticPlugin::Restic;
+my $R = 'PVE::Storage::Custom::ResticPlugin::Restic';
+my ($dir) = $ARGV[0] =~ m!^(/[\w/.-]+)$! or die "bad dir";
+my $t = substr($ENV{PATH}, 0, 0);             # tainted empty string under -T
+my $id = sub { ($_[0] x 64) . $t };
+my $point = { uuid => 'u' . $t, commit => { id => $id->('a') }, components => { config => { id => $id->('b') } } };
+my $repo = $id->('c');
+die "test setup: input is not tainted\n" if !tainted($repo) || !tainted($point->{commit}{id});
+{ no warnings 'once'; $PVE::Storage::Custom::ResticPlugin::Restic::CACHE_ROOT = $dir; }
+my $made = $R->can('cache_dir')->('store' . $t, 1);
+print "created=", (defined($made) && -d $made ? 1 : 0), "\n";
+my $failure = $R->can('cache_store')->($dir, $repo, $point);
+die "store failed: $failure\n" if defined($failure);
+print "key-tainted=", (tainted($R->can('cache_key')->($repo, $point)) ? 1 : 0), "\n";
+print "hit=", $R->can('cache_lookup')->($dir, $repo, $point), "\n";
+$R->can('cache_sweep')->($dir, $repo, {}, 'other' . $t);   # other backup, tainted filter: entry is kept
+print "kept=", scalar(@{[glob("$dir/*.json")]}), "\n";
+$R->can('cache_sweep')->($dir, $repo, {}, undef);      # full sweep: obsolete entry removed
+print "left=", scalar(@{[glob("$dir/*.json")]}), "\n";
+PERL
+    my @inc = map { ('-I', $_) } grep { !ref($_) && m!^/! } map { m!^/! ? $_ : "$FindBin::Bin/../../$_" } @INC;
+    open(my $fh, '-|', $^X, '-T', @inc, '-e', $script, "$tdir/cache") or die "cannot run perl -T: $!";
+    my $out = do { local $/; <$fh> };
+    close($fh);
+    is($?, 0, 'cache store and lookup succeed under taint mode');
+    like($out, qr/key-tainted=0/, 'the file name derived from tainted input is explicitly untainted');
+    like($out, qr/hit=1/, 'and the entry is found again');
+    like($out, qr/kept=1/, 'a sweep filtered to another backup keeps the entry');
+    like($out, qr/created=1/, 'the cache directory is created from a tainted storage ID');
+    like($out, qr/left=0/, 'a full sweep under taint mode removes the obsolete entry');
+};
