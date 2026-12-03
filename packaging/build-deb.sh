@@ -1,8 +1,16 @@
 #!/bin/sh
 # Build the pve-restic .deb (arch: all). Usage: packaging/build-deb.sh [version]
+# No version (or an empty one) packages the working tree as its current development version; a release build
+# always passes one, e.g. packaging/build-deb.sh "$(packaging/release-version.sh v1.2.3-beta1)" -> 1.2.3~beta1.
 set -eu
 cd "$(dirname "$0")/.."
 VERSION="${1:-0.1.0~beta3}"
+# Debian version: numeric upstream, optional ~pre-release suffix (v1.2.3 -> 1.2.3, v1.2.3-beta1 -> 1.2.3~beta1).
+case "$VERSION" in
+  ''|*[!0-9A-Za-z.+~-]*) echo "build-deb.sh: unusable version '$VERSION'" >&2; exit 64 ;;
+esac
+printf '%s\n' "$VERSION" | grep -qE '^[0-9]+(\.[0-9]+)*(-[0-9A-Za-z.+-]+)?(~[0-9A-Za-z.+~-]+)?$' \
+  || { echo "build-deb.sh: version '$VERSION' does not start with a number" >&2; exit 64; }
 SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-946684800}"
 export SOURCE_DATE_EPOCH
 OUT="${OUT:-build}"
@@ -21,6 +29,10 @@ install -m 0644 README.md CHANGELOG.md "$ROOT/usr/share/doc/pve-restic/"
 install -m 0644 docs/recovery.md docs/repository-format.md "$ROOT/usr/share/doc/pve-restic/docs/"
 sed -i "s/^our \$VERSION_STRING = .*/our \$VERSION_STRING = '$VERSION';/" \
   "$ROOT/usr/share/perl5/PVE/Storage/Custom/ResticPlugin/Provider.pm"
+# the release version is the only place the package reports it; refuse to ship a mismatched build
+grep -qx "our \$VERSION_STRING = '$VERSION';" \
+  "$ROOT/usr/share/perl5/PVE/Storage/Custom/ResticPlugin/Provider.pm" \
+  || { echo "build-deb.sh: could not stamp version $VERSION into Provider.pm" >&2; exit 1; }
 cat > "$ROOT/DEBIAN/control" <<CTL
 Package: pve-restic
 Version: $VERSION

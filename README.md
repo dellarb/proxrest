@@ -45,3 +45,17 @@ Individual jobs can pick their own **Fleecing Storage** under **Advanced**.
 - **Upgrade** — Re-run the install command, or install a newer `.deb` over the existing package. Storage definitions and repository data are left in place.
 
 [Recovery](docs/recovery.md) · [Repository format](docs/repository-format.md) · [Changelog](CHANGELOG.md) · [AGPL-3.0](LICENSE)
+
+## Releasing
+
+Pushing a tag builds the Debian package and publishes it as a GitHub release. Add the release notes to
+`CHANGELOG.md` first (under `## <version>`, e.g. `## 0.1.0~beta1`); the release build fails without them.
+
+```sh
+git tag v0.1.0-beta1 && git push origin v0.1.0-beta1   # prerelease: builds 0.1.0~beta1
+git tag v0.1.0 && git push origin v0.1.0               # release: builds 0.1.0
+```
+
+A tag `vX.Y.Z-betaN` becomes the Debian version `X.Y.Z~betaN`, so betas sort before `X.Y.Z` in APT. The workflow runs
+the unit suite, builds and verifies `pve-restic.deb`, and attaches it with `SHA256SUMS` and the changelog notes.
+`install.sh` picks the newest published release that has both assets.

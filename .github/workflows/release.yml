@@ -1,51 +1,151 @@
-name: Build release package
+name: Release
 
+# Publishing a tag builds the Debian package and attaches it to the GitHub release.
+#   git tag v0.1.0-beta1 && git push origin v0.1.0-beta1     -> prerelease
+#   git tag v0.1.0      && git push origin v0.1.0            -> normal release
+# The tag must document itself in CHANGELOG.md ("## 0.1.0~beta1"); the build fails otherwise.
 on:
   push:
     tags:
       - 'v*'
 
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
-  release:
+  version:
+    name: Resolve version
     runs-on: ubuntu-24.04
-    permissions:
-      contents: write
-    concurrency:
-      group: release-${{ github.ref }}
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
-
-      - name: Test and build the Debian package
+      - id: version
         shell: bash
         env:
           TAG: ${{ github.ref_name }}
         run: |
-          if [[ ! "$TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)(-beta[1-9][0-9]*)?$ ]]; then
-            echo 'Expected a tag like v1.2.3 or v1.2.3-beta1.' >&2
-            exit 1
-          fi
-          version=${BASH_REMATCH[1]}
-          if [[ -n "${BASH_REMATCH[2]}" ]]; then
-            version+="~${BASH_REMATCH[2]#-}"
-          fi
+          version=$(packaging/release-version.sh "$TAG")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          case "$TAG" in
+            *-beta*) echo "prerelease=true" >> "$GITHUB_OUTPUT" ;;
+            *)       echo "prerelease=false" >> "$GITHUB_OUTPUT" ;;
+          esac
+          echo "Releasing $TAG as $version"
 
+  test:
+    name: Test
+    needs: version
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Run the unit suite and the runner selftest
+        shell: bash
+        run: |
           tests/run.sh
-          packaging/build-deb.sh "$version"
-          cp "build/pve-restic_${version}_all.deb" build/pve-restic.deb
-          cd build
-          sha256sum pve-restic.deb > SHA256SUMS
+          tests/selftest-runner.sh
+          tests/selftest-assertions.sh
+      - name: Require documented release notes
+        shell: bash
+        env:
+          TAG: ${{ github.ref_name }}
+        run: packaging/release-notes.sh --check "$TAG"
+      - name: Keep the failure report when the suite fails
+        if: failure()
+        uses: actions/upload-artifact@b4b15b8c7c6ac21ea08fcf65892d2ee8f75cf882 # v4.4.3
+        with:
+          name: test-run
+          path: build/test-runs/
+          retention-days: 14
 
-      - name: Attach package and checksum to a draft release
+  build:
+    name: Build package
+    needs: [version, test]
+    runs-on: ubuntu-24.04
+    outputs:
+      deb: ${{ steps.build.outputs.deb }}
+      checksums: ${{ steps.build.outputs.checksums }}
+      notes: ${{ steps.build.outputs.notes }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - id: build
+        shell: bash
+        env:
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          packaging/build-deb.sh "$VERSION"
+          cp "build/pve-restic_${VERSION}_all.deb" build/pve-restic.deb
+          ( cd build && sha256sum pve-restic.deb > SHA256SUMS )
+          packaging/release-notes.sh --notes "$TAG" > build/release-notes.md
+
+          # Sanity-check the package before it can reach a release.
+          dpkg-deb --info build/pve-restic.deb | grep -qx " Version: ${VERSION}"
+          test "$(dpkg-deb -f build/pve-restic.deb Package)" = pve-restic
+          test "$(dpkg-deb -f build/pve-restic.deb Architecture)" = all
+          ( cd build && sha256sum --check --strict SHA256SUMS )
+          test -s build/release-notes.md
+
+          cat build/SHA256SUMS
+          {
+            echo "deb=build/pve-restic.deb"
+            echo "checksums=build/SHA256SUMS"
+            echo "notes=build/release-notes.md"
+          } >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@b4b15b8c7c6ac21ea08fcf65892d2ee8f75cf882 # v4.4.3
+        with:
+          name: pve-restic-${{ needs.version.outputs.version }}
+          path: |
+            build/pve-restic.deb
+            build/SHA256SUMS
+            build/release-notes.md
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    name: Publish release
+    needs: [version, build]
+    runs-on: ubuntu-24.04
+    # Only the repository itself publishes; tags pushed to forks build but do not release.
+    if: github.repository == 'dellarb/proxrest'
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@fa0a91b85d4f404e444e00e005971372dc801d16 # v4.1.8
+        with:
+          name: pve-restic-${{ needs.version.outputs.version }}
+          path: dist
+      - name: Create or update the GitHub release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
+          PRERELEASE: ${{ needs.version.outputs.prerelease }}
         run: |
-          flags=()
-          if [[ "$TAG" == *-beta* ]]; then
-            flags+=(--prerelease)
+          ls -l dist
+          ( cd dist && sha256sum --check --strict SHA256SUMS )
+
+          flags=(--verify-tag)
+          [ "$PRERELEASE" = true ] && flags+=(--prerelease) || flags+=(--latest)
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Re-publishing $TAG (assets are replaced)"
+            gh release upload "$TAG" dist/pve-restic.deb dist/SHA256SUMS --clobber
+            gh release edit "$TAG" --notes-file dist/release-notes.md "${flags[@]}" --draft=false
+          else
+            gh release create "$TAG" dist/pve-restic.deb dist/SHA256SUMS \
+              --title "$TAG" --notes-file dist/release-notes.md "${flags[@]}" --draft=false
           fi
-          gh release create "$TAG" build/pve-restic.deb build/SHA256SUMS \
-            --repo "$GITHUB_REPOSITORY" --verify-tag --draft --generate-notes "${flags[@]}"
+          gh release view "$TAG" --json url,tagName,isPrerelease,assets \
+            --jq '"\(.tagName) \(.url)\nprerelease=\(.isPrerelease)\n" + ([.assets[].name] | join(", "))'
