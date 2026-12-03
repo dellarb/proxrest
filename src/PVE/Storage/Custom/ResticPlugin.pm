@@ -23,7 +23,7 @@ use base qw(PVE::Storage::Plugin);
 
 BEGIN { *RS:: = \*PVE::Storage::Custom::ResticPlugin::Restic:: }
 
-sub api { return 14 }
+sub api { return 17 }
 
 sub type { return 'restic' }
 
@@ -291,6 +291,7 @@ sub point_info {
     my $notes = "ns=$p->{ns}";
     $notes .= " name=$p->{name}" if $p->{name};
     $notes .= " node=$p->{node}" if $p->{node};
+    ($notes) = split(/\n/, $p->{notes}, 2) if defined($p->{notes});
     return {
         volid => "$storeid:$p->{volname}",
         format => 'restic',
@@ -299,7 +300,7 @@ sub point_info {
         vmid => $p->{vmid},
         ctime => $p->{ctime},
         subtype => $p->{type},
-        notes => $notes,
+        notes => $notes // '',
     };
 }
 
@@ -310,7 +311,7 @@ sub list_volumes {
     # The write namespace must never filter discovery on a fresh host. Browsing may reuse an earlier
     # successful validation of exactly the same snapshots; restore and retention never do.
     my ($points) = RS::recovery_points($scfg, $storeid,
-        vmid => $vmid, namespace => $scfg->{'restic-list-namespace'}, use_cache => 1);
+        vmid => $vmid, namespace => $scfg->{'restic-list-namespace'}, use_cache => 1, with_notes => 1);
     return [map { point_info($storeid, $_) } @$points];
 }
 
@@ -324,7 +325,7 @@ sub get_volume_attribute {
     my ($class, $scfg, $storeid, $volname, $attribute) = @_;
     if ($attribute eq 'notes') {
         my $p = eval { RS::find_point($scfg, $storeid, $volname) } or return undef;
-        return point_info($storeid, $p)->{notes};
+        return RS::read_notes($scfg, $storeid, $p) // point_info($storeid, $p)->{notes};
     }
     # protection cannot be persisted without rewriting tags (append-only)
     return 0 if $attribute eq 'protected';
@@ -333,6 +334,10 @@ sub get_volume_attribute {
 
 sub update_volume_attribute {
     my ($class, $scfg, $storeid, $volname, $attribute, $value) = @_;
+    if ($attribute eq 'notes') {
+        my $p = RS::find_point($scfg, $storeid, $volname);
+        return RS::write_notes($scfg, $storeid, $p, $value // '');
+    }
     die "attribute '$attribute' is not supported on restic storage (snapshot metadata is"
         . " immutable)\n";
 }
@@ -360,7 +365,9 @@ sub forget_point {
     my $present = sub {
         my $left = eval { RS::list_snapshots($scfg, $storeid, $uuid) };
         return undef if !$left;
-        return [sort map { $_->{id} } grep { $target{$_->{id}} } @$left];
+        return [sort map { $_->{id} } grep {
+            $target{$_->{id}} || ((RS::note_identity($_))[0] // '') eq $uuid
+        } @$left];
     };
 
     my $attempt = eval { RS::run($scfg, $storeid, ['forget', $commit_id]); 1 };
@@ -378,9 +385,9 @@ sub forget_point {
     }
     $logfunc->('info', "removed commit $commit_id of recovery point $uuid");
 
-    if (@ids) {
-        eval { RS::run($scfg, $storeid, ['forget', @ids]) };
-        $logfunc->('warn', "component removal command failed: " . ($@ =~ s/\s+\z//r)) if $@;
+    if (@$left) {
+        eval { RS::run($scfg, $storeid, ['forget', @$left]) };
+        $logfunc->('warn', "component or notes removal command failed: " . ($@ =~ s/\s+\z//r)) if $@;
     }
     $left = $present->();
     if (!$left) {
@@ -391,11 +398,11 @@ sub forget_point {
     my @remaining = grep { $_ ne $commit_id } @$left;
     if (@remaining) {
         $logfunc->('warn', "recovery point $uuid: commit removed, but " . scalar(@remaining)
-            . " component snapshot(s) remain (orphaned, hidden): component cleanup was incomplete."
+            . " component or notes snapshot(s) remain (orphaned, hidden): component cleanup was incomplete."
             . " The point itself is gone; run 'restic prune' manually to reclaim space");
         return 'partial';
     }
-    $logfunc->('info', "removed " . scalar(@ids) . " component snapshot(s); run 'restic prune'"
+    $logfunc->('info', "removed component and any notes snapshots; run 'restic prune'"
         . " manually to reclaim space");
     return 'deleted';
 }

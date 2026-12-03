@@ -605,15 +605,53 @@ sub list_snapshots {
     my ($scfg, $storeid, $uuid) = @_;
     die "bad backup uuid\n" if defined($uuid) && $uuid !~ $UUID_RE;
     # Restic ORs repeated --tag options and ANDs tags in a single option.
-    my $tags = defined($uuid) ? "$APP_TAG,backup:$uuid" : $APP_TAG;
+    my @tags = defined($uuid) ? ("$APP_TAG,backup:$uuid", "$APP_TAG,notes-for:$uuid") : ($APP_TAG);
     # --no-lock: snapshot files are immutable; listing must work read-only and
     # must not contend with running backups.
-    my $out = run($scfg, $storeid, ['snapshots', '--json', '--no-lock', read_options($scfg), '--tag', $tags],
+    my $out = run($scfg, $storeid, ['snapshots', '--json', '--no-lock', read_options($scfg), map { ('--tag', $_) } @tags],
         timeout => 300);
     my $list = eval { decode_json($out) };
     die "unable to parse restic snapshot list: $@" if $@;
     die "unexpected restic snapshot list\n" if ref($list) ne 'ARRAY';
     return $list;
+}
+
+sub note_identity {
+    my ($snap) = @_;
+    my $tags = tags_to_hash($snap->{tags});
+    my ($uuid, $revision, $edit) = @{$tags}{'notes-for', 'notes-revision', 'notes-edit'};
+    return if !$tags->{_flag}->{$APP_TAG} || exists($tags->{backup}) || keys %{ $tags->{_dup} // {} };
+    return if ($uuid // '') !~ $UUID_RE || ($edit // '') !~ $UUID_RE || ($revision // '') !~ /\A[1-9][0-9]{0,11}\z/;
+    return if ($snap->{id} // '') !~ /\A[0-9a-f]{64}\z/;
+    return ($uuid, $revision, $edit);
+}
+
+my $NOTES_FILE = 'notes.json';
+
+sub read_notes {
+    my ($scfg, $storeid, $point, $reader) = @_;
+    my $snap = $point->{note_snapshot} or return undef;
+    $reader //= sub { catalogue_file($scfg, $storeid, @_) };
+    my ($raw, $error) = $reader->($snap, "/$NOTES_FILE");
+    die "$error\n" if defined($error);
+    my $data = eval { decode_json($raw) };
+    die "invalid notes for recovery point $point->{uuid}\n"
+        if ref($data) ne 'HASH' || ($data->{backup_uuid} // '') ne $point->{uuid}
+        || !defined($data->{notes}) || ref($data->{notes});
+    return $data->{notes};
+}
+
+sub write_notes {
+    my ($scfg, $storeid, $point, $notes) = @_;
+    my $uuid = $point->{uuid};
+    my $input = encode_json({ backup_uuid => $uuid, notes => $notes });
+    die "backup notes exceed 64 KiB when encoded\n" if length($input) > 65536;
+    my $revision = ($point->{note_revision} // 0) + 1;
+    die "backup notes revision limit reached\n" if $revision > 999999999999;
+    my $edit = new_uuid();
+    run($scfg, $storeid, ['backup', '--stdin', '--stdin-filename', $NOTES_FILE,
+        '--tag', "$APP_TAG,notes-for:$uuid,notes-revision:$revision,notes-edit:$edit"], input => $input, timeout => 300);
+    return;
 }
 
 sub snapshot_size {
@@ -650,12 +688,25 @@ sub parse_archive_name {
 sub group_points {
     my ($snaps) = @_;
 
-    my %by_uuid;
+    my (%by_uuid, %notes, %note_members);
     for my $s (@$snaps) {
         my $t = tags_to_hash($s->{tags});
         next if !$t->{_flag}->{$APP_TAG};
-        my $uuid = $t->{backup} // next;
-        push @{ $by_uuid{$uuid} }, { snap => $s, tags => $t };
+        if (defined(my $uuid = $t->{backup})) {
+            push @{ $by_uuid{$uuid} }, { snap => $s, tags => $t };
+        } elsif (exists($t->{'notes-for'})) {
+            my ($uuid, $revision, $edit) = note_identity($s);
+            next if !defined($uuid);
+            push @{ $note_members{$uuid} }, { snap => $s, tags => $t };
+            $by_uuid{$uuid} //= [];
+            my $previous = $notes{$uuid};
+            # A revision advances the last observed one. Concurrent edits on different nodes can
+            # share a revision, so break ties consistently without relying on host clocks.
+            if (!$previous || $revision > $previous->{note_revision}
+                || ($revision == $previous->{note_revision} && $edit gt $previous->{note_edit})) {
+                $notes{$uuid} = { note_snapshot => $s, note_revision => $revision, note_edit => $edit };
+            }
+        }
     }
 
     my (@points, @rejected, @incomplete);
@@ -666,11 +717,12 @@ sub group_points {
         my $reject = sub { push @rejected, { uuid => $uuid, reason => $_[0] }; };
 
         if (!@commits) {
+            my @orphans = (@$members, @{ $note_members{$uuid} // [] });
             push @incomplete, {
                 uuid => $uuid,
-                snapshots => [map { $_->{snap}->{id} } @$members],
-                newest => (sort map { $_->{snap}->{time} } @$members)[-1],
-                tags => $members->[0]->{tags},
+                snapshots => [map { $_->{snap}->{id} } @orphans],
+                newest => (sort map { $_->{snap}->{time} } @orphans)[-1],
+                tags => $orphans[0]->{tags},
             };
             next;
         }
@@ -734,6 +786,7 @@ sub group_points {
             components => \%components,
             size => $size || 1,
             volname => 'backup/' . volname_for($ct->{type}, $ct->{vmid}, $ct->{time}, $uuid),
+            %{ $notes{$uuid} // {} },
         };
     }
 
@@ -1142,11 +1195,12 @@ sub recovery_points {
         return $dir;
     };
 
-    my (%result, @todo);
+    my (%result, @todo, @noted);
     for my $p (@$points) {
         next if defined($opts{namespace}) && $p->{ns} ne $opts{namespace};
         next if defined($opts{vmid}) && $p->{vmid} != $opts{vmid};
         next if defined($opts{type}) && $p->{type} ne $opts{type};
+        push @noted, $p if $opts{with_notes} && $p->{note_snapshot};
         if ($opts{use_cache} && length($cache_ready->()) && cache_lookup($dir, $repo, $p)) {
             $result{ $p->{uuid} } = [1];
             next;
@@ -1156,8 +1210,9 @@ sub recovery_points {
 
     # A cold cache: serve all read-backs of this browse from ONE restic mount (see above).
     my $session;
-    if ($opts{use_cache} && @todo >= $BATCH_MIN) {
-        $session = eval { catalogue_mount_open($scfg, $storeid, $snaps, $todo[0]->{commit}->{id}) };
+    if ($opts{use_cache} && (@todo >= $BATCH_MIN || @noted >= $BATCH_MIN)) {
+        my $first = $todo[0] // $noted[0];
+        $session = eval { catalogue_mount_open($scfg, $storeid, $snaps, $first->{commit}->{id}) };
         warn "pve-restic: batch validation unavailable for '$storeid' (" . ($@ =~ s/\s+\z//r)
             . "); validating one recovery point at a time\n" if !$session;
     }
@@ -1168,12 +1223,14 @@ sub recovery_points {
             push @paths, 'ids/' . substr($p->{commit}->{id}, 0, 8) . '/manifest.json',
                 'ids/' . substr($p->{components}->{config}->{id}, 0, 8) . "/$cfg";
         }
+        push @paths, map { 'ids/' . substr($_->{note_snapshot}->{id}, 0, 8) . "/$NOTES_FILE" } @noted;
         eval { $session->prefetch(\@paths) };
     }
     my $reader = $session ? sub {
         my ($snap, $path) = @_;
         return $session->read($snap, $path, sub { catalogue_file($scfg, $storeid, $snap, $path) });
     } : undef;
+    my $note_error;
     my $failed = !eval {
         for my $p (@todo) {
             my ($manifest, $error) = validate_point($scfg, $storeid, $p, $reader);
@@ -1182,6 +1239,11 @@ sub recovery_points {
                 my $failure = cache_store($dir, $repo, $p);
                 $store_failure //= $failure;
             }
+        }
+        for my $p (@noted) {
+            next if $result{$p->{uuid}}->[2];
+            eval { $p->{notes} = read_notes($scfg, $storeid, $p, $reader); 1 }
+                or $note_error //= $p->{uuid};
         }
         1;
     };
@@ -1192,6 +1254,8 @@ sub recovery_points {
     warn "pve-restic: $fallbacks file read(s) from the batch mount fell back to restic dump for '$storeid' ($last_error)\n"
         if $fallbacks;
     die $fatal if $failed;
+    warn "pve-restic: could not read backup notes for '$storeid' (including $note_error)\n"
+        if defined($note_error);
 
     my @valid;
     for my $p (@$points) {

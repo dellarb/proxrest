@@ -25,6 +25,17 @@ commits are rejected with a reason.
 Discovery resolves physical snapshot IDs from the validated tags. This permits IDs to change during
 stock Restic copy or rewrite operations.
 
+## Backup notes
+
+Proxmox-generated notes and edits are stored in encrypted `/notes.json` snapshots with tags
+`pve-restic,notes-for:<backup-uuid>,notes-revision:<number>,notes-edit:<edit-uuid>`. The highest
+revision is displayed, with the edit UUID breaking ties. Clearing notes records an empty value.
+This works on append-only repositories, where earlier revisions are retained. Deleting the recovery
+point through ProxRest on writable storage also removes its note revisions.
+
+When copying a single recovery point with Restic, include both `pve-restic,backup:<backup-uuid>`
+and `pve-restic,notes-for:<backup-uuid>` as separate tag filters to carry the notes with it.
+
 ## Tags
 ```
 pve-restic  schema:1  ns:<namespace>  type:qemu|lxc  vmid:<id>  guest:<identity>  backup:<uuid>

@@ -96,13 +96,49 @@ case 'uuid-filter-is-an-intersection' => sub {
     no warnings 'redefine';
     local *PVE::Storage::Custom::ResticPlugin::Restic::run = sub {
         my (undef, undef, $args) = @_;
-        is_deeply($args, ['snapshots', '--json', '--no-lock', '--tag', "pve-restic,backup:$U1"],
-            'one filter requires both provider tag and backup UUID');
+        is_deeply($args, ['snapshots', '--json', '--no-lock', '--tag', "pve-restic,backup:$U1",
+                '--tag', "pve-restic,notes-for:$U1"],
+            'each filter requires the provider tag and the requested UUID');
         return encode_json([snap($U1, 'config')]);
     };
     my $s = $R->can('list_snapshots')->({}, 'test', $U1);
     is(scalar(@$s), 1, 'only the requested group is returned');
     ok(!eval { $R->can('list_snapshots')->({}, 'test', "$U1,pve-restic"); 1 }, 'reject tag injection');
+};
+
+case 'notes-revisions-stay-outside-backup-inventory' => sub {
+    my @notes = map {
+        my ($revision, $edit) = @$_;
+        { id => sprintf('%064x', ++$n), time => '2026-01-01T00:00:00Z', tags => [
+            'pve-restic', "notes-for:$U1", "notes-revision:$revision", "notes-edit:$edit",
+        ] }
+    } ([2, $U2], [1, $U2], [2, $U1]);
+    my ($points, $rejected) = $gp->([
+        @notes, snap($U1, 'disk-a'), snap($U1, 'config'), commit($U1, 'disk-a+config'),
+    ]);
+    is(scalar(@$rejected), 0, 'notes do not invalidate the commit inventory');
+    is($points->[0]->{note_snapshot}->{id}, $notes[0]->{id}, 'latest revision wins with a stable tie break');
+    my $read = $R->can('read_notes');
+    my $reader = sub {
+        my ($snap, $path) = @_;
+        is($path, '/notes.json', 'text is read from the encrypted snapshot payload');
+        return (encode_json({ backup_uuid => $U1, notes => '' }), undef);
+    };
+    is($read->({}, 'test', $points->[0], $reader), '', 'an explicit clear stays empty');
+    my (undef, undef, $orphans) = $gp->(\@notes);
+    is(scalar(@{ $orphans->[0]->{snapshots} }), 3, 'notes left after deletion are eligible for orphan cleanup');
+};
+
+case 'notes-write-keeps-text-out-of-command-arguments' => sub {
+    no warnings 'redefine';
+    my $text = "line one\nline two \x{2603}";
+    local *PVE::Storage::Custom::ResticPlugin::Restic::run = sub {
+        my (undef, undef, $args, %opts) = @_;
+        like($args->[-1], qr/^pve-restic,notes-for:$U1,notes-revision:3,notes-edit:/, 'append the next revision');
+        unlike(join(' ', @$args), qr/line one/, 'note text is absent from argv');
+        is_deeply(decode_json($opts{input}), { backup_uuid => $U1, notes => $text }, 'stdin preserves multiline Unicode');
+    };
+    $R->can('write_notes')->({ 'restic-append-only' => 1 }, 'test', { uuid => $U1, note_revision => 2 }, $text);
 };
 
 case 'mandatory-guest-components' => sub {
