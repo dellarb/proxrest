@@ -177,3 +177,27 @@ case 'restore-rejects-hostile-manifest-paths-and-roles' => sub {
     ok(!eval { $p->restore_vm_volume_init('vol', 'scsi0', {}); 1 }, 'non-disk component cannot supply a disk');
     like($@, qr/no disk component/, 'refusal reason');
 };
+
+# PVE allocates the target volume of every restored VM disk from the '#qmdump#map' lines of the
+# configuration it is handed, and those name the storage the disk came from - so a map for a disk on
+# 'local' made PVE use 'local' instead of the requested target and refuse the restore with
+# "Content type 'images' is not available on storage 'local'". A VM restore must not see a map.
+case 'restore-config-drops-vm-archive-disk-map' => sub {
+    my $p = provider('enhanced');
+    $p->{restore_cache} = { 'backup/qemu/100/2026-01-01T00:00:00Z/u' => [{ type => 'qemu' }, {}] };
+    my $cfg = "name: vm\nscsi0: local:100/vm-100-disk-0.raw,size=1G\n"
+        . "#qmdump#map:scsi0:drive-scsi0:local:raw:\n#qmdump#map:scsi1:drive-scsi1:local-lvm:raw:\n";
+    my $got = $p->restore_config('backup/qemu/100/2026-01-01T00:00:00Z/u', $cfg);
+    unlike($got, qr/qmdump/, 'no archive disk map reaches PVE');
+    like($got, qr/^scsi0: local:100\/vm-100-disk-0\.raw,size=1G$/m, 'the disk inventory lines are kept');
+    is($got, "name: vm\nscsi0: local:100/vm-100-disk-0.raw,size=1G\n", 'every other line is unchanged');
+};
+
+# Containers are the opposite case: PVE reads the rootfs of a restore from the map.
+case 'restore-config-keeps-container-rootfs-map' => sub {
+    my $p = provider('enhanced');
+    $p->{restore_cache} = { 'backup/lxc/100/2026-01-01T00:00:00Z/u' => [{ type => 'lxc' }, {}] };
+    my $cfg = "hostname: ct\nrootfs: local-lvm:vm-100-disk-0,size=1G\n#qmdump#map:rootfs:rootfs:local-lvm:\n";
+    is($p->restore_config('backup/lxc/100/2026-01-01T00:00:00Z/u', $cfg), $cfg,
+        'a container archive keeps its rootfs map');
+};

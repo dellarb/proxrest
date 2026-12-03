@@ -705,6 +705,24 @@ sub component_by_name {
     return $c;
 }
 
+# The configuration PVE restores a guest from.
+#
+# PVE allocates the target volume of every restored VM disk from the '#qmdump#map' lines of the
+# archive, and a map line names the storage the disk came from. Such a line makes PVE use that
+# storage instead of the requested one, and refuse the restore when it does not allow images
+# content ("Content type 'images' is not available on storage 'local'") - which is what happened to
+# every VM backed up from a storage such as 'local'. The disk inventory does not need the map: the
+# configuration's "scsi0:"-style lines list the disks (PVE's parse_backup_hints derives one from the
+# other, and so does this provider's manifest validation). Containers are different: PVE reads their
+# rootfs from the map, so it stays.
+sub restore_config {
+    my ($self, $volname, $raw) = @_;
+    my ($p) = $self->point_and_manifest($volname);
+    return $raw if $p->{type} eq 'lxc';
+    $raw =~ s/^#qmdump#map[^\n]*\n?//mg;
+    return $raw;
+}
+
 sub archive_get_guest_config {
     my ($self, $volname) = @_;
     my ($p, $m) = $self->point_and_manifest($volname);
@@ -716,7 +734,7 @@ sub archive_get_guest_config {
         && $raw !~ m/\Q$ID_MARKER\E/) {
         $raw = "#$ID_MARKER $p->{guest}\n" . $raw;
     }
-    return $raw;
+    return $self->restore_config($volname, $raw);
 }
 
 sub archive_get_firewall_config {
@@ -823,7 +841,9 @@ sub restore_vm_init {
         $res->{$dev} = { size => $c->{size} + 0 };
     }
     $self->log('info', "restoring recovery point $p->{uuid} (namespace '$p->{ns}',"
-        . " source node '" . ($p->{node} // '?') . "')");
+        . " source node '" . ($p->{node} // '?') . "'): "
+        . join(', ', map { "$_->{device} ($_->{size} bytes)" }
+            grep { ($_->{role} // '') eq 'disk' } @{ $m->{components} }));
     return $res;
 }
 
