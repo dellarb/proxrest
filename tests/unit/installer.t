@@ -36,8 +36,12 @@ sub install_with {
     write_file("$dir/id", "#!/bin/sh\necho 0\n");
     write_file("$dir/apt-get", <<'SH');
 #!/bin/sh
-touch "$FIXTURE_DIR/apt-called"
-[ "$*" = 'install ./pve-restic.deb' ] && [ -f ./pve-restic.deb ]
+case "$*" in
+    update) touch "$FIXTURE_DIR/apt-called" ;;
+    'install -y ./pve-restic.deb')
+        [ -f "$FIXTURE_DIR/apt-called" ] && [ -f ./pve-restic.deb ] ;;
+    *) exit 1 ;;
+esac
 SH
     write_file("$dir/curl", <<'SH');
 #!/bin/sh
@@ -60,7 +64,7 @@ esac
 SH
     chmod 0755, map { "$dir/$_" } qw(curl id apt-get);
 
-    my $status = system('sh', "$FindBin::Bin/../../packaging/install.sh");
+    my $status = system('sh', '-c', 'cat "$1" | sh', 'sh', "$FindBin::Bin/../../install.sh");
     return ($status, -e "$dir/apt-called" ? 1 : 0);
 }
 
@@ -73,7 +77,7 @@ case 'highest-published-installable-release' => sub {
     my $draft = release('v1.2.4-beta3', '2026-12-04T01:00:00Z', @assets);
     $draft->{draft} = JSON::PP::true;
     is_deeply([install_with(0, $stable, $incomplete, $draft, $beta)], [0, 1],
-        'selects the newest complete published release, including a beta, and installs its package');
+        'selects the newest complete published release, refreshes APT and installs its package');
 };
 
 case 'rejects-bad-checksum-and-missing-release' => sub {

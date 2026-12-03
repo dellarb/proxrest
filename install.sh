@@ -4,14 +4,13 @@ set -eu
 die() { printf '%s\n' "pve-restic: $*" >&2; exit 1; }
 download() { curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 "$@"; }
 
-[ "$(id -u)" = 0 ] || die 'Run this installer as root on the Proxmox node.'
-command -v curl >/dev/null || die 'Install curl before running this installer.'
-command -v apt-get >/dev/null || die 'APT is required on the Proxmox node.'
+main() {
+    [ "$(id -u)" = 0 ] || die 'Run this installer as root on the Proxmox node.'
 
-repo=dellarb/proxrest
-package=pve-restic.deb
-checksums=SHA256SUMS
-tag=$(perl -MJSON::PP - "$repo" "$package" "$checksums" <<'PERL'
+    repo=dellarb/proxrest
+    package=pve-restic.deb
+    checksums=SHA256SUMS
+    tag=$(perl -MJSON::PP - "$repo" "$package" "$checksums" <<'PERL'
 my ($repo, $package, $checksums) = @ARGV;
 my ($tag, $published_at) = ('', '');
 my $page_size = 100;
@@ -35,21 +34,26 @@ for (my $page = 1; ; $page++) {
 }
 print $tag;
 PERL
-) || die 'Could not find a release. Check connectivity to GitHub and try again.'
-[ -n "$tag" ] || die 'No published release has both the Debian package and checksum.'
+    ) || die 'Could not find a release. Check connectivity to GitHub and try again.'
+    [ -n "$tag" ] || die 'No published release has both the Debian package and checksum.'
 
-workdir=$(mktemp -d /tmp/pve-restic.XXXXXXXX)
-trap 'rm -rf -- "$workdir"' EXIT
-cd "$workdir"
+    workdir=$(mktemp -d /tmp/pve-restic.XXXXXXXX)
+    trap 'rm -rf -- "$workdir"' EXIT
+    cd "$workdir"
 
-release_url="https://github.com/$repo/releases/download/$tag"
-printf 'Downloading pve-restic %s\n' "$tag"
-download -o "$package" "$release_url/$package"
-download -o "$checksums" "$release_url/$checksums"
-actual_checksum=$(sha256sum "$package")
-[ "$(cat "$checksums")" = "$actual_checksum" ] || die 'The package checksum did not match.'
+    release_url="https://github.com/$repo/releases/download/$tag"
+    printf 'Downloading pve-restic %s\n' "$tag"
+    download -o "$package" "$release_url/$package"
+    download -o "$checksums" "$release_url/$checksums"
+    actual_checksum=$(sha256sum "$package")
+    [ "$(cat "$checksums")" = "$actual_checksum" ] || die 'The package checksum did not match.'
 
-# Let APT read the verified package as its unprivileged download user.
-chmod 0711 "$workdir"
-chmod 0644 "$package"
-apt-get install "./$package"
+    # Let APT read the verified package as its unprivileged download user.
+    chmod 0711 "$workdir"
+    chmod 0644 "$package"
+    apt-get update </dev/null
+    DEBIAN_FRONTEND=noninteractive apt-get install -y "./$package" </dev/null
+}
+
+# Start only after the whole installer has arrived when piped to sh.
+main
