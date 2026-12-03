@@ -33,9 +33,14 @@ Notes and **Protected** set in Proxmox are stored with the backup and can be cha
 
 ### Fleecing
 
-VM backups use fleecing by default. During installation, ProxRest offers a fleecing storage such as `local-lvm` and saves
-it as the node-wide default in `/etc/vzdump.conf` as `fleecing: enabled=1,storage=local-lvm`, with `local-lvm`
-replaced by your choice. Choose **Leave unchanged** to keep the existing setting; unattended installs skip the prompt.
+VM backups use fleecing by default. The fleecing storage is only a temporary staging area for the duration of a backup:
+it holds the small, changing portion of a running VM's disk — the blocks the VM writes while the backup is read — not a
+copy of the whole disk, and the space is released again once the backup finishes. Pick a storage with free space without
+worrying about guest disk sizes.
+
+During installation ProxRest offers suitable storages (for example `local-lvm`) and saves the chosen one as the
+node-wide default in `/etc/vzdump.conf` as `fleecing: enabled=1,storage=local-lvm`. The question appears only on a node
+that has no fleecing setting yet, so an existing configuration is never overwritten; unattended installs skip the prompt.
 Individual jobs can pick their own **Fleecing Storage** under **Advanced**.
 
 ### Other installation methods

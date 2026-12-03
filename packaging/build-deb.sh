@@ -60,7 +60,7 @@ if [ "$1" = configure ]; then
     db_go
     db_get pve-restic/fleecing-storage
     case "$RET" in
-      ''|-) ;;
+      ''|-) ;;   # no answer (e.g. unattended install): leave /etc/vzdump.conf as it is
       *) /usr/lib/pve-restic/fleecing configure "$RET"
          db_set pve-restic/fleecing-storage - ;;
     esac

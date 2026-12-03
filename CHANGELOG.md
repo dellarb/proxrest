@@ -3,7 +3,7 @@
 ## Unreleased
 
 - Backups keep the notes and protected flag set in Proxmox, and both can be edited from the storage's **Backups** view.
-- Offer a node-wide VM backup fleecing storage choice during interactive installation.
+- Offer a node-wide VM backup fleecing storage choice during interactive installation; the question explains that fleecing stores only temporary, changing disk blocks rather than whole guest disks, and no longer offers a no-op "leave unchanged" choice.
 - Release each VM disk's temporary fleecing blocks after Restic successfully saves that disk.
 - Shortened the install guide and consolidated the packaged docs into recovery and repository format guides.
 
