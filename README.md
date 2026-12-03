@@ -1,6 +1,6 @@
-# pve-restic
+# ProxRest
 
-Back up Proxmox VMs and unprivileged containers to Restic from the Proxmox web UI.
+ProxRest backs up Proxmox VMs and unprivileged containers to Restic repositories stored locally or accessed over HTTP(S).
 
 ## Quick start
 
@@ -14,7 +14,7 @@ The installer verifies the latest published package (including betas) and instal
 
 When prompted, choose local fleecing storage for VM backups, such as `local-lvm`. The installer shows available space and saves the choice as the default for that node. Choose **Leave unchanged** to skip. Existing defaults are preserved, and unattended installs skip the prompt.
 
-1. Open **Datacenter → Storage → Add → Custom Plugins → Restic**.
+1. Open **Datacenter → Storage → Add → Custom Plugins → ProxRest**.
 2. Enter your repository path or REST URL and password. Set **Is Mountpoint** for mounted storage. Choose **initialize** for a new repository or **attach** for an existing one.
 3. Run **VM → Backup → Backup now** and test a restore to an unused VMID. To schedule backups, use **Datacenter → Backup → Add**, then enable **Fleecing** and select **Fleecing Storage** under **Advanced**.
 

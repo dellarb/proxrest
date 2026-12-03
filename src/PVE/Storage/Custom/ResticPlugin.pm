@@ -32,7 +32,7 @@ sub plugindata {
     return {
         content => [{ backup => 1, none => 1 }, { backup => 1 }],
         features => { 'backup-provider' => 1 },
-        meta => { 'display-name' => 'Restic' },
+        meta => { 'display-name' => 'ProxRest' },
         'sensitive-properties' => { password => 1, 'restic-password' => 1 },
         'advanced-properties' => {
             'restic-verify' => 1, 'restic-compression' => 1, 'restic-fingerprint' => 1, 'restic-extra-tags' => 1,
