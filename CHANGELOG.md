@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Document a copy-paste build-from-source install that builds the newest commit and installs it on the node.
+- Describe the projects ProxRest builds on, and state that it is independent of Proxmox and restic, in a new
+  Acknowledgements section; the shipped `copyright` file now follows the machine-readable DEP-5 format and names the
+  runtime dependency licences.
+
 - Fix restore of VM backups made by older releases: PVE no longer refuses them with "Content type 'images' is not available on storage" when the VM was backed up from a storage such as `local` that does not allow images. VM restores now place the disks like a native backup, whatever the source storage allowed.
 - Backups keep the notes and protected flag set in Proxmox, and both can be edited from the storage's **Backups** view.
 - Offer a node-wide VM backup fleecing storage choice during interactive installation; the question explains that fleecing stores only temporary, changing disk blocks rather than whole guest disks, and no longer offers a no-op "leave unchanged" choice.

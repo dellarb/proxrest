@@ -22,7 +22,26 @@ install -m 0644 src/PVE/Storage/Custom/ResticPlugin/*.pm "$ROOT/usr/share/perl5/
 install -m 0755 src/bin/pve-restic "$ROOT/usr/sbin/pve-restic"
 install -m 0755 packaging/fleecing "$ROOT/usr/lib/pve-restic/fleecing"
 install -m 0644 packaging/templates "$ROOT/DEBIAN/templates"
-install -m 0644 LICENSE "$ROOT/usr/share/doc/pve-restic/copyright"
+# DEP-5 copyright: our licence plus a pointer to the runtime dependencies, which are not bundled here.
+COPYRIGHT="$ROOT/usr/share/doc/pve-restic/copyright"
+cat > "$COPYRIGHT" <<'COPY'
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: proxrest
+Source: https://github.com/dellarb/proxrest
+
+Files: *
+Copyright: ProxRest maintainers
+License: AGPL-3.0-or-later
+COPY
+sed 's/^/ /; s/^ *$/ ./' LICENSE >> "$COPYRIGHT"
+cat >> "$COPYRIGHT" <<'COPY'
+
+# This package contains no third-party source code. Proxmox VE, restic, FUSE,
+# libnbd and the Debian tooling are runtime dependencies installed separately
+# by APT, each under its own licence: Proxmox VE and libpve-storage-perl are
+# AGPL-3.0, restic is BSD-2-Clause, FUSE and libnbd are LGPL-2.1-or-later.
+# See /usr/share/doc/<package>/copyright for each of them.
+COPY
 ln -s copyright "$ROOT/usr/share/doc/pve-restic/LICENSE"
 # operator documentation travels with the package
 install -m 0644 README.md CHANGELOG.md "$ROOT/usr/share/doc/pve-restic/"
