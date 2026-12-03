@@ -32,12 +32,12 @@ sub plugindata {
     return {
         content => [{ backup => 1, none => 1 }, { backup => 1 }],
         features => { 'backup-provider' => 1 },
-        meta => { 'display-name' => 'ProxRest' },
+        meta => { 'display-name' => 'ProxRest- Backup to Restic' },
         'sensitive-properties' => { password => 1, 'restic-password' => 1 },
         'advanced-properties' => {
             'restic-verify' => 1, 'restic-compression' => 1, 'restic-fingerprint' => 1, 'restic-extra-tags' => 1,
             'restic-list-namespace' => 1,
-            namespace => 1, shared => 1,
+            is_mountpoint => 1, shared => 1,
         },
     };
 }
@@ -111,9 +111,9 @@ sub options {
         'restic-extra-tags' => { optional => 1 },
         'restic-fingerprint' => { optional => 1 },
         'restic-list-namespace' => { optional => 1 },
-        namespace => { optional => 1 },
-        username => { optional => 1 },
-        password => { optional => 1 },
+        namespace => { optional => 1, default => PVE::INotify::nodename() },
+        username => { optional => 1, title => 'HTTP username' },
+        password => { optional => 1, title => 'HTTP password' },
         is_mountpoint => { optional => 1 },
         nodes => { optional => 1 },
         disable => { optional => 1 },
@@ -192,7 +192,7 @@ sub on_add_hook {
         if ($scfg->{'restic-repo'} // '') =~ m!^https?://!;
     RS::repo_location($scfg); # validates, rejects embedded credentials
     if (!RS::is_rest($scfg)) {
-        die "local restic repository requires 'is_mountpoint' (mount guard)\n"
+        die "local restic repository requires a mount guard: set Is Mountpoint under Advanced\n"
             if !RS::mount_guard_path($scfg);
     }
     if (!defined($scfg->{namespace})) {

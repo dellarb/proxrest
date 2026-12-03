@@ -23,9 +23,12 @@ async function main() {
 
   async function openRestic() {
     await page.getByRole('button', { name: 'Add', exact: true }).click();
-    await wizard.getByText('Restic', { exact: true }).click();
+    await wizard.getByText('ProxRest- Backup to Restic', { exact: true }).click();
     await button('Next').click();
     await field('restic-repo').waitFor();
+    if (!(await field('is_mountpoint').isVisible())) {
+      await wizard.getByText('Advanced', { exact: true }).click();
+    }
   }
 
   async function action(value) {
@@ -68,6 +71,10 @@ async function main() {
       await openRestic();
       assert.equal(await field('restic-password').getAttribute('type'), 'password');
       assert.equal(await field('password').getAttribute('type'), 'password');
+      await wizard.getByText(/^Repository password/).waitFor();
+      await wizard.getByText(/^HTTP username/).waitFor();
+      await wizard.getByText(/^HTTP password/).waitFor();
+      assert.equal(await field('namespace').getAttribute('placeholder'), TEST_NODE);
       if (SCREENSHOTS) await page.screenshot({ path: SCREENSHOTS + '/restic-native-add.png' });
 
       const password = 'disposable-browser-test-password';
@@ -86,6 +93,7 @@ async function main() {
       assert.equal(config['restic-repo'], repo);
       assert.equal(config['restic-password'], undefined);
       assert.equal(config['restic-setup'], undefined);
+      assert.equal(config.namespace, TEST_NODE);
 
       await openRestic();
       await field('storage').fill(TEST_ID + '-attach');

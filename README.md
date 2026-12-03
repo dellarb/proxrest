@@ -1,6 +1,7 @@
 # ProxRest
 
-ProxRest backs up Proxmox VMs and unprivileged containers to Restic repositories stored locally or accessed over HTTP(S).
+ProxRest backs up Proxmox VMs and unprivileged containers to ordinary Restic repositories, local or over HTTP(S). It
+plugs into the standard Proxmox screens — no extra tooling, setup pages, or config files.
 
 ## Quick start
 
@@ -12,15 +13,22 @@ curl -fsSL https://raw.githubusercontent.com/dellarb/proxrest/main/install.sh | 
 
 The installer verifies the latest published package (including betas) and installs it with its dependencies through APT.
 
-When prompted, choose local fleecing storage for VM backups, such as `local-lvm`. The installer shows available space and saves the choice as the default for that node. Choose **Leave unchanged** to skip. Existing defaults are preserved, and unattended installs skip the prompt.
+If the node has no VM backup fleecing storage configured, the installer asks for one, such as `local-lvm`. It lists the
+eligible storages with their free space and saves the choice as the node default for all VM backups. Choose
+**Leave unchanged** to keep the current setting. Unattended installs skip the prompt.
 
-1. Open **Datacenter → Storage → Add → Custom Plugins → ProxRest**.
-2. Enter your repository path or REST URL and password. Set **Is Mountpoint** for mounted storage. Choose **initialize** for a new repository or **attach** for an existing one.
-3. Run **VM → Backup → Backup now** and test a restore to an unused VMID. To schedule backups, use **Datacenter → Backup → Add**, then enable **Fleecing** and select **Fleecing Storage** under **Advanced**.
+1. Open **Datacenter → Storage → Add → Custom Plugins → ProxRest- Backup to Restic**.
+2. Enter the repository path or REST URL and password. Set **Is Mountpoint** for mounted storage. Choose
+   **initialize** for an empty destination or **attach** to an existing repository.
+3. Run **VM → Backup → Backup now** and restore the result to an unused VMID to confirm. For scheduled backups, use
+   **Datacenter → Backup → Add**.
 
-Clear the **Notes** field in **Backup now** to avoid a warning when Proxmox tries to edit the completed Restic snapshot's metadata.
+Notes and **Protected** set in Proxmox are stored with the backup and can be changed later from the storage's
+**Backups** view.
 
-**Backup now** uses the fleecing default in `/etc/vzdump.conf`. If you skipped the prompt, an administrator can set `fleecing: enabled=1,storage=local-lvm`, replacing `local-lvm` with suitable VM storage. The default applies to all VM backup destinations on that node unless a job specifies its own setting.
+VM backups use fleecing by default. The node-wide default lives in `/etc/vzdump.conf` as
+`fleecing: enabled=1,storage=local-lvm`, with `local-lvm` replaced by a suitable VM storage. Individual jobs can pick
+their own **Fleecing Storage** under **Advanced**.
 
 ## Advanced installation
 
