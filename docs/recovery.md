@@ -4,7 +4,7 @@
 
 Have the repository location and Restic password ready. For REST, also have the endpoint credentials and HTTPS trust details.
 
-1. Install the package and follow the [Quick start](../README.md#quick-start) to add the storage. Choose **attach**.
+1. Install the package and follow [Set up storage](../README.md#set-up-storage) to add it. Choose **attach**.
 2. Open the storage’s **Backups** view. It shows all namespaces by default. Use **Browse namespace** in the storage settings to narrow the list. The write namespace defaults to the node name.
 3. Select a recovery point and click **Restore**. For a drill, use a spare node and an unused VMID. Restore one VM and one container if you back up both.
 4. Check the guest’s identity, storage, bridges, and mount mappings before booting it. Keep drill guests isolated from the production network. Confirm they boot and check their data.
