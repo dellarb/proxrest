@@ -93,13 +93,13 @@ if ($cmd eq 'status') {
     my $volid = shift @ARGV // usage();
     my ($sid, $volname) = PVE::Storage::parse_volume_id($volid);
     my ($scfg, $storeid) = storage($sid);
-    my $p = RS::find_point($scfg, $storeid, $volname);
-    my $outcome = PVE::Storage::Custom::ResticPlugin->forget_point($scfg, $storeid, $p);
+    my $uuid = RS::parse_archive_name($volname)->{uuid};
+    my $outcome = PVE::Storage::Custom::ResticPlugin->forget_point($scfg, $storeid, $volname);
     my %text = (
-        deleted => "deleted recovery point $p->{uuid}\n",
-        partial => "recovery point $p->{uuid} is gone, but its component cleanup was incomplete (see warnings)\n",
-        preserved => "recovery point $p->{uuid} is still present and usable; nothing was deleted\n",
-        uncertain => "outcome for recovery point $p->{uuid} is UNCERTAIN; check the repository before retrying\n",
+        deleted => "deleted recovery point $uuid\n",
+        partial => "recovery point $uuid is gone, but its component cleanup was incomplete (see warnings)\n",
+        preserved => "recovery point $uuid is still present and usable; nothing was deleted\n",
+        uncertain => "outcome for recovery point $uuid is UNCERTAIN; check the repository before retrying\n",
     );
     print $text{$outcome} // "unexpected outcome '$outcome'\n";
     exit 0 if $outcome eq 'deleted' || $outcome eq 'partial';

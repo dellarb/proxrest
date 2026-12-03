@@ -97,13 +97,25 @@ case 'uuid-filter-is-an-intersection' => sub {
     local *PVE::Storage::Custom::ResticPlugin::Restic::run = sub {
         my (undef, undef, $args) = @_;
         is_deeply($args, ['snapshots', '--json', '--no-lock', '--tag', "pve-restic,backup:$U1",
-                '--tag', "pve-restic,notes-for:$U1"],
+                '--tag', "pve-restic,notes-for:$U1", '--tag', "pve-restic,metadata-for:$U1"],
             'each filter requires the provider tag and the requested UUID');
         return encode_json([snap($U1, 'config')]);
     };
     my $s = $R->can('list_snapshots')->({}, 'test', $U1);
     is(scalar(@$s), 1, 'only the requested group is returned');
     ok(!eval { $R->can('list_snapshots')->({}, 'test', "$U1,pve-restic"); 1 }, 'reject tag injection');
+};
+
+case 'mutations-refuse-an-incomplete-snapshot-listing' => sub {
+    no warnings 'redefine';
+    local *PVE::Storage::Custom::ResticPlugin::Restic::run = sub {
+        my (undef, undef, undef, %opts) = @_;
+        $opts{errfunc}->('Ignoring "snapshot-id": failed to load snapshot: invalid data returned');
+        return '[]';
+    };
+    local $PVE::Storage::Custom::ResticPlugin::Restic::BACKUP_LOCK_DEADLINE = 1;
+    ok(!eval { $R->can('list_snapshots')->({}, 'test', $U1); 1 }, 'successful Restic exit can still be unsafe');
+    like($@, qr/incomplete restic snapshot listing/, 'the operator can distinguish an incomplete listing');
 };
 
 case 'notes-revisions-stay-outside-backup-inventory' => sub {
@@ -129,16 +141,51 @@ case 'notes-revisions-stay-outside-backup-inventory' => sub {
     is(scalar(@{ $orphans->[0]->{snapshots} }), 3, 'notes left after deletion are eligible for orphan cleanup');
 };
 
-case 'notes-write-keeps-text-out-of-command-arguments' => sub {
+case 'metadata-edits-carry-forward-other-fields' => sub {
     no warnings 'redefine';
     my $text = "line one\nline two \x{2603}";
+    my $point = { uuid => $U1, note_snapshot => {} };
+    my $previous = encode_json({ backup_uuid => $U1, notes => $text });
+    local *PVE::Storage::Custom::ResticPlugin::Restic::catalogue_file = sub { return ($previous, undef) };
+    my @writes;
     local *PVE::Storage::Custom::ResticPlugin::Restic::run = sub {
         my (undef, undef, $args, %opts) = @_;
-        like($args->[-1], qr/^pve-restic,notes-for:$U1,notes-revision:3,notes-edit:/, 'append the next revision');
         unlike(join(' ', @$args), qr/line one/, 'note text is absent from argv');
-        is_deeply(decode_json($opts{input}), { backup_uuid => $U1, notes => $text }, 'stdin preserves multiline Unicode');
+        push @writes, $args->[-1];
+        $previous = $opts{input};
     };
-    $R->can('write_notes')->({ 'restic-append-only' => 1 }, 'test', { uuid => $U1, note_revision => 2 }, $text);
+    my $write = $R->can('write_metadata');
+    my $scfg = { 'restic-append-only' => 1 };
+    $write->($scfg, 'test', $point, 'protected', 1);
+    is_deeply(decode_json($previous), { schema => 1, backup_uuid => $U1, revision => 1, protected => 1, notes => $text },
+        'first protection edit carries forward the legacy notes');
+    $point->{metadata_snapshot} = {};
+    $point->{metadata_revision} = 1;
+    $write->($scfg, 'test', $point, 'notes', '');
+    is_deeply(decode_json($previous), { schema => 1, backup_uuid => $U1, revision => 2, protected => 1, notes => '' },
+        'clearing notes preserves protection');
+    is_deeply(\@writes, [map { "pve-restic,metadata-for:$U1,metadata-revision:$_" } (1, 2)],
+        'writes append consecutive metadata revisions');
+};
+
+case 'metadata-head-is-current-or-fails-closed' => sub {
+    my @metadata = map {
+        { id => sprintf('%064x', ++$n), time => '2026-01-01T00:00:00Z',
+            tags => ['pve-restic', "metadata-for:$U1", "metadata-revision:$_"] }
+    } (1, 2, 2);
+    my @backup = (snap($U1, 'disk-a'), snap($U1, 'config'), commit($U1, 'disk-a+config'));
+    my ($points) = $gp->([$metadata[1], @backup, $metadata[0]]);
+    is($points->[0]{metadata_snapshot}{id}, $metadata[1]{id}, 'highest revision wins regardless of listing order');
+    my $read = $R->can('read_metadata');
+    my $reader = sub {
+        is($_[1], '/metadata.json', 'reads the metadata object');
+        return (encode_json({ schema => 2, backup_uuid => $U1, revision => 2, protected => 0, notes => '' }), undef);
+    };
+    ok(!eval { $read->({}, 'test', $points->[0], $reader); 1 }, 'unsupported metadata cannot be read as unprotected');
+    ($points) = $gp->([@backup, @metadata]);
+    ok(!eval { $read->({}, 'test', $points->[0]); 1 }, 'conflicting latest records cannot be read as unprotected');
+    my (undef, undef, $orphans) = $gp->(\@metadata);
+    is(scalar(@{ $orphans->[0]{snapshots} }), 3, 'all metadata revisions become orphans when the commit is gone');
 };
 
 case 'mandatory-guest-components' => sub {

@@ -2,7 +2,7 @@
 # Unit tests for truthful retention outcomes (commit first, verify every deletion).
 #
 # The plugin lives in PVE::Storage::Custom::ResticPlugin, which can only be compiled on a PVE host
-# (PVE::Storage::Plugin). Offline, the two pure subs under test are lifted out of the source and
+# (PVE::Storage::Plugin). Offline, the subs under test are lifted out of the source and
 # compiled with a stub prune_mark_backup_group; on a PVE host (LOAD_RETENTION_PLUGIN=1) the
 # installed module is used as-is.
 use strict;
@@ -53,13 +53,15 @@ sub reset_fixture {
 sub plugin_fns {
     my ($src) = @_;
     my $body = '';
-    for my $name (qw(forget_point prune_backups)) {
+    for my $name (qw(with_backup_lock forget_point forget_unprotected_point prune_backups)) {
         my ($sub) = $src =~ /^(sub \Q$name\E \{.*?^\}\n)/ms or die "cannot extract sub $name";
         $body .= $sub;
     }
     my $code = "package $PLUGIN;\nuse strict;\nuse warnings;\nuse PVE::INotify;\nuse PVE::Storage::Custom::ResticPlugin::Restic;\n"
         . "BEGIN { *RS:: = \\*PVE::Storage::Custom::ResticPlugin::Restic:: }\n"
-        . "sub PVE::Storage::prune_mark_backup_group { my (\$entries) = \@_; \$entries->[-1]{mark} = 'keep'; \$entries->[0]{mark} = 'remove'; return; }\n"
+        . "use Time::HiRes qw(clock_gettime CLOCK_MONOTONIC);\n"
+        . "sub cluster_lock_storage { return \$_[4]->(); }\n"
+        . "sub PVE::Storage::prune_mark_backup_group { my (\$entries) = \@_; \$entries->[-1]{mark} //= 'keep'; \$entries->[0]{mark} //= 'remove'; return; }\n"
         . "$body\n1;\n";
     my $ok = do { no strict 'refs'; eval $code };
     die "cannot load the plugin retention subs: $@" if !$ok;
@@ -72,6 +74,11 @@ if (($ENV{LOAD_RETENTION_PLUGIN} // '') ne 'load') {
 
 {
     no warnings 'redefine';
+    *PVE::Storage::Custom::ResticPlugin::Restic::find_point = sub {
+        my (undef, undef, $volname) = @_;
+        my ($point) = grep { $_->{volname} eq $volname } @POINTS;
+        return $point // die "missing point\n";
+    };
     # default: the repository and the delete command behave
     *PVE::Storage::Custom::ResticPlugin::Restic::recovery_points = sub {
         my (undef, undef, %opts) = @_;
@@ -104,7 +111,7 @@ case 'complete-deletion' => sub {
     reset_fixture();
     my ($point) = @POINTS;
     my @log;
-    my $outcome = $PLUGIN->forget_point({}, 's', $point, sub { push @log, "$_[0]: $_[1]" });
+    my $outcome = $PLUGIN->forget_point({}, 's', $point->{volname}, sub { push @log, "$_[0]: $_[1]" });
     is($outcome, 'deleted', 'complete removal is reported as deleted');
     ok(!$PRESENT{ $point->{commit}->{id} }, 'commit snapshot removed');
     ok(scalar(grep { $PRESENT{ $_->{id} } } values %{ $point->{components} }) == 0, 'component snapshots removed');
@@ -122,7 +129,7 @@ case 'delete-command-reports-success-but-commit-remains' => sub {
     };
     # the repository still lists everything, including the commit: %PRESENT is untouched here
     my @log;
-    my $outcome = $PLUGIN->forget_point({}, 's', $point, sub { push @log, "$_[0]: $_[1]" });
+    my $outcome = $PLUGIN->forget_point({}, 's', $point->{volname}, sub { push @log, "$_[0]: $_[1]" });
     is($outcome, 'preserved', 'a refused deletion is reported as preserved, never deleted');
     like(join("\n", @log), qr/NOT deleted/, 'the operator sees that nothing was deleted');
 };
@@ -141,7 +148,7 @@ case 'commit-deletion-with-incomplete-cleanup' => sub {
         return (0, '', '');
     };
     my @log;
-    my $outcome = $PLUGIN->forget_point({}, 's', $point, sub { push @log, "$_[0]: $_[1]" });
+    my $outcome = $PLUGIN->forget_point({}, 's', $point->{volname}, sub { push @log, "$_[0]: $_[1]" });
     is($outcome, 'partial', 'lingering components are reported as a partial deletion');
     like(join("\n", @log), qr/component cleanup was incomplete/, 'the incomplete cleanup is explained');
     ok(!$PRESENT{ $point->{commit}->{id} }, 'the commit itself is gone');
@@ -153,7 +160,7 @@ case 'unreadable-repository-is-uncertain' => sub {
     base_defaults();
     $LIST_ERROR = 'repository offline';
     my @log;
-    my $outcome = $PLUGIN->forget_point({}, 's', $point, sub { push @log, "$_[0]: $_[1]" });
+    my $outcome = $PLUGIN->forget_point({}, 's', $point->{volname}, sub { push @log, "$_[0]: $_[1]" });
     is($outcome, 'uncertain', 'a repository that cannot be read back gives an uncertain outcome');
     like(join("\n", @log), qr/UNCERTAIN/, 'uncertainty is stated, not success');
     reset_fixture_labels();
@@ -165,7 +172,7 @@ case 'delete-command-failure-keeps-the-point' => sub {
     base_defaults();
     $FORGET_ERROR = 'network unreachable';
     my @log;
-    my $outcome = $PLUGIN->forget_point({}, 's', $point, sub { push @log, "$_[0]: $_[1]" });
+    my $outcome = $PLUGIN->forget_point({}, 's', $point->{volname}, sub { push @log, "$_[0]: $_[1]" });
     is($outcome, 'preserved', 'a failed delete command preserves the recovery point');
     ok($PRESENT{ $point->{commit}->{id} }, 'the commit is still present');
     like(join("\n", @log), qr/NOT deleted/, 'the failure is reported');
@@ -222,7 +229,26 @@ case 'append-only-never-deletes' => sub {
     is(scalar(@FORGET_CALLS), 0, 'append-only storage is never written to');
     is($list->[0]{mark}, 'keep', 'nothing is reported as removed');
     like(join("\n", @log), qr/append-only/, 'the refusal is logged');
-    ok(!eval { $PLUGIN->forget_point({ 'restic-append-only' => 1 }, 's', $POINTS[0]) }, 'direct deletion is refused too');
+    ok(!eval { $PLUGIN->forget_point({ 'restic-append-only' => 1 }, 's', $POINTS[0]{volname}) }, 'direct deletion is refused too');
+};
+
+case 'retention-rechecks-protection-under-backup-lock' => sub {
+    no warnings 'redefine';
+    reset_fixture();
+    my $point = $POINTS[0];
+    my $locked;
+    local *PVE::Storage::Custom::ResticPlugin::cluster_lock_storage = sub {
+        my (undef, $id, $shared, undef, $code) = @_;
+        is($id, "proxrest-$point->{uuid}", 'the lock uses the backup UUID');
+        ok($shared, 'the lock is shared across the cluster');
+        local $point->{metadata_error} = 1;
+        $locked++;
+        return $code->();
+    };
+    my $list = $PLUGIN->prune_backups({ namespace => 'h1' }, 's', { 'keep-last' => 1 }, undef, undef, 0, sub { });
+    is($locked, 1, 'retention rechecks even when the initial catalogue could be read');
+    is($list->[0]{mark}, 'keep', 'an unreadable current state keeps the backup');
+    is(scalar(@FORGET_CALLS), 0, 'no delete was attempted');
 };
 
 

@@ -21,6 +21,9 @@ trap finish EXIT
 
 restic_env "$BASE"
 [ "$RESTIC_REPOSITORY" = rest:http://127.0.0.1:8001/spike/repo ]
+# The shared fixture repo accumulates old runs. Keep the exact-set checks in a fresh sibling repo.
+export RESTIC_REPOSITORY="${RESTIC_REPOSITORY%/repo}/retention-$RUN"
+restic init -q
 for s in "$S" "$S2"; do
   ns=$NS
   if [ "$s" = "$S2" ]; then ns=$NS2; fi
@@ -41,7 +44,8 @@ native() {
 }
 
 qm status "$VM_SRC" | grep -q running || qm start "$VM_SRC"
-native backup-other vzdump "$VM_SRC" --storage "$S2" --mode snapshot --fleecing enabled=1,storage=local-lvm
+native backup-other vzdump "$VM_SRC" --storage "$S2" --mode snapshot --fleecing enabled=1,storage=local-lvm \
+  --protected 1 --notes-template 'original notes'
 native backup-first vzdump "$VM_SRC" --storage "$S" --mode snapshot --fleecing enabled=1,storage=local-lvm
 native backup-last vzdump "$VM_SRC" --storage "$S" --mode snapshot --fleecing enabled=1,storage=local-lvm
 
@@ -96,10 +100,10 @@ root, before, after, uuid = sys.argv[1:]
 def inventory(name):
     return {s['id']: s for s in json.loads((Path(root) / (name + '.raw.json')).read_text())}
 old, new = inventory(before), inventory(after)
-expected = {sid for sid, snap in old.items()
-            if uuid and {'pve-restic', f'backup:{uuid}'}.issubset(snap.get('tags') or [])}
+expected = {sid for sid, snap in old.items() if uuid and 'pve-restic' in (snap.get('tags') or [])
+            and any(f'{key}:{uuid}' in snap['tags'] for key in ('backup', 'metadata-for', 'notes-for'))}
 if uuid:
-    assert len(expected) == 4, (uuid, expected)
+    assert sum(f'backup:{uuid}' in old[sid]['tags'] for sid in expected) == 4, (uuid, expected)
 assert old.keys() - new.keys() == expected, (old.keys() - new.keys(), expected)
 assert not new.keys() - old.keys(), new.keys() - old.keys()
 PY
@@ -199,9 +203,39 @@ assert_delta before after-prune "$REMOVE" \
   || { record "$CASE" FAIL "the prune did not remove exactly the expired point"; exit 1; }
 record "$CASE" PASS "preview marks exactly one point and changes nothing; the prune removes exactly that point and its three components"
 
+CASE=protected-backup
+ATTR="/nodes/$(hostname)/storage/$S2/content/$S2:$DELETE_VOL"
+pvesh get "$ATTR" --output-format json > "$ART/protected-created.json"
+python3 -c 'import json,sys; d=json.load(sys.stdin); assert int(d["protected"]) == 1 and d["notes"] == "original notes", d' \
+  < "$ART/protected-created.json"
+pvesm set "$S2" --restic-append-only 1
+pvesh set "$ATTR" --notes 'edited notes' > "$ART/protected-edit.log"
+pvesm set "$S2" --restic-append-only 0
+pvesh get "$ATTR" --output-format json > "$ART/protected-edited.json"
+python3 -c 'import json,sys; d=json.load(sys.stdin); assert int(d["protected"]) == 1 and d["notes"] == "edited notes", d' \
+  < "$ART/protected-edited.json"
+inventory before-protected-free
+if pvesh delete "$ATTR" --delay 30 > "$ART/protected-free.log" 2>&1; then exit 1; fi
+assert_grep 'cannot remove protected backup' "$ART/protected-free.log"
+inventory after-protected-free
+assert_delta before-protected-free after-protected-free
+native backup-newer vzdump "$VM_SRC" --storage "$S2" --mode snapshot --fleecing enabled=1,storage=local-lvm --remove 0
+inventory before-protected-prune
+native keep-protected pvesm prune-backups "$S2" --keep-last 1 --vmid "$VM_SRC" --type qemu --dry-run 1
+assert_grep "^[^[:space:]]+/$DELETE[[:space:]].*[[:space:]]protected$" "$ART/keep-protected.log"
+native apply-keep-protected pvesm prune-backups "$S2" --keep-last 1 --vmid "$VM_SRC" --type qemu
+inventory after-protected-prune
+assert_delta before-protected-prune after-protected-prune
+pvesh set "$ATTR" --protected 0 > "$ART/protected-clear.log"
+pvesh get "$ATTR" --output-format json > "$ART/protected-cleared.json"
+python3 -c 'import json,sys; d=json.load(sys.stdin); assert int(d["protected"]) == 0 and d["notes"] == "edited notes", d' \
+  < "$ART/protected-cleared.json"
+record "$CASE" PASS "native protection survives an append-only notes edit and blocks deletion and retention until cleared"
+
 CASE=delete-point
+inventory before-free
 native free pvesm free "$S2:$DELETE_VOL"
 inventory after-free
-assert_delta after-prune after-free "$DELETE" \
+assert_delta before-free after-free "$DELETE" \
   || { record "$CASE" FAIL "native delete did not remove exactly the selected point"; exit 1; }
-record "$CASE" PASS "exactly the selected commit and its three components removed"
+record "$CASE" PASS "exactly the selected commit, components and metadata revisions removed"

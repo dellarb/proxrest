@@ -18,6 +18,7 @@ use PVE::Storage::Custom::ResticPlugin::Provider;
 
 use Fcntl qw(O_WRONLY O_CREAT O_EXCL O_NOFOLLOW);
 use File::Temp;
+use Time::HiRes qw(clock_gettime CLOCK_MONOTONIC);
 
 use base qw(PVE::Storage::Plugin);
 
@@ -301,6 +302,7 @@ sub point_info {
         ctime => $p->{ctime},
         subtype => $p->{type},
         notes => $notes // '',
+        ($p->{protected} ? (protected => 1) : ()),
     };
 }
 
@@ -311,7 +313,7 @@ sub list_volumes {
     # The write namespace must never filter discovery on a fresh host. Browsing may reuse an earlier
     # successful validation of exactly the same snapshots; restore and retention never do.
     my ($points) = RS::recovery_points($scfg, $storeid,
-        vmid => $vmid, namespace => $scfg->{'restic-list-namespace'}, use_cache => 1, with_notes => 1);
+        vmid => $vmid, namespace => $scfg->{'restic-list-namespace'}, use_cache => 1, with_metadata => 1);
     return [map { point_info($storeid, $_) } @$points];
 }
 
@@ -323,23 +325,49 @@ sub volume_size_info {
 
 sub get_volume_attribute {
     my ($class, $scfg, $storeid, $volname, $attribute) = @_;
+    if ($attribute eq 'protected') {
+        my $p = RS::find_point($scfg, $storeid, $volname);
+        return RS::read_protected($scfg, $storeid, $p);
+    }
     if ($attribute eq 'notes') {
         my $p = eval { RS::find_point($scfg, $storeid, $volname) } or return undef;
-        return RS::read_notes($scfg, $storeid, $p) // point_info($storeid, $p)->{notes};
+        return RS::read_metadata($scfg, $storeid, $p)->{notes} // point_info($storeid, $p)->{notes};
     }
-    # protection cannot be persisted without rewriting tags (append-only)
-    return 0 if $attribute eq 'protected';
     return undef;
+}
+
+sub with_backup_lock {
+    my ($class, $volname, $code) = @_;
+    my $uuid = RS::parse_archive_name($volname)->{uuid};
+    # Use a separate cluster lock even when the storage is not marked shared. PVE can
+    # already hold the storage lock during deletion, and aliases must use the same lock.
+    return $class->cluster_lock_storage("proxrest-$uuid", 1, undef, sub {
+        # PVE gives the callback 60 seconds. Bound Restic's own command timeouts within that budget.
+        local $RS::BACKUP_LOCK_DEADLINE = clock_gettime(CLOCK_MONOTONIC) + 50;
+        return $code->();
+    });
 }
 
 sub update_volume_attribute {
     my ($class, $scfg, $storeid, $volname, $attribute, $value) = @_;
-    if ($attribute eq 'notes') {
+    die "attribute '$attribute' is not supported on restic storage\n"
+        if $attribute ne 'notes' && $attribute ne 'protected';
+    $value = $attribute eq 'protected' ? ($value ? 1 : 0) : ($value // '');
+    return $class->with_backup_lock($volname, sub {
         my $p = RS::find_point($scfg, $storeid, $volname);
-        return RS::write_notes($scfg, $storeid, $p, $value // '');
-    }
-    die "attribute '$attribute' is not supported on restic storage (snapshot metadata is"
-        . " immutable)\n";
+        return RS::write_metadata($scfg, $storeid, $p, $attribute, $value);
+    });
+}
+
+sub forget_point {
+    my ($class, $scfg, $storeid, $volname, $logfunc) = @_;
+    die "storage '$storeid' is append-only - deletion disabled\n" if $scfg->{'restic-append-only'};
+    return $class->with_backup_lock($volname, sub {
+        my $p = RS::find_point($scfg, $storeid, $volname);
+        die "cannot remove protected backup '$storeid:$volname'\n"
+            if RS::read_protected($scfg, $storeid, $p);
+        return $class->forget_unprotected_point($scfg, $storeid, $p, $logfunc);
+    });
 }
 
 # Delete one logical recovery point, commit first.
@@ -352,9 +380,8 @@ sub update_volume_attribute {
 #
 # restic forget exits 0 although the backend may refuse the removal (an append-only server
 # answering 403, a network loss), so every deletion is verified against a fresh listing.
-sub forget_point {
+sub forget_unprotected_point {
     my ($class, $scfg, $storeid, $p, $logfunc) = @_;
-    die "storage '$storeid' is append-only - deletion disabled\n" if $scfg->{'restic-append-only'};
     $logfunc //= sub { print "$_[1]\n" };
     my $uuid = $p->{uuid};
     my $commit_id = $p->{commit}->{id};
@@ -367,6 +394,7 @@ sub forget_point {
         return undef if !$left;
         return [sort map { $_->{id} } grep {
             $target{$_->{id}} || ((RS::note_identity($_))[0] // '') eq $uuid
+                || grep { $_ eq $uuid } RS::metadata_uuids($_)
         } @$left];
     };
 
@@ -387,7 +415,7 @@ sub forget_point {
 
     if (@$left) {
         eval { RS::run($scfg, $storeid, ['forget', @$left]) };
-        $logfunc->('warn', "component or notes removal command failed: " . ($@ =~ s/\s+\z//r)) if $@;
+        $logfunc->('warn', "component or metadata removal command failed: " . ($@ =~ s/\s+\z//r)) if $@;
     }
     $left = $present->();
     if (!$left) {
@@ -398,11 +426,11 @@ sub forget_point {
     my @remaining = grep { $_ ne $commit_id } @$left;
     if (@remaining) {
         $logfunc->('warn', "recovery point $uuid: commit removed, but " . scalar(@remaining)
-            . " component or notes snapshot(s) remain (orphaned, hidden): component cleanup was incomplete."
+            . " component or metadata snapshot(s) remain (orphaned, hidden): component cleanup was incomplete."
             . " The point itself is gone; run 'restic prune' manually to reclaim space");
         return 'partial';
     }
-    $logfunc->('info', "removed component and any notes snapshots; run 'restic prune'"
+    $logfunc->('info', "removed component and any metadata snapshots; run 'restic prune'"
         . " manually to reclaim space");
     return 'deleted';
 }
@@ -522,8 +550,7 @@ sub export_recovery {
 
 sub free_image {
     my ($class, $storeid, $scfg, $volname, $isBase, $format) = @_;
-    my $p = RS::find_point($scfg, $storeid, $volname);
-    $class->forget_point($scfg, $storeid, $p);
+    $class->forget_point($scfg, $storeid, $volname);
     return undef;
 }
 
@@ -544,12 +571,18 @@ sub prune_backups {
     # A guest can retain its identity when restored to a different VMID.
     my %groups;
     for my $p (@$points) {
+        my $protected = eval { RS::read_protected($scfg, $storeid, $p) };
+        if (my $err = $@) {
+            $logfunc->('warn', "$p->{volname}: keeping backup because protection state could not be read: "
+                . ($err =~ s/\s+\z//r));
+            $protected = 1;
+        }
         push @{ $groups{"$p->{type}/$p->{guest}"} }, {
             volid => "$storeid:$p->{volname}",
             ctime => $p->{ctime},
             vmid => $p->{vmid},
             type => $p->{type},
-            _point => $p,
+            ($protected ? (mark => 'protected') : ()),
         };
     }
 
@@ -565,7 +598,6 @@ sub prune_backups {
         my $list = $groups{$g};
         PVE::Storage::prune_mark_backup_group($list, $keep);
         for my $e (@$list) {
-            my $p = delete $e->{_point};
             my $mark = $e->{mark};
             if (defined($mark) && $mark eq 'remove') {
                 if ($dryrun) {
@@ -574,7 +606,8 @@ sub prune_backups {
                     $logfunc->('warn', "append-only: not removing $e->{volid}");
                     $mark = 'keep';
                 } else {
-                    my $outcome = eval { $class->forget_point($scfg, $storeid, $p, $logfunc) };
+                    my (undef, $volname) = split(/:/, $e->{volid}, 2);
+                    my $outcome = eval { $class->forget_point($scfg, $storeid, $volname, $logfunc) };
                     if (my $err = $@) {
                         $outcome = 'uncertain';
                         $logfunc->('err', "removing $e->{volid} failed: " . ($err =~ s/\s+\z//r));

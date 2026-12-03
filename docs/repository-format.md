@@ -25,16 +25,23 @@ commits are rejected with a reason.
 Discovery resolves physical snapshot IDs from the validated tags. This permits IDs to change during
 stock Restic copy or rewrite operations.
 
-## Backup notes
+## Backup metadata
 
-Proxmox-generated notes and edits are stored in encrypted `/notes.json` snapshots with tags
-`pve-restic,notes-for:<backup-uuid>,notes-revision:<number>,notes-edit:<edit-uuid>`. The highest
-revision is displayed, with the edit UUID breaking ties. Clearing notes records an empty value.
-This works on append-only repositories, where earlier revisions are retained. Deleting the recovery
-point through ProxRest on writable storage also removes its note revisions.
+Proxmox stores notes and the protected flag together in encrypted `/metadata.json` snapshots tagged
+`pve-restic,metadata-for:<backup-uuid>,metadata-revision:<number>`. Each record includes
+`schema` (currently 1), `backup_uuid`, `revision`, `notes` (string or null), and `protected` (0 or 1).
+The highest revision is current. Each change appends a complete new record, including on append-only
+repositories. Older backups start unprotected and fall back to the existing `/notes.json` revisions
+until their first metadata edit.
 
-When copying a single recovery point with Restic, include both `pve-restic,backup:<backup-uuid>`
-and `pve-restic,notes-for:<backup-uuid>` as separate tag filters to carry the notes with it.
+Protection blocks ProxRest deletion and retention. Keep metadata edits and deletion for a backup
+within one Proxmox cluster, where they share a lock. Upgrade every node that can delete those backups
+before relying on protection. Direct Restic commands can bypass it. ProxRest removes the metadata
+and legacy notes revisions when it deletes an unprotected backup.
+
+When copying a single recovery point with Restic, use separate tag filters for
+`pve-restic,backup:<backup-uuid>`, `pve-restic,metadata-for:<backup-uuid>`, and
+`pve-restic,notes-for:<backup-uuid>` to carry all its records.
 
 ## Tags
 ```
