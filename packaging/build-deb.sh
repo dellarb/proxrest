@@ -8,10 +8,12 @@ export SOURCE_DATE_EPOCH
 OUT="${OUT:-build}"
 ROOT="$OUT/pkgroot"
 rm -rf "$ROOT"; mkdir -p "$ROOT/DEBIAN" "$ROOT/usr/share/perl5/PVE/Storage/Custom/ResticPlugin" \
-  "$ROOT/usr/sbin" "$ROOT/usr/share/doc/pve-restic/docs" "$ROOT/var/cache/pve-restic"
+  "$ROOT/usr/sbin" "$ROOT/usr/lib/pve-restic" "$ROOT/usr/share/doc/pve-restic/docs" "$ROOT/var/cache/pve-restic"
 install -m 0644 src/PVE/Storage/Custom/ResticPlugin.pm "$ROOT/usr/share/perl5/PVE/Storage/Custom/"
 install -m 0644 src/PVE/Storage/Custom/ResticPlugin/*.pm "$ROOT/usr/share/perl5/PVE/Storage/Custom/ResticPlugin/"
 install -m 0755 src/bin/pve-restic "$ROOT/usr/sbin/pve-restic"
+install -m 0755 packaging/fleecing "$ROOT/usr/lib/pve-restic/fleecing"
+install -m 0644 packaging/templates "$ROOT/DEBIAN/templates"
 install -m 0644 LICENSE "$ROOT/usr/share/doc/pve-restic/copyright"
 ln -s copyright "$ROOT/usr/share/doc/pve-restic/LICENSE"
 # operator documentation travels with the package
@@ -24,7 +26,7 @@ Package: pve-restic
 Version: $VERSION
 Architecture: all
 Maintainer: pve-restic maintainers <root@localhost>
-Depends: restic (>= 0.18.0), fuse3, libnbd-bin, tar, pve-manager (>= 9.3.1), libpve-storage-perl (>= 9.1.24)
+Depends: debconf, restic (>= 0.18.0), fuse3, libnbd-bin, tar, pve-manager (>= 9.3.1), libpve-storage-perl (>= 9.1.24)
 Section: admin
 Priority: optional
 License: AGPL-3.0-or-later
@@ -35,7 +37,23 @@ CTL
 cat > "$ROOT/DEBIAN/postinst" <<'PI'
 #!/bin/sh
 set -e
+. /usr/share/debconf/confmodule
 if [ "$1" = configure ]; then
+  if choices=$(/usr/lib/pve-restic/fleecing list) && [ -n "$choices" ]; then
+    ids=$(printf '%s\n' "$choices" | cut -d ' ' -f 1 | paste -sd, - | sed 's/,/, /g')
+    labels=$(printf '%s\n' "$choices" | paste -sd, - | sed 's/,/, /g')
+    db_subst pve-restic/fleecing-storage storage_ids "$ids"
+    db_subst pve-restic/fleecing-storage storage_labels "$labels"
+    db_input high pve-restic/fleecing-storage || [ "$?" = 30 ]
+    db_go
+    db_get pve-restic/fleecing-storage
+    case "$RET" in
+      ''|-) ;;
+      *) /usr/lib/pve-restic/fleecing configure "$RET"
+         db_set pve-restic/fleecing-storage - ;;
+    esac
+  fi
+  db_stop
   for s in pvedaemon pveproxy pvestatd pvescheduler; do
     systemctl try-reload-or-restart "$s.service" >/dev/null 2>&1 || true
   done
@@ -45,6 +63,11 @@ cat > "$ROOT/DEBIAN/postrm" <<'PR'
 #!/bin/sh
 set -e
 # Repository data and /etc/pve storage definitions/secrets are never touched.
+if [ "$1" = purge ] && [ -r /usr/share/debconf/confmodule ]; then
+  . /usr/share/debconf/confmodule
+  db_purge
+  db_stop
+fi
 for s in pvedaemon pveproxy pvestatd pvescheduler; do
   systemctl try-reload-or-restart "$s.service" >/dev/null 2>&1 || true
 done

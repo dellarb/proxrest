@@ -12,9 +12,15 @@ curl -fsSL https://raw.githubusercontent.com/dellarb/proxrest/main/install.sh | 
 
 The installer verifies the latest published package (including betas) and installs it with its dependencies through APT.
 
+When prompted, choose local fleecing storage for VM backups, such as `local-lvm`. The installer shows available space and saves the choice as the default for that node. Choose **Leave unchanged** to skip. Existing defaults are preserved, and unattended installs skip the prompt.
+
 1. Open **Datacenter → Storage → Add → Custom Plugins → Restic**.
 2. Enter your repository path or REST URL and password. Set **Is Mountpoint** for mounted storage. Choose **initialize** for a new repository or **attach** for an existing one.
-3. Use **Datacenter → Backup → Add** to schedule backups. Enable **Fleecing** on local storage for VM backups. Run a backup and test a restore to an unused VMID.
+3. Run **VM → Backup → Backup now** and test a restore to an unused VMID. To schedule backups, use **Datacenter → Backup → Add**, then enable **Fleecing** and select **Fleecing Storage** under **Advanced**.
+
+Clear the **Notes** field in **Backup now** to avoid a warning when Proxmox tries to edit the completed Restic snapshot's metadata.
+
+**Backup now** uses the fleecing default in `/etc/vzdump.conf`. If you skipped the prompt, an administrator can set `fleecing: enabled=1,storage=local-lvm`, replacing `local-lvm` with suitable VM storage. The default applies to all VM backup destinations on that node unless a job specifies its own setting.
 
 ## Advanced installation
 

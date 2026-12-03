@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Offer a node-wide VM backup fleecing storage choice during interactive installation.
+- Release each VM disk's temporary fleecing blocks after Restic successfully saves that disk.
 - Shortened the install guide and consolidated the packaged docs into recovery and repository format guides.
 
 ## 0.1.0~beta3

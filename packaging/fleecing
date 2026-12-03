@@ -1,0 +1,45 @@
+#!/usr/bin/perl
+use strict;
+use warnings;
+
+use PVE::Storage;
+use PVE::Tools;
+
+my $path = '/etc/vzdump.conf';
+my $action = shift // '';
+die "Expected list or configure\n" unless $action eq 'list' || $action eq 'configure';
+
+sub read_config {
+    return -e $path ? PVE::Tools::file_get_contents($path) : '';
+}
+
+exit if read_config() =~ /^[ \t]*fleecing[ \t]*:/m;
+
+my $cfg = PVE::Storage::config();
+my $status = PVE::Storage::storage_info($cfg, 'images');
+my @eligible;
+for my $id (sort keys %$status) {
+    my $s = $status->{$id};
+    next unless $s->{enabled} && $s->{active} && !$s->{shared} && $s->{avail} > 0;
+    my $scfg = $cfg->{ids}->{$id};
+    next unless $s->{type} eq 'lvmthin'
+        || ($s->{type} eq 'zfspool' && $scfg->{sparse})
+        || ($s->{type} eq 'dir' && ($scfg->{preallocation} // 'off') =~ /^(off|metadata)$/);
+    push @eligible, $id;
+}
+
+if ($action eq 'list') {
+    for my $id (@eligible) {
+        printf "%s (%.1f GiB free)\n", $id, $status->{$id}->{avail} / (1024 ** 3);
+    }
+    exit;
+}
+
+my $id = shift // '';
+die "Storage '$id' is no longer eligible for fleecing\n" unless grep { $_ eq $id } @eligible;
+
+my $config = read_config();
+exit if $config =~ /^[ \t]*fleecing[ \t]*:/m;
+$config .= "\n" if length($config) && $config !~ /\n\z/;
+my $mode = -e $path ? ((stat($path))[2] & 0777) : 0644;
+PVE::Tools::file_set_contents($path, $config . "fleecing: enabled=1,storage=$id\n", $mode);

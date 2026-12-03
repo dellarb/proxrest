@@ -14,6 +14,7 @@ use POSIX qw(:sys_wait_h mkfifo);
 use Time::HiRes qw(usleep);
 
 use PVE::INotify;
+use PVE::Storage::Common ();
 use PVE::Tools qw(run_command);
 
 use PVE::Storage::Custom::ResticPlugin::Restic;
@@ -424,6 +425,9 @@ sub backup_vm {
         $self->log('info', "streaming $device ($v->{size} bytes) into restic");
         $self->backup_stream($component, "$device.raw", '<&' . fileno($fh), $v->{size},
             { %$info, extra => { device => $device } });
+        # Restic has published the complete disk, so the export no longer needs its blocks.
+        PVE::Storage::Common::deallocate($fh, 0, $v->{size});
+        $self->log('info', "released fleecing blocks for $device");
     }
     $self->backup_config_components($guest_config, $info->{'firewall-config'});
     $self->commit();

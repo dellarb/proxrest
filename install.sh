@@ -52,7 +52,11 @@ PERL
     chmod 0711 "$workdir"
     chmod 0644 "$package"
     apt-get update </dev/null
-    DEBIAN_FRONTEND=noninteractive apt-get install -y "./$package" </dev/null
+    if [ "${DEBIAN_FRONTEND:-}" != noninteractive ] && ( : </dev/tty ) 2>/dev/null; then
+        apt-get install -y "./$package" </dev/tty
+    else
+        DEBIAN_FRONTEND=noninteractive apt-get install -y "./$package" </dev/null
+    fi
 }
 
 # Start only after the whole installer has arrived when piped to sh.

@@ -54,6 +54,21 @@ case 'truncated-stream-rejected-in-both-modes' => sub {
     }
 };
 
+case 'truncated-vm-disk-keeps-fleecing-blocks' => sub {
+    no warnings 'redefine';
+    my $discards = 0;
+    local *PVE::Storage::Common::deallocate = sub { $discards++ };
+    local *PVE::Storage::Custom::ResticPlugin::Provider::run_restic = sub {
+        return (0, '{"message_type":"summary","snapshot_id":"abc12345","total_bytes_processed":3}', '');
+    };
+    open my $disk, '<', '/dev/null' or die "open /dev/null: $!";
+    my $p = provider('basic');
+    ok(!eval { $p->backup_vm(100, '', { scsi0 => { 'file-handle' => $disk, size => 4 } }, {}); 1 },
+        'rejects an incomplete disk');
+    like($@, qr/byte count mismatch/, 'failure comes from the stream check');
+    is($discards, 0, 'incomplete disk blocks have not been discarded');
+};
+
 case 'incomplete-inventory-cannot-commit' => sub {
     no warnings 'redefine';
     my $published = 0;

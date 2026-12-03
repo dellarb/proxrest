@@ -1,0 +1,9 @@
+Template: pve-restic/fleecing-storage
+Type: select
+Choices-C: -, ${storage_ids}
+Choices: Leave unchanged, ${storage_labels}
+Default: -
+Description: Local storage for VM backup fleecing:
+ Proxmox uses this storage for temporary VM disk data during backups.
+ Selecting a storage sets the default for all VM backup destinations
+ on this node, including Backup now. Individual jobs can override it.
