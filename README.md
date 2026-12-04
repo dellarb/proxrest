@@ -29,14 +29,23 @@ The installer verifies the latest published package (including betas) and instal
 Notes and **Protected** set in Proxmox are stored with the backup and can be changed later from the storage's
 **Backups** view.
 
+## Limitations
+
+**VM backups need fleecing storage.** Proxmox’s external backup API requires temporary storage to preserve the old
+contents of disk blocks the VM overwrites before they’ve been backed up. On thin-provisioned storage, space is
+allocated as needed rather than reserving the full VM disk size up front. Leave headroom for busy VMs and slow
+backups. Non-thin storage can reserve the full disk size up front.
+
+**Container backups and restores are limited to unprivileged containers.** Proxmox’s external backup API doesn’t
+allow privileged containers to be restored from plugin storage, so ProxRest refuses to back them up rather than
+create backups that can’t be restored through Proxmox. Use a standard Proxmox backup destination for privileged
+containers.
+
 ## Advanced
 
 ### Fleecing
 
-VM backups use fleecing by default. The fleecing storage is only a temporary staging area for the duration of a backup:
-it holds the small, changing portion of a running VM's disk — the blocks the VM writes while the backup is read — not a
-copy of the whole disk, and the space is released again once the backup finishes. Pick a storage with free space without
-worrying about guest disk sizes.
+See [Limitations](#limitations) for the fleecing storage requirement and sizing.
 
 During installation ProxRest offers suitable storages (for example `local-lvm`) and saves the chosen one as the
 node-wide default in `/etc/vzdump.conf` as `fleecing: enabled=1,storage=local-lvm`. The question appears only on a node
