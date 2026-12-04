@@ -40,15 +40,24 @@ throughput. Effective speed is guest size divided by wall time and includes fixe
 
 ### Virtual machines
 
-512 MiB disk, 64 MiB changed between runs. Median of three runs, fresh repository each time.
+Median of three runs, fresh repository each time. Both guests are a single incompressible disk, so the figures
+below are the worst case for deduplication and compression.
+
+512 MiB disk, 64 MiB changed between runs.
 
 | Run | Time (local / REST) | Effective speed (local / REST) | Added to repository (dedupe) |
 |---|---:|---:|---:|
 | First backup | 16 s / 18 s | 32 / 28 MiB/s | 512 MiB (0%) |
 | Repeat, nothing changed | 10 s / 9 s | 51 / 57 MiB/s | 0 MiB (100%) |
 | Repeat, 64 MiB changed | 9 s / 10 s | 57 / 51 MiB/s | ~66 MiB (~87%) |
-| Repeat, 1 GiB changed | _pending_ | _pending_ | _pending_ |
-| Repeat, 4 GiB changed | _pending_ | _pending_ | _pending_ |
+
+4 GiB disk, 1 GiB changed between runs.
+
+| Run | Time (local / REST) | Effective speed (local / REST) | Added to repository (dedupe) |
+|---|---:|---:|---:|
+| First backup | 95 s / 106 s | 43 / 39 MiB/s | 4096 MiB (0%) |
+| Repeat, nothing changed | 36 s / 37 s | 114 / 111 MiB/s | 0 MiB (100%) |
+| Repeat, 1 GiB changed | 51 s / 54 s | 80 / 76 MiB/s | ~1026 MiB (~75%) |
 
 ### Containers
 
@@ -64,15 +73,14 @@ throughput. Effective speed is guest size divided by wall time and includes fixe
 | Permissions or xattrs changed | 10.7 s | 22 MiB/s | 2.0 MiB (99.1%) |
 | Small scattered edits | 10.8 s | 21 MiB/s | 13–14 MiB (~94%) |
 | Files renamed or moved | 11.2 s | 21 MiB/s | 10 MiB (~96%) |
-| 1 GiB of files changed | _pending_ | _pending_ | _pending_ |
-| 4 GiB of files changed | _pending_ | _pending_ | _pending_ |
 
 ### What to expect
 
 - Time follows guest size, not change rate. An unchanged guest takes about as long as a lightly changed one.
 - Unchanged data adds nothing to the repository, and changed data adds about its own size.
+- A 1 GiB change on a 4 GiB disk adds about its own size (75% dedupe) and costs roughly 15 s more than an
+  unchanged repeat, so the larger the guest, the smaller the share spent on reading it again.
 - Small scattered edits in containers cost roughly 1 MiB each, more than the bytes edited.
-- Larger changes (1 GiB and up) are being measured; rows marked pending will be filled from a benchmark run.
 
 ## Limitations
 
