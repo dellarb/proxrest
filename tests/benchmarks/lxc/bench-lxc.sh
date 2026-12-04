@@ -4,7 +4,9 @@
 #
 # usage: bench-lxc.sh <storage> [scenario ...]
 #   storage   empty dedicated restic storage (its repository must hold no snapshots when L01 runs)
-#   scenario  any of L01 L02 L02w L03 L04 L05 L06 L07 L08 L09 L10 L11 L12 L13 L14 (default: all in order)
+#   scenario  any of L01 L02 L02w L03 L04 L05 L06 L07 L08 L09 L10 L11 L12 L13 L14 L15 L16 L17
+#             (default: all in order). L15 adds 1 GiB of files, L16 adds 4 GiB, L17 removes both; the
+#             container rootfs must be large enough for the 4 GiB case (see the README).
 #
 # Output: $RESULTS/bench.jsonl (one JSON object per measurement). Payload, sizes and manifests stay on the host.
 # The guest is BCT (9950); clone CLONE (9952) and restore target RCT (9951) are reserved test VMIDs.
@@ -18,7 +20,7 @@ export RESULTS=${RESULTS:-/root/pve-restic-bench/out}
 set +eu
 
 STORE=$1; shift
-SCEN=${*:-L01 L02 L02w L03 L04 L05 L06 L07 L08 L09 L10 L11 L12 L13 L14}
+SCEN=${*:-L01 L02 L02w L03 L04 L05 L06 L07 L08 L09 L10 L11 L12 L13 L14 L15 L16 L17}
 BCT=9950; RCT=9951; CLONE=9952
 OUT=$RESULTS; JSONL=$OUT/bench.jsonl; mkdir -p "$OUT"
 REPO=$(awk -v s="$STORE" '$1=="restic:" && $2==s {f=1; next} /^[^ \t]/ {f=0} f && $1=="restic-repo" {print $2}' /etc/pve/storage.cfg)
@@ -159,6 +161,11 @@ mut_L01()  { make_fixture; }
 mut_L04()  { det 10 "$R/fixture/bench/app/payload-10m.bin" payload-v1; }
 mut_L05()  { det 256 "$R/fixture/bench/app/added-256m.bin" added-incompressible; }
 mut_L06()  { rm -f "$R/fixture/bench/app/added-256m.bin"; }
+# Large-change scenarios for the README's "1 GiB / 4 GiB of files changed" rows. They add files rather than
+# rewrite the base fixture, so the guest rootfs must have room: L15 needs 1 GiB free, L16 needs 4 GiB.
+mut_L15()  { det 1024 "$R/fixture/bench/app/added-1g.bin" added-1g; }
+mut_L16()  { det 4096 "$R/fixture/bench/app/added-4g.bin" added-4g; }
+mut_L17()  { rm -f "$R/fixture/bench/app/added-1g.bin" "$R/fixture/bench/app/added-4g.bin"; }
 mut_L07()  { mkdir -p "$R/fixture/bench/moved/sub"
              mv "$R/fixture/bench/app/compressible.txt" "$R/fixture/bench/moved/sub/renamed.txt"
              mv "$R/fixture/bench/small/d0" "$R/fixture/bench/moved/d0-moved"; }
@@ -184,6 +191,9 @@ run_scn() {
     L03)  pct stop $BCT >/dev/null 2>&1; pct start $BCT >/dev/null && sleep 3; measure_backup $BCT L03 cold ;;
     L04)  mutate_step L04 mut_L04; measure_backup $BCT L04 cold ;;
     L05)  mutate_step L05 mut_L05; measure_backup $BCT L05 cold ;;
+    L15)  mutate_step L15 mut_L15; measure_backup $BCT L15 cold ;;
+    L16)  mutate_step L16 mut_L16; measure_backup $BCT L16 cold ;;
+    L17)  mutate_step L17 mut_L17; measure_backup $BCT L17 cold ;;
     L06)  mutate_step L06 mut_L06; measure_backup $BCT L06 cold ;;
     L07)  mutate_step L07 mut_L07; measure_backup $BCT L07 cold ;;
     L08)  mutate_step L08 mut_L08; measure_backup $BCT L08 cold ;;

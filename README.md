@@ -29,6 +29,51 @@ The installer verifies the latest published package (including betas) and instal
 Notes and **Protected** set in Proxmox are stored with the backup and can be changed later from the storage's
 **Backups** view.
 
+## Performance
+
+ProxRest reads the whole guest on every backup and lets restic deduplicate. A repeat backup takes about as long as
+a full one but adds little or nothing to the repository. Speed depends on guest size and CPU, not on how much
+changed. Dedupe is the share of the guest that did not need storing.
+
+Figures come from a small, shared test host (1 vCPU, about 2 GiB RAM). Treat them as behavior, not guaranteed
+throughput. Effective speed is guest size divided by wall time and includes fixed startup cost.
+
+### Virtual machines
+
+512 MiB disk, 64 MiB changed between runs. Median of three runs, fresh repository each time.
+
+| Run | Time (local / REST) | Effective speed (local / REST) | Added to repository (dedupe) |
+|---|---:|---:|---:|
+| First backup | 16 s / 18 s | 32 / 28 MiB/s | 512 MiB (0%) |
+| Repeat, nothing changed | 10 s / 9 s | 51 / 57 MiB/s | 0 MiB (100%) |
+| Repeat, 64 MiB changed | 9 s / 10 s | 57 / 51 MiB/s | ~66 MiB (~87%) |
+| Repeat, 1 GiB changed | _pending_ | _pending_ | _pending_ |
+| Repeat, 4 GiB changed | _pending_ | _pending_ | _pending_ |
+
+### Containers
+
+262 MiB container, local repository, single run per scenario.
+
+| Change between backups | Time | Effective speed | Added to repository (dedupe) |
+|---|---:|---:|---:|
+| First backup | 13 s | 18 MiB/s | 153 MiB (34%, from compression) |
+| Nothing changed | 10.7 s | 22 MiB/s | 0.3 MiB (99.9%) |
+| One 10 MiB file rewritten | 10.9 s | 21 MiB/s | 11.6 MiB (95%) |
+| 256 MiB file added | 16 s | 30 MiB/s | 259 MiB (47%, new data is incompressible) |
+| File deleted | 11 s | 21 MiB/s | 1.4 MiB (99.4%) |
+| Permissions or xattrs changed | 10.7 s | 22 MiB/s | 2.0 MiB (99.1%) |
+| Small scattered edits | 10.8 s | 21 MiB/s | 13–14 MiB (~94%) |
+| Files renamed or moved | 11.2 s | 21 MiB/s | 10 MiB (~96%) |
+| 1 GiB of files changed | _pending_ | _pending_ | _pending_ |
+| 4 GiB of files changed | _pending_ | _pending_ | _pending_ |
+
+### What to expect
+
+- Time follows guest size, not change rate. An unchanged guest takes about as long as a lightly changed one.
+- Unchanged data adds nothing to the repository, and changed data adds about its own size.
+- Small scattered edits in containers cost roughly 1 MiB each, more than the bytes edited.
+- Larger changes (1 GiB and up) are being measured; rows marked pending will be filled from a benchmark run.
+
 ## Limitations
 
 **VM backups need fleecing storage.** Proxmox’s external backup API requires temporary storage to preserve the old
@@ -67,20 +112,6 @@ Individual jobs can pick their own **Fleecing Storage** under **Advanced**.
   To build on another Debian machine instead, run `packaging/build-deb.sh` from a checkout and copy the resulting
   `.deb` from `build/` to the PVE node.
 - **Upgrade** — Re-run the install command, or install a newer `.deb` over the existing package. Storage definitions and repository data are left in place.
-
-## Releasing
-
-Pushing a tag builds the Debian package and publishes it as a GitHub release. Add the release notes to
-`CHANGELOG.md` first (under `## <version>`, e.g. `## 0.1.0~beta1`); the release build fails without them.
-
-```sh
-git tag v0.1.0-beta1 && git push origin v0.1.0-beta1   # prerelease: builds 0.1.0~beta1
-git tag v0.1.0 && git push origin v0.1.0               # release: builds 0.1.0
-```
-
-A tag `vX.Y.Z-betaN` becomes the Debian version `X.Y.Z~betaN`, so betas sort before `X.Y.Z` in APT. The workflow runs
-the unit suite, builds and verifies `pve-restic.deb`, and attaches it with `SHA256SUMS` and the changelog notes.
-`install.sh` picks the newest published release that has both assets.
 
 ## Acknowledgements
 

@@ -21,7 +21,8 @@ _default = Path(os.environ.get("PROXREST_RESULTS",
 path = Path(sys.argv[1] if len(sys.argv) > 1 else _default / "lxc-benchmark.jsonl")
 rows = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
 
-SCEN_ORDER = ["L01", "L02", "L02w", "L03", "L04", "L05", "L06", "L07", "L08", "L09", "L10", "L11", "L12"]
+SCEN_ORDER = ["L01", "L02", "L02w", "L03", "L04", "L05", "L06", "L07", "L08", "L09", "L10", "L11", "L12",
+              "L15", "L16", "L17"]
 METRICS = ["submitted_bytes", "raw_growth", "disk_growth", "wall_s", "user_s", "sys_s", "peak_rss_kib"]
 
 
