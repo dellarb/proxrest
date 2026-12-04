@@ -59,10 +59,8 @@ calls_of() { awk -v c="\"$2\"" '$2==c{print $1}' "$1.calls" | head -1 | grep . |
 # ---- setup: private local repository, real backups ----
 cleanup
 mkdir -p /mnt/restic-local/valcache
-pvesm add restic "$S" --restic-repo "$REPO" --is_mountpoint /mnt/restic-local --content backup \
-  --namespace pve-dev > "$WORK/add.log" 2>&1 || { cat "$WORK/add.log" >&2; exit 1; }
-printf 'valcache-disposable-password' | pve-restic set-secret "$S" repo >/dev/null
-pve-restic init "$S" > "$WORK/init.log" 2>&1 || { cat "$WORK/init.log" >&2; exit 1; }
+pvesm add restic "$S" --restic-repo "$REPO" --content backup \
+  --restic-password valcache-disposable-password --namespace pve-dev > "$WORK/add.log" 2>&1 || { cat "$WORK/add.log" >&2; exit 1; }
 qm status "$VM_SRC" | grep -qx 'status: stopped' || qm shutdown "$VM_SRC" --timeout 90 >/dev/null
 vzdump "$VM_SRC" --storage "$S" --mode stop --fleecing enabled=1,storage=local-lvm > "$WORK/backup-vm.log" 2>&1 \
   || { echo "VM backup failed" >&2; exit 1; }

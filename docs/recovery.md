@@ -13,7 +13,9 @@ Reconnect external passthrough devices and any bind mounts or other resources ex
 
 ## Check repository health
 
-The **active** indicator reports TCP reachability for REST storage or a successful mount guard for local storage.
+The **active** indicator reports TCP reachability for REST storage. For local storage, ProxRest checks the mount and repository config. If a disk is disconnected, reconnect it at its original mount point before retrying. A backup whose final commit was interrupted may already be listed. Check the **Backups** view before retrying.
+
+Local storage added before automatic protection keeps its explicit **Is Mountpoint** guard. To record its repository identity, confirm the intended filesystem is mounted, then edit the storage in Proxmox and re-enter its repository password. To use a deliberately different repository, remove the storage definition and add it again with the intended filesystem mounted.
 
 - `pve-restic status <storage>` authenticates to the repository and reports `ok`, `absent`, `wrong-password`, `locked`, or `unavailable`.
 - `pve-restic check <storage>` checks the whole repository. Add `--read-data-subset=N%` to verify a sample of the stored data. Use a restore drill to verify that a guest boots.

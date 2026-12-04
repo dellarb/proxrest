@@ -46,7 +46,8 @@ sub log {
 
 sub run_restic {
     my ($self, $args, %opts) = @_;
-    return RS::run($self->{scfg}, $self->{storeid}, $args, %opts);
+    my $backup = $self->{backup};
+    return RS::run($self->{scfg}, $self->{storeid}, $args, %opts, session => $backup && $backup->{session});
 }
 
 sub namespace {
@@ -111,6 +112,7 @@ sub backup_init {
         node => $node,
         extra_tags => $self->extra_tags(),
         components => [],
+        session => RS::check_mount_guard($self->{scfg}, $self->{storeid}),
     };
 
     my $config_class;
@@ -403,6 +405,7 @@ sub commit {
     } else {
         $self->log('info', "recovery point $b->{uuid} committed");
     }
+    RS::recheck_local_session($b->{session}, "while committing the backup");
     $b->{committed} = 1;
     my $total = 0;
     $total += $_->{size} for @{ $b->{components} };
@@ -654,6 +657,7 @@ sub backup_cleanup {
     if ($success) {
         die "backup reported success but no recovery point was committed\n"
             if !$b || !$b->{committed};
+        RS::recheck_local_session($b->{session}, "while finishing the backup");
         $res->{stats} = { 'archive-size' => $b->{total} // 0 };
     } elsif ($b) {
         if (!$b->{commit_published}) {
@@ -749,6 +753,7 @@ sub start_mount {
     my ($self, $p) = @_;
     return $self->{mount} if $self->{mount};
 
+    my ($raw_env, $session) = RS::restic_env($self->{scfg}, $self->{storeid});
     make_path($RUNDIR, { mode => 0711 });
     # private parent (0700, root): with allow_other the FUSE mount must not be
     # reachable by other local users; PVE's userns tar only reads via an
@@ -764,7 +769,6 @@ sub start_mount {
     chmod(0700, $priv);
     mkdir($mnt, 0700) or die "mkdir $mnt: $!\n";
 
-    my ($raw_env, $anchor) = RS::restic_env($self->{scfg}, $self->{storeid});
     my $env = RS::untaint_env($raw_env);
     my @snapids = map { $_->{id} } values %{ $p->{components} };
 
@@ -783,7 +787,7 @@ sub start_mount {
         };
         POSIX::_exit(255);
     }
-    $self->{mount} = { pid => $pid, dir => $mnt, priv => $priv, anchor => $anchor };
+    $self->{mount} = { pid => $pid, dir => $mnt, priv => $priv, session => $session };
 
     my $end = time() + 120;
     while (time() < $end) {
@@ -800,6 +804,11 @@ sub start_mount {
         $self->stop_mount();
         die "restic mount did not expose the recovery point in time\n";
     }
+    eval { RS::recheck_local_session($session, "while opening the restore"); 1 } or do {
+        my $error = $@;
+        $self->stop_mount();
+        die $error;
+    };
     return $self->{mount};
 }
 
@@ -816,6 +825,7 @@ sub stop_mount {
 sub component_path {
     my ($self, $c) = @_;
     my $m = $self->{mount} or die "not mounted\n";
+    RS::recheck_local_session($m->{session}, "during restore");
     my ($short) = ($c->{snapshot_id} // '') =~ m/^([0-9a-f]{8})/ or die "bad snapshot id\n";
     my ($file) = ($c->{file} // '') =~ m!^(/[A-Za-z0-9][A-Za-z0-9._-]{0,127})$! or die "bad component path\n";
     my ($dir) = $m->{dir} =~ m!^(/run/pve-restic/mnt-[0-9]+-[0-9a-f]{8}/m)$! or die "bad mount dir\n";

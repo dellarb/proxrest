@@ -115,8 +115,8 @@ sub inline_plugin {
     # installed package is used directly instead of the helpers below
     my $text = join('', @lines);
     my $body = '';
-    for my $name (qw(check_settings effective_config apply_tls_trust check_tls_trust export_recovery
-        on_add_hook on_update_hook)) {
+    for my $name (qw(check_settings apply_tls_trust check_tls_trust export_recovery
+        on_add_hook on_update_hook_full)) {
         my ($sub) = $text =~ /^(sub \Q$name\E \{.*?^\}\n)/ms or die "cannot extract sub $name";
         $body .= $sub;
     }
@@ -155,9 +155,7 @@ EOP
 
 sub create_storage { return $PLUGIN_NAME->create_storage('test', $_[0], %{ $_[1] // {} }) }
 
-# PVE's storage update path (PVE::API2::Storage::Config::update): check_config() keeps only the
-# changed options, PVE::Storage::Plugin::on_update_hook_full hands the plugin's on_update_hook those
-# changed options, and the plugin must reconstruct the effective configuration from them.
+# The native update hook receives the stored section and the changed options separately.
 sub update_storage {
     my ($stored, $changed, $sensitive) = @_;
     # the stored section, as PVE has persisted it when the hook runs (under the storage lock)

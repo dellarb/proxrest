@@ -34,6 +34,7 @@ sub plugindata {
         features => { 'backup-provider' => 1 },
         meta => { 'display-name' => 'ProxRest- Backup to Restic' },
         'sensitive-properties' => { password => 1, 'restic-password' => 1 },
+        'hidden-properties' => { 'restic-local-binding' => 1 },
         'advanced-properties' => {
             'restic-verify' => 1, 'restic-compression' => 1, 'restic-fingerprint' => 1, 'restic-extra-tags' => 1,
             'restic-list-namespace' => 1,
@@ -46,9 +47,15 @@ sub properties {
     return {
         'restic-repo' => {
             title => "Repository URL or path",
-            description => "HTTP(S) repository URL or an absolute path on a mounted filesystem."
-                . " If no repository exists at this location, ProxRest will create one.",
+            description => "HTTP(S) repository URL or an absolute local path."
+                . " If no repository exists at this location, ProxRest will create one."
+                . " A local repository on the root filesystem shares space with the host system.",
             type => 'string',
+        },
+        'restic-local-binding' => {
+            description => "Automatically recorded local repository mount and identity.",
+            type => 'string',
+            optional => 1,
         },
         'restic-password' => {
             title => "Repository password",
@@ -97,6 +104,7 @@ sub properties {
 sub options {
     return {
         'restic-repo' => { fixed => 1 },
+        'restic-local-binding' => { optional => 1, fixed => 1 },
         'restic-password' => { optional => 1 },
         'restic-append-only' => { optional => 1 },
         'restic-verify' => { optional => 1 },
@@ -182,18 +190,19 @@ sub on_add_hook {
     $scfg->{'restic-repo'} = "rest:$scfg->{'restic-repo'}"
         if ($scfg->{'restic-repo'} // '') =~ m!^https?://!;
     RS::repo_location($scfg); # validates, rejects embedded credentials
-    if (!RS::is_rest($scfg)) {
-        die "local restic repository requires a mount guard: set Is Mountpoint under Advanced\n"
-            if !RS::mount_guard_path($scfg);
-    }
+    die "restic-local-binding is managed automatically\n" if exists($scfg->{'restic-local-binding'});
+    die "repository password is required for automatic local mount protection\n"
+        if !RS::is_rest($scfg) && !length($param{'restic-password'} // '') && !RS::mount_guard_path($scfg);
     if (!defined($scfg->{namespace})) {
         $scfg->{namespace} = PVE::INotify::nodename();
     }
     check_settings($scfg);
     apply_tls_trust($storeid, $scfg, 1);
     check_tls_trust($storeid, $scfg);
-    RS::setup_repository($scfg, $storeid, $param{'restic-password'}, $param{password})
-        if length($param{'restic-password'} // '');
+    if (length($param{'restic-password'} // '')) {
+        my $binding = RS::setup_repository($scfg, $storeid, $param{'restic-password'}, $param{password});
+        $scfg->{'restic-local-binding'} = $binding if !RS::is_rest($scfg);
+    }
 
     RS::set_secret($storeid, 'restic-pw', $param{'restic-password'})
         if defined($param{'restic-password'});
@@ -201,30 +210,26 @@ sub on_add_hook {
     return;
 }
 
-# PVE's on_update_hook_full hands on_update_hook the *changed* options as the base configuration
-# (PVE 9.3.1: on_update_hook($storeid, $update, %sensitive)), and the storage_config it reads for
-# the full section is section-local in practice. The effective configuration is therefore rebuilt
-# from the cluster configuration (the hook runs under the storage lock) with the changed options
-# merged on top and deleted options dropped. TLS trust and settings are checked on that result,
-# never on a fragment: a lone 'restic-fingerprint' is not a repository.
-sub effective_config {
-    my ($stored, $changed, $delete) = @_;
-    my $eff = { %{ $stored // {} }, %{ $changed // {} } };
-    delete $eff->{$_} for @{ $delete // [] };
-    return $eff;
-}
-
-sub on_update_hook {
-    my ($class, $storeid, $scfg, %param) = @_;
-    # The update hook runs under PVE's storage configuration lock; read the stored section and merge
-    # the change onto it (a plain local update must not depend on network access).
-    my $stored = eval { PVE::Storage::storage_config(PVE::Storage::config(), $storeid, 1) } // $scfg;
-    # PVE 9.3.1 passes the changed options as the base $scfg of this call; an explicit 'update'
-    # key (other/future harnesses) takes precedence when present.
-    my $changed = ref($param{update}) eq 'HASH' ? $param{update} : $scfg;
-    my $effective = effective_config($stored, $changed, $param{delete});
-    my %secrets = ref($param{sensitive}) eq 'HASH' ? %{ $param{sensitive} } : %param;
+# The native API calls this hook under the storage configuration lock, then writes the
+# same storage section after applying the updates and deletions.
+sub on_update_hook_full {
+    my ($class, $storeid, $stored, $changed, $delete, $secrets) = @_;
+    die "restic-local-binding is managed automatically\n"
+        if exists($changed->{'restic-local-binding'}) || grep { $_ eq 'restic-local-binding' } @{ $delete // [] };
+    my $effective = { %$stored, %$changed };
+    delete $effective->{$_} for @{ $delete // [] };
     check_settings($effective);
+    if (!RS::is_rest($effective)) {
+        my ($mount) = RS::local_binding($stored, $storeid);
+        my $guard = RS::mount_guard_path($effective);
+        die "explicit mount guard must contain the recorded repository mount\n"
+            if defined($mount) && defined($guard) && $mount ne $guard && !RS::below_path($mount, $guard);
+        if (!defined($mount) && length($secrets->{'restic-password'} // '')) {
+            die "an explicit mount guard is required to enroll an existing local repository\n" if !defined($guard);
+            my $binding = RS::setup_repository($effective, $storeid, $secrets->{'restic-password'}, undef, 1);
+            $stored->{'restic-local-binding'} = $binding;
+        }
+    }
     # Trust material first: a fingerprint change is verified against the endpoint and refused
     # (never silently accepted) when the presented certificate does not match, which keeps the
     # previous pin. If this fails for a network reason, the edit still succeeds (an unreachable
@@ -240,9 +245,9 @@ sub on_update_hook {
         warn "pve-restic: $storeid: " . ($refused =~ s/\s+\z//r)
             . " (saved; the certificate is re-verified on activation)\n";
     }
-    RS::set_secret($storeid, 'restic-pw', $secrets{'restic-password'})
-        if exists($secrets{'restic-password'});
-    RS::set_secret($storeid, 'rest-pw', $secrets{password}) if exists($secrets{password});
+    RS::set_secret($storeid, 'restic-pw', $secrets->{'restic-password'})
+        if exists($secrets->{'restic-password'});
+    RS::set_secret($storeid, 'rest-pw', $secrets->{password}) if exists($secrets->{password});
     return;
 }
 
@@ -651,9 +656,9 @@ sub deactivate_volume { return 1 }
 sub status {
     my ($class, $storeid, $scfg, $cache) = @_;
     if (!RS::is_rest($scfg)) {
-        my $ok = eval { RS::check_mount_guard($scfg, $storeid); 1 };
-        return (0, 0, 0, 0) if !$ok;
-        my $res = PVE::Tools::df(RS::mount_guard_path($scfg), 2);
+        my $session = eval { RS::check_mount_guard($scfg, $storeid) };
+        return (0, 0, 0, 0) if !$session;
+        my $res = PVE::Tools::df(RS::fd_path($session->{anchor}), 2);
         return ($res->{total}, $res->{avail}, $res->{used}, 1);
     }
     # REST: no portable capacity query; report reachability only

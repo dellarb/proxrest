@@ -8,6 +8,7 @@ use strict;
 use warnings;
 
 use Errno qw(ENOENT);
+use Digest::SHA qw(sha256_hex);
 use Fcntl qw(:DEFAULT :mode);
 use File::Temp;
 use JSON;
@@ -201,48 +202,185 @@ sub certificate_fingerprint {
 
 # ---------- local mount guard ----------
 
-sub mountpoints {
-    my %mp;
+sub mount_paths {
+    my %paths;
     open(my $fh, '<', '/proc/self/mountinfo') or die "cannot read mountinfo: $!\n";
     while (my $line = <$fh>) {
-        my @f = split(/ /, $line);
-        my $p = $f[4];
-        $p =~ s/\\([0-7]{3})/chr(oct($1))/ge;
-        $mp{$p} = $f[0];
+        my ($id, undef, undef, undef, $path) = split(/ /, $line);
+        $path =~ s/\\([0-7]{3})/chr(oct($1))/ge;
+        $paths{$id} = $path;
     }
     close($fh);
-    return \%mp;
+    return \%paths;
+}
+
+sub mountpoints {
+    my $paths = mount_paths();
+    return { map { $paths->{$_} => $_ } keys %$paths };
+}
+
+sub local_path {
+    my ($path) = @_;
+    return '/' . join('/', grep { length && $_ ne '.' } split m!/!, $path);
 }
 
 sub mount_guard_path {
     my ($scfg) = @_;
     my $mp = $scfg->{is_mountpoint};
     return undef if !defined($mp) || $mp =~ m/^(no|0|off)$/i;
-    return $scfg->{'restic-repo'} if $mp =~ m/^(yes|1|on)$/i;
-    return $mp;
+    return local_path(repo_location($scfg)) if $mp =~ m/^(yes|1|on)$/i;
+    die "invalid explicit repository mount point\n" if $mp !~ m!^/! || $mp =~ m!/[.][.](/|$)!;
+    return local_path($mp);
 }
 
-# Fail closed: a local repository must live below a verified mount point and
-# the repository config must be visible.
+sub below_path {
+    my ($path, $parent) = @_;
+    return $path ne $parent && ($parent eq '/' || index($path, "$parent/") == 0);
+}
+
+sub handle_mount_id {
+    my ($handle) = @_;
+    my $fd = fileno($handle);
+    open(my $info, '<', "/proc/self/fdinfo/$fd") or die "cannot read repository mount handle: $!\n";
+    while (my $line = <$info>) {
+        return $1 if $line =~ /^mnt_id:\s+(\d+)$/;
+    }
+    die "repository handle has no mount ID\n";
+}
+
+sub fd_path {
+    return "/proc/$$/fd/" . fileno($_[0]);
+}
+
+sub local_binding {
+    my ($scfg, $storeid) = @_;
+    return if !exists $scfg->{'restic-local-binding'};
+    my $binding = eval { decode_json($scfg->{'restic-local-binding'}) };
+    die "$storeid: invalid local repository binding\n"
+        if ref($binding) ne 'ARRAY' || @$binding != 3
+        || grep { !defined($_) || ref($_) } @$binding;
+    die "$storeid: invalid local repository binding\n"
+        if $binding->[0] !~ m!^/! || $binding->[1] !~ /\A[0-9a-f]{64}\z/
+        || $binding->[2] !~ /\A[0-9a-f]{64}\z/;
+    return @$binding;
+}
+
+sub check_repository_mount {
+    my ($handle, $repo, $expected, $storeid) = @_;
+    my $id = handle_mount_id($handle);
+    my $mounts = mount_paths();
+    my $mp = $mounts->{$id};
+    die "$storeid: repository mount changed or is not mounted\n" if !defined($mp);
+    die "$storeid: expected mount point '$expected', repository is on '$mp'\n"
+        if defined($expected) && $expected ne $mp;
+    die "$storeid: repository is outside its mount point '$mp'\n"
+        if $repo ne $mp && !below_path($repo, $mp);
+    die "$storeid: unexpected mount below repository '$repo'\n"
+        if grep { below_path($_, $repo) } values %$mounts;
+    return ($mp, $id);
+}
+
+# Walk from an open root so neither a symlink nor a parent rename can redirect a lookup.
+sub open_repository {
+    my ($repo, $expected, $storeid, $create, $guard) = @_;
+    die "$storeid: repository is outside the explicit mount point '$guard'\n"
+        if defined($guard) && $repo ne $guard && !below_path($repo, $guard);
+    sysopen(my $handle, '/', O_RDONLY | O_DIRECTORY) or die "cannot open /: $!\n";
+    my $path_walked = '';
+    my $guard_id = defined($guard) && $guard eq '/' ? handle_mount_id($handle) : undef;
+    my $created_on;
+    for my $dir (grep { length } split m!/!, $repo) {
+        my $path = fd_path($handle) . "/$dir";
+        my $next;
+        if (!sysopen($next, $path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)) {
+            die "$storeid: cannot open local repository directory '$repo': $!\n"
+                if !$create || $! != ENOENT;
+            die "$storeid: explicit mount point '$guard' is not mounted\n"
+                if defined($guard) && !defined($guard_id);
+            my (undef, $id) = check_repository_mount($handle, $repo, $expected, $storeid);
+            $created_on //= $id;
+            die "$storeid: repository mount changed during setup\n" if $created_on ne $id;
+            mkdir(untaint($path), 0700) or die "$storeid: cannot create '$repo': $!\n";
+            sysopen($next, $path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+                or die "$storeid: cannot open new repository directory '$repo': $!\n";
+        }
+        $handle = $next;
+        $path_walked .= "/$dir";
+        if (defined($guard) && $path_walked eq $guard) {
+            $guard_id = handle_mount_id($handle);
+            die "$storeid: explicit mount point '$guard' is not mounted\n"
+                if (mount_paths()->{$guard_id} // '') ne $guard;
+        }
+    }
+    my ($mp, $id) = check_repository_mount($handle, $repo, $expected, $storeid);
+    die "$storeid: repository mount changed during setup\n"
+        if defined($created_on) && $created_on ne $id;
+    return ($handle, $mp, $id, $guard_id);
+}
+
+sub config_fingerprint {
+    my ($session, $allow_missing) = @_;
+    my $storeid = $session->{storeid};
+    my $path = fd_path($session->{anchor}) . '/config';
+    if (!sysopen(my $fh, $path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)) {
+        return undef if $allow_missing && $! == ENOENT;
+        die "$storeid: cannot read local repository config: $!\n";
+    } else {
+        die "$storeid: invalid local repository config file\n"
+            if !-f $fh || handle_mount_id($fh) ne $session->{id};
+        my $n = read($fh, my $data, 65537);
+        die "$storeid: invalid local repository config size\n" if !$n || $n > 65536 || !eof($fh);
+        return sha256_hex($data);
+    }
+}
+
+sub check_fingerprint {
+    my ($session) = @_;
+    my $seen = config_fingerprint($session);
+    die "$session->{storeid}: local repository config does not match the expected repository\n"
+        if defined($session->{fingerprint}) && $seen ne $session->{fingerprint};
+}
+
+sub local_session {
+    my ($scfg, $storeid, %opts) = @_;
+    my $repo = local_path(repo_location($scfg));
+    my ($expected, undef, $fingerprint) = local_binding($scfg, $storeid);
+    my $legacy = mount_guard_path($scfg);
+    die "$storeid: local repository has no recorded mount or explicit mount guard\n"
+        if !defined($expected) && !$legacy && !$opts{setup};
+    my ($anchor, $mount, $id, $guard_id) = open_repository($repo, $expected, $storeid, $opts{create}, $legacy);
+    my $session = { anchor => $anchor, repo => $repo, mount => $mount, id => $id,
+        guard => $legacy, guard_id => $guard_id, fingerprint => $fingerprint, storeid => $storeid };
+    check_fingerprint($session) if !$opts{setup} || defined($fingerprint);
+    return $session;
+}
+
+sub recheck_local_session {
+    my ($session, $when, $setup) = @_;
+    return if !$session;
+    my $storeid = $session->{storeid};
+    my $ok = eval {
+        my ($current, undef, $id, $guard_id) =
+            open_repository($session->{repo}, $session->{mount}, $storeid, 0, $session->{guard});
+        my @old = stat($session->{anchor});
+        my @new = stat($current);
+        @old && @new && $id eq $session->{id} && $old[0] == $new[0] && $old[1] == $new[1]
+            && ($guard_id // '') eq ($session->{guard_id} // '');
+    };
+    die "$storeid: repository mount changed $when" . ($@ ? ": $@" : "\n") if !$ok;
+    check_fingerprint($session) if !$setup || defined($session->{fingerprint});
+}
+
 sub check_mount_guard {
     my ($scfg, $storeid) = @_;
     return if is_rest($scfg);
-    my $repo = repo_location($scfg);
-    my $mp = mount_guard_path($scfg)
-        or die "$storeid: local restic repository requires 'is_mountpoint' (mount guard)\n";
-    $mp =~ s!/+$!! if $mp ne '/';
-    die "$storeid: mount guard '$mp' must not be '/'\n" if $mp eq '/';
-    die "$storeid: repository '$repo' is not below mount point '$mp'\n"
-        if $repo ne $mp && index($repo, "$mp/") != 0;
-    my $mount_id = mountpoints()->{$mp}
-        or die "$storeid: expected mount point '$mp' is not mounted - refusing to touch repository\n";
-    return ($mp, $mount_id);
+    return local_session($scfg, $storeid);
 }
 
 # ---------- restic invocation ----------
 
 sub restic_env {
-    my ($scfg, $storeid, $credentials) = @_;
+    my ($scfg, $storeid, $credentials, $session) = @_;
 
     my $pwfile = $credentials ? $credentials->{file} : secret_path($storeid, 'restic-pw');
     die "$storeid: restic repository password not configured\n" if !-f $pwfile;
@@ -267,25 +405,9 @@ sub restic_env {
         return ($env);
     }
 
-    # Pin the mount so a lazy unmount cannot redirect any subsequent open to
-    # the directory on the root filesystem. Keep the handle for the command.
-    my ($mp, $mount_id) = check_mount_guard($scfg, $storeid);
-    sysopen(my $anchor, $mp, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
-        or die "$storeid: cannot open mount point '$mp': $!\n";
-    my $fd = fileno($anchor);
-    open(my $info, '<', "/proc/self/fdinfo/$fd") or die "cannot read mount handle: $!\n";
-    my ($opened_id) = map { /^mnt_id:\s+(\d+)$/ ? $1 : () } <$info>;
-    close($info);
-    die "$storeid: repository mount changed while opening '$mp'\n"
-        if ($opened_id // '') ne $mount_id;
-
-    my $path = "/proc/$$/fd/$fd";
-    for my $dir (grep { length } split m!/!, substr($env->{RESTIC_REPOSITORY}, length($mp))) {
-        $path .= "/$dir";
-        die "$storeid: symbolic link in local repository path\n" if -l $path;
-    }
-    $env->{RESTIC_REPOSITORY} = $path;
-    return ($env, $anchor, $mp, $mount_id);
+    $session //= local_session($scfg, $storeid);
+    $env->{RESTIC_REPOSITORY} = fd_path($session->{anchor});
+    return ($env, $session);
 }
 
 # vzdump/pvedaemon run with taint checks; every value passed to exec has been
@@ -317,8 +439,9 @@ sub redact {
 sub run {
     my ($scfg, $storeid, $args, %opts) = @_;
 
-    my ($raw_env, $anchor, $mountpoint, $mount_id) = restic_env($scfg, $storeid, $opts{credentials});
-    if ($opts{require_empty_local} && defined($mountpoint)) {
+    my ($raw_env, $session) = restic_env($scfg, $storeid, $opts{credentials}, $opts{session});
+    recheck_local_session($session, "before running restic", $opts{setup_session});
+    if ($opts{require_empty_local} && $session) {
         # Use the same pinned path that restic will initialize.
         if (opendir(my $dir, $raw_env->{RESTIC_REPOSITORY})) {
             local $! = 0;
@@ -366,8 +489,7 @@ sub run {
             die "restic $args->[0] failed: " . redact($e);
         }
     }
-    die "$storeid: repository mount changed while running restic\n"
-        if defined($mountpoint) && (mountpoints()->{$mountpoint} // '') ne $mount_id;
+    recheck_local_session($session, "while running restic", $opts{setup_session});
     # exit 11: name the holders so the operator can see what blocks the repository
     $err .= lock_summary($scfg, $storeid) if $code == 11 && !$opts{noerr} && $args->[0] ne 'unlock';
     if ($code != 0 && !$opts{noerr}) {
@@ -501,19 +623,23 @@ sub probe {
 # PVE's storage-create hook runs under the storage configuration lock. Use
 # temporary credentials and bound network operations before saving anything.
 sub setup_repository {
-    my ($scfg, $storeid, $repo_pw, $rest_pw) = @_;
+    my ($scfg, $storeid, $repo_pw, $rest_pw, $attach_only) = @_;
     die "repository password is required\n" if !defined($repo_pw) || $repo_pw eq '';
     die "passwords must not contain newlines or NUL bytes\n"
         if $repo_pw =~ /[\r\n\0]/ || ($rest_pw // '') =~ /[\r\n\0]/;
     die "REST username and password are both required for authentication\n"
         if is_rest($scfg) && !!length($scfg->{username} // '') != !!length($rest_pw // '');
-    check_mount_guard($scfg, $storeid);
 
     my $tmp = File::Temp->new(TMPDIR => 1, TEMPLATE => 'pve-restic-XXXXXX');
     print {$tmp} "$repo_pw\n" or die "could not write temporary repository password\n";
     close($tmp) or die "could not close temporary repository password\n";
 
     my %opts = (timeout => 8, credentials => { file => $tmp->filename, rest => $rest_pw });
+    if (!is_rest($scfg)) {
+        my $session = local_session($scfg, $storeid, setup => 1, create => !$attach_only);
+        return setup_local_repository($scfg, $storeid, $session, \%opts, $attach_only);
+    }
+
     my ($state) = probe($scfg, $storeid, %opts);
     return if $state eq 'ok';
     die "The Restic repository password is incorrect.\n" if $state eq 'wrong-password';
@@ -523,9 +649,46 @@ sub setup_repository {
     die "Could not initialize the Restic repository. Check that the destination is empty and writable.\n" if $@;
 }
 
+# Use one pinned directory for the entire local setup. Fingerprint the same bytes
+# before and after authentication so the stored ID and fingerprint describe one config.
+sub setup_local_repository {
+    my ($scfg, $storeid, $session, $opts, $attach_only, $init_only) = @_;
+    my %run_opts = (%$opts, session => $session, setup_session => 1);
+    my $fingerprint = config_fingerprint($session, 1);
+    my ($code, $out) = run($scfg, $storeid, ['cat', 'config', '--no-lock'], %run_opts, noerr => 1);
+    die "The Restic repository password is incorrect.\n" if $code == 12;
+    if ($code == 10 && !defined($fingerprint) && !$attach_only) {
+        warn "pve-restic: $storeid: backups on the root filesystem share space with the host system\n"
+            if $session->{mount} eq '/';
+        eval { run($scfg, $storeid, ['init', '--no-cache'], %run_opts, require_empty_local => 1) };
+        if (my $error = $@) {
+            die "Could not initialize the Restic repository. Check that the destination is empty and writable. $error";
+        }
+        $fingerprint = config_fingerprint($session);
+        (undef, $out) = run($scfg, $storeid, ['cat', 'config', '--no-lock'], %run_opts);
+    } elsif ($code != 0 || !defined($fingerprint)) {
+        die "$storeid: could not open existing local Restic repository\n";
+    } elsif ($init_only) {
+        die "refusing to initialize: repository already exists\n";
+    }
+    my $id = config_id($out) // die "$storeid: invalid Restic repository ID\n";
+    $session->{fingerprint} = $fingerprint;
+    recheck_local_session($session, 'during setup');
+    return encode_json([$session->{mount}, $id, $fingerprint]);
+}
+
 # Explicit repository initialization. Refuses if anything already answers.
 sub init_repo {
     my ($scfg, $storeid) = @_;
+    if (!is_rest($scfg)) {
+        die "$storeid: refusing to initialize an enrolled repository\n"
+            if exists($scfg->{'restic-local-binding'});
+        die "$storeid: repository requires an explicit mount guard\n" if !mount_guard_path($scfg);
+        my $session = local_session($scfg, $storeid, setup => 1, create => 1);
+        setup_local_repository($scfg, $storeid, $session, { timeout => 60 }, 0, 1);
+        return;
+    }
+
     my ($state, $detail) = probe($scfg, $storeid);
     die "refusing to initialize: repository already exists\n" if $state eq 'ok';
     die "refusing to initialize: wrong password for existing repository\n"
@@ -902,7 +1065,16 @@ my $CACHE_ENTRY_MAX = 65536;
 # Restic repository ID (`restic cat config`), undef when it cannot be read.
 sub repo_identity {
     my ($scfg, $storeid) = @_;
+    if (!is_rest($scfg) && exists($scfg->{'restic-local-binding'})) {
+        my $session = eval { local_session($scfg, $storeid) } or return undef;
+        return (local_binding($scfg, $storeid))[1];
+    }
     my $out = eval { run($scfg, $storeid, ['cat', 'config', '--no-lock'], timeout => 120) };
+    return config_id($out);
+}
+
+sub config_id {
+    my ($out) = @_;
     my $c = defined($out) ? eval { decode_json($out) } : undef;
     return (ref($c) eq 'HASH' && !ref($c->{id}) && ($c->{id} // '') =~ /\A([0-9a-f]{64})\z/) ? $1 : undef;
 }
@@ -1102,8 +1274,8 @@ sub catalogue_mount_open {
     my $self = bless { priv => $priv, mnt => $mnt, collide => { map { $_ => 1 } grep { $by_short{$_} > 1 } keys %by_short } },
         'PVE::Storage::Custom::ResticPlugin::Restic::CatalogueMount';
     my $ok = eval {
-        my ($raw_env, $anchor) = restic_env($scfg, $storeid);
-        $self->{anchor} = $anchor;
+        my ($raw_env, $session) = restic_env($scfg, $storeid);
+        $self->{session} = $session;
         my $env = untaint_env($raw_env);
         my @read_opts = read_options($scfg);
         my $pid = fork() // die "fork failed: $!\n";
@@ -1143,6 +1315,7 @@ sub catalogue_mount_open {
             die "restic mount did not expose the snapshots in time\n" if time() > $end;
             usleep(50_000);
         }
+        recheck_local_session($session, "while opening the catalogue");
         1;
     };
     if (!$ok) {
@@ -1259,7 +1432,7 @@ sub close {
         remove_tree($priv) if defined($priv) && $priv =~ m!\A/run/pve-restic/cat-[0-9]+-[0-9]+\z!
             && !PVE::Storage::Custom::ResticPlugin::Restic::mountpoints()->{$mnt};
     };
-    delete $self->{anchor};
+    delete $self->{session};
 }
 
 package PVE::Storage::Custom::ResticPlugin::Restic;
@@ -1341,6 +1514,7 @@ sub recovery_points {
                 1;
             } or $metadata_error //= $p->{uuid};
         }
+        recheck_local_session($session->{session}, "while reading the catalogue") if $session;
         1;
     };
     my $fatal = $@;

@@ -52,7 +52,7 @@ assert_grep -E 'Unpacking pve-restic .* over' "$WORK/upgrade.log" || { echo "apt
 daemons_ok
 same_state upgraded
 grep -qx "restic: $S" /etc/pve/storage.cfg || { echo "storage definition lost" >&2; exit 1; }
-[ -s /usr/share/doc/pve-restic/recovery.md ] && [ -s /usr/share/doc/pve-restic/security.md ] || { echo "operator documentation not installed" >&2; exit 1; }
+[ -s /usr/share/doc/pve-restic/docs/recovery.md ] && [ -s /usr/share/doc/pve-restic/docs/repository-format.md ] || { echo "operator documentation not installed" >&2; exit 1; }
 
 dpkg -r pve-restic > "$WORK/remove.log" 2>&1
 [ ! -e /usr/sbin/pve-restic ] || { echo "binary survived removal" >&2; exit 1; }

@@ -125,12 +125,11 @@ seed_points() {
 
 add_storage() {
   local kind=$1 dir=${2:-}
-  local repo opts=()
+  local repo
   if [ "$kind" = local ]; then
     dir=/mnt/restic-local/catalogue/$RUN_TAG
     rm -rf /mnt/restic-local/catalogue
     mkdir -p "$dir"; repo=$dir/repo
-    opts=(--is_mountpoint /mnt/restic-local)
   else
     dir=/var/tmp/catalogue-rest/$RUN_TAG
     rm -rf /var/tmp/catalogue-rest
@@ -144,11 +143,10 @@ add_storage() {
     fi
     repo=rest:http://127.0.0.1:$PORT/repo
   fi
-  pvesm add restic "$BENCH_STORE" --restic-repo "$repo" --content backup "${opts[@]}" > "$OUT/add-$RUN_TAG.log" 2>&1 \
-    || fail "cannot add the benchmark storage; see add-$RUN_TAG.log"
   [ -s "$FIXD/pw" ] || cat /proc/sys/kernel/random/uuid > "$FIXD/pw"
-  pve-restic set-secret "$BENCH_STORE" repo < "$FIXD/pw" >/dev/null || fail "cannot set the repository secret"
-  pve-restic init "$BENCH_STORE" > "$OUT/init-$RUN_TAG.log" 2>&1 || fail "cannot initialize the repository"
+  pvesm add restic "$BENCH_STORE" --restic-repo "$repo" --content backup \
+    --restic-password "$(cat "$FIXD/pw")" > "$OUT/add-$RUN_TAG.log" 2>&1 \
+    || fail "cannot add the benchmark storage; see add-$RUN_TAG.log"
 }
 
 drop_storage() {

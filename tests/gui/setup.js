@@ -26,9 +26,6 @@ async function main() {
     await wizard.getByText('ProxRest- Backup to Restic', { exact: true }).click();
     await button('Next').click();
     await field('restic-repo').waitFor();
-    if (!(await field('is_mountpoint').isVisible())) {
-      await wizard.getByText('Advanced', { exact: true }).click();
-    }
   }
 
   async function submit(error) {
@@ -69,6 +66,7 @@ async function main() {
       await wizard.getByText(/^HTTP username/).waitFor();
       await wizard.getByText(/^HTTP password/).waitFor();
       assert.equal(await field('restic-setup').count(), 0);
+      assert.equal(await field('restic-local-binding').count(), 0);
       assert.equal(await field('namespace').getAttribute('placeholder'), TEST_NODE);
       if (SCREENSHOTS) await page.screenshot({ path: SCREENSHOTS + '/restic-native-add.png' });
 
@@ -76,7 +74,6 @@ async function main() {
       const repo = TEST_MOUNT + '/' + TEST_ID;
       await field('storage').fill(TEST_ID);
       await field('restic-repo').fill(repo);
-      await field('is_mountpoint').fill(TEST_MOUNT);
       await field('restic-password').fill(password);
       await submit();
       const response = await storage(TEST_ID);
@@ -85,26 +82,39 @@ async function main() {
       assert.equal(config['restic-repo'], repo);
       assert.equal(config['restic-password'], undefined);
       assert.equal(config.namespace, TEST_NODE);
+      assert.equal(config.is_mountpoint, undefined);
+      assert.equal(JSON.parse(config['restic-local-binding'])[0], TEST_MOUNT);
 
       await openRestic();
       await field('storage').fill(TEST_ID + '-attach');
       await field('restic-repo').fill(repo);
-      await field('is_mountpoint').fill(TEST_MOUNT);
       await field('restic-password').fill('wrong-password');
       await submit('The Restic repository password is incorrect');
       assert.equal((await storage(TEST_ID + '-attach')).ok(), false);
       await field('restic-password').fill(password);
       await submit();
-      assert.ok((await storage(TEST_ID + '-attach')).ok());
+      const attached = await storage(TEST_ID + '-attach');
+      assert.ok(attached.ok());
+      assert.equal((await attached.json()).data['restic-local-binding'], config['restic-local-binding']);
 
       await openRestic();
       await field('storage').fill(TEST_ID + '-nonempty');
       await field('restic-repo').fill(repo + '/keys');
-      await field('is_mountpoint').fill(TEST_MOUNT);
       await field('restic-password').fill(password);
       await submit('Check that the destination is empty and writable');
       assert.equal((await storage(TEST_ID + '-nonempty')).ok(), false);
       await wizard.locator('.x-tool-close').click();
+
+      await openRestic();
+      await field('storage').fill(TEST_ID + '-root');
+      await field('restic-repo').fill('/var/lib/' + TEST_ID);
+      await field('restic-password').fill(password);
+      const pathTip = wizard.locator('[data-qtip*="root filesystem shares space"]');
+      await pathTip.hover();
+      await page.getByText(/root filesystem shares space/).last().waitFor();
+      await submit();
+      const root = (await (await storage(TEST_ID + '-root')).json()).data;
+      assert.equal(JSON.parse(root['restic-local-binding'])[0], '/');
     }
 
     if (TEST_REST_URL) {
@@ -153,7 +163,7 @@ async function main() {
       console.log('PASS native UI attached the repository, showed both historical recovery points and opened restore');
       return;
     }
-    console.log('PASS native Proxmox storage setup, local initialize and attach, connection errors, and credential privacy' +
+    console.log('PASS native Proxmox storage setup, dedicated mount and root initialization, attach, connection errors, and credential privacy' +
       (TEST_REST_URL ? ', authenticated REST attachment, backup inventory and restore dialog' : ''));
   } finally {
     await browser.close();

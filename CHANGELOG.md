@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Automatically protect local repositories against mount loss and repository swaps. Add local storage without setting **Is Mountpoint**.
+
 - Document a copy-paste build-from-source install that builds the newest commit and installs it on the node.
 - Describe the projects ProxRest builds on, and state that it is independent of Proxmox and restic, in a new
   Acknowledgements section; the shipped `copyright` file now follows the machine-readable DEP-5 format and names the

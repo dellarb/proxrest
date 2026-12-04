@@ -112,7 +112,6 @@ for rep in $(seq 1 "$REPEATS"); do
         dir=$REPO_ROOT/$tag
         mkdir -p "$dir"
         repo=$dir/repo
-        opts=(--is_mountpoint /mnt/restic-local)
         server=
       else
         dir=$REPO_ROOT/$tag
@@ -121,11 +120,9 @@ for rep in $(seq 1 "$REPEATS"); do
         server=$!
         for _ in $(seq 1 50); do curl -s --max-time 1 -o /dev/null "http://127.0.0.1:$PORT/" && break; sleep 0.1; done
         repo=rest:http://127.0.0.1:$PORT/perf
-        opts=()
       fi
-      pvesm add restic perf-store --restic-repo "$repo" --content backup --restic-verify "$mode" "${opts[@]}" >/dev/null
-      pve-restic set-secret perf-store repo < "$FIXD/pw" >/dev/null
-      pve-restic init perf-store >/dev/null 2>&1
+      pvesm add restic perf-store --restic-repo "$repo" --content backup --restic-verify "$mode" \
+        --restic-password "$(cat "$FIXD/pw")" >/dev/null
       reset_disk
       step "$tag" "$mode" "$backend" "$rep" initial "$dir"
       step "$tag" "$mode" "$backend" "$rep" unchanged "$dir"

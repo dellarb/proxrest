@@ -7,15 +7,15 @@ use File::Temp qw(tempdir);
 use lib "$FindBin::Bin/../support";
 use ProxTest;
 use JSON;
+use Digest::SHA qw(sha256_hex);
 
 use PVE::Storage::Custom::ResticPlugin::Restic;
 my $R = 'PVE::Storage::Custom::ResticPlugin::Restic';
 
-my %mounted;
 my $manifest;
+my $run = $R->can('run');
 {
     no warnings 'redefine';
-    *PVE::Storage::Custom::ResticPlugin::Restic::mountpoints = sub { return {%mounted} };
     *PVE::Storage::Custom::ResticPlugin::Restic::run = sub {
         my (undef, undef, $args, %opts) = @_;
         my $out = $args->[-1] eq '/manifest.json' ? encode_json($manifest) : "rootfs: local:vol\n";
@@ -24,47 +24,101 @@ my $manifest;
     };
 }
 
-sub guard_ok {
-    my ($repo, $mp) = @_;
-    return eval { $R->can('check_mount_guard')->({ 'restic-repo' => $repo, is_mountpoint => $mp }, 's'); 1 };
+sub write_file {
+    my ($path, $data) = @_;
+    open(my $fh, '>', $path) or die "$path: $!";
+    print {$fh} $data;
+    close $fh or die "$path: $!";
 }
 
 case 'mount-guard' => sub {
-    %mounted = ('/mnt/usb' => 1, '/' => 1);
-    ok(guard_ok('/mnt/usb/repo', '/mnt/usb'), 'repo below mounted mount point');
-    ok(guard_ok('/mnt/usb/repo', '/mnt/usb/'), 'trailing slash on mount point');
-    ok(!guard_ok('/mnt/usb2/repo', '/mnt/usb'), 'sibling prefix is not below the mount point');
-    ok(!guard_ok('/srv/repo', '/'), 'root as mount point refused');
-    ok(!guard_ok('/srv/repo', 'no'), 'local repo without mount guard refused');
-    %mounted = ('/' => 1);
-    ok(!guard_ok('/mnt/usb/repo', '/mnt/usb'), 'mount point not mounted');
+    my $dir = tempdir(CLEANUP => 1);
+    mkdir "$dir/repo" or die $!;
+    write_file("$dir/repo/config", 'config bytes');
+    my $scfg = { 'restic-repo' => "$dir/repo" };
+    my $session = $R->can('local_session')->($scfg, 's', setup => 1);
+    ok(!eval { $R->can('check_mount_guard')->($scfg, 's'); 1 }, 'no runtime enrollment');
+    $scfg->{is_mountpoint} = "$session->{mount}/";
+    ok(eval { $R->can('check_mount_guard')->($scfg, 's'); 1 }, 'legacy explicit mount with trailing slash');
+    $scfg->{is_mountpoint} = "$dir/replaced";
+    ok(!eval { $R->can('check_mount_guard')->($scfg, 's'); 1 }, 'missing expected mount refused');
+    delete $scfg->{is_mountpoint};
+    $scfg->{'restic-local-binding'} = encode_json([$session->{mount}, 'a' x 64, sha256_hex('config bytes')]);
+    ok(eval { $R->can('check_mount_guard')->($scfg, 's'); 1 }, 'remembered mount and matching config');
+    write_file("$dir/repo/config", 'replacement bytes');
+    ok(!eval { $R->can('check_mount_guard')->($scfg, 's'); 1 }, 'different config on the same mount refused');
+    like($@, qr/does not match/, 'reports identity mismatch');
+    unlink "$dir/repo/config" or die $!;
+    ok(!eval { $R->can('check_mount_guard')->($scfg, 's'); 1 }, 'missing config refused');
     ok(eval { $R->can('check_mount_guard')->({ 'restic-repo' => 'rest:http://h:8000/r' }, 's'); 1 },
         'REST repository needs no mount guard');
 };
 
-case 'mount-guard-pins-filesystem' => sub {
+case 'mount-guard-pins-repository-directory' => sub {
     my $dir = tempdir(CLEANUP => 1);
     mkdir "$dir/repo" or die $!;
-    open(my $password, '>', "$dir/password") or die $!;
-    close($password);
-    open(my $mount, '<', $dir) or die $!;
-    my $fd = fileno($mount);
-    open(my $info, '<', "/proc/self/fdinfo/$fd") or die $!;
-    my ($id) = map { /^mnt_id:\s+(\d+)$/ ? $1 : () } <$info>;
-    close($info);
-    %mounted = ($dir => $id);
-    my $scfg = { 'restic-repo' => "$dir/repo", is_mountpoint => $dir };
-    my ($env, $anchor) = $R->can('restic_env')->($scfg, 'test', { file => "$dir/password" });
-    is($env->{RESTIC_REPOSITORY}, "/proc/$$/fd/" . fileno($anchor) . "/repo", 'backend uses the pinned mount path');
-    ok(-d $env->{RESTIC_REPOSITORY}, 'anchored path opens the original repository directory');
+    write_file("$dir/repo/config", 'original');
+    write_file("$dir/password", 'unused');
+    my $scfg = { 'restic-repo' => "$dir/repo" };
+    my $initial = $R->can('local_session')->($scfg, 's', setup => 1);
+    $scfg->{is_mountpoint} = $initial->{mount};
+    my ($env, $session) = $R->can('restic_env')->($scfg, 's', { file => "$dir/password" });
+    is($env->{RESTIC_REPOSITORY}, "/proc/$$/fd/" . fileno($session->{anchor}), 'Restic opens the repository handle directly');
+    rename "$dir/repo", "$dir/original" or die $!;
+    mkdir "$dir/repo" or die $!;
+    write_file("$dir/repo/config", 'different');
+    is($R->can('config_fingerprint')->($session), sha256_hex('original'), 'directory replacement does not redirect the handle');
+    ok(!eval { $R->can('recheck_local_session')->($session, 'during test'); 1 }, 'same-filesystem directory replacement detected');
     symlink("$dir/repo", "$dir/link") or die $!;
     $scfg->{'restic-repo'} = "$dir/link";
-    ok(!eval { $R->can('restic_env')->($scfg, 'test', { file => "$dir/password" }); 1 },
-        'symlink cannot redirect the anchored path');
-    $scfg->{'restic-repo'} = "$dir/repo";
-    $mounted{$dir}++;
-    ok(!eval { $R->can('restic_env')->($scfg, 'test', { file => "$dir/password" }); 1 },
-        'different mounted filesystem detected when opening the anchor');
+    ok(!eval { $R->can('restic_env')->($scfg, 's', { file => "$dir/password" }); 1 }, 'symbolic link refused');
+};
+
+case 'setup-refuses-replacement-between-probe-and-init' => sub {
+    my $dir = tempdir(CLEANUP => 1);
+    mkdir "$dir/repo" or die $!;
+    my $scfg = { 'restic-repo' => "$dir/repo" };
+    my @commands;
+    no warnings 'redefine';
+    local *PVE::Storage::Custom::ResticPlugin::Restic::run = $run;
+    local *PVE::Storage::Custom::ResticPlugin::Restic::run_command = sub {
+        my ($args) = @_;
+        push @commands, $args->[1];
+        rename "$dir/repo", "$dir/original" or die $!;
+        mkdir "$dir/repo" or die $!;
+        die "exit code 10\n";
+    };
+    ok(!eval { $R->can('setup_repository')->($scfg, 's', 'password'); 1 }, 'setup aborted after destination changed');
+    like($@, qr/repository mount changed/, 'mount error survives setup');
+    is(join(' ', @commands), 'cat', 'no init attempted');
+    ok(!-e "$dir/repo/config" && !-e "$dir/original/config", 'neither directory was initialized');
+};
+
+case 'completed-restic-command-fails-after-repository-path-changes' => sub {
+    my $dir = tempdir(CLEANUP => 1);
+    mkdir "$dir/repo" or die $!;
+    write_file("$dir/repo/config", 'repository config');
+    write_file("$dir/password", 'password');
+    my $scfg = { 'restic-repo' => "$dir/repo" };
+    my $initial = $R->can('local_session')->($scfg, 's', setup => 1);
+    $scfg->{'restic-local-binding'} = encode_json([
+        $initial->{mount}, 'a' x 64, sha256_hex('repository config'),
+    ]);
+    no warnings 'redefine';
+    local *PVE::Storage::Custom::ResticPlugin::Restic::run_command = sub {
+        rename "$dir/repo", "$dir/original" or die $!;
+        mkdir "$dir/repo" or die $!;
+        write_file("$dir/repo/config", 'repository config');
+        write_file("$ENV{RESTIC_REPOSITORY}/manifest", 'commit');
+        return 0;
+    };
+    ok(!eval {
+        $run->($scfg, 's', ['backup', '--stdin-filename', 'manifest.json'],
+            credentials => { file => "$dir/password" }, noerr => 1);
+        1;
+    }, 'a successful Restic exit cannot turn a repository change into a successful backup');
+    like($@, qr/repository mount changed while running restic/, 'reported the in-flight change');
+    ok(-f "$dir/original/manifest" && !-e "$dir/repo/manifest", 'the commit could only land in the pinned repository');
 };
 
 my $UUID = '11111111-1111-4111-8111-111111111111';

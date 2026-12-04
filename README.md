@@ -16,8 +16,10 @@ The installer verifies the latest published package (including betas) and instal
 ## Set up storage
 
 1. Open **Datacenter → Storage → Add → Custom Plugins → ProxRest- Backup to Restic**.
-2. Enter the repository path or REST URL and password. Set **Is Mountpoint** for mounted storage.
+2. For a local repository, mount the intended filesystem first. Enter the repository path or REST URL and password.
 3. Click **Add**. ProxRest opens an existing repository with the supplied password or creates one at a new destination.
+
+ProxRest remembers the mount and repository for local backups. If the mount or repository is unavailable, ProxRest refuses access. A repository on the root filesystem uses the same free space as the host system.
 
 ## Back up and restore
 
