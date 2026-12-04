@@ -7,6 +7,7 @@ package PVE::Storage::Custom::ResticPlugin::Restic;
 use strict;
 use warnings;
 
+use Errno qw(ENOENT);
 use Fcntl qw(:DEFAULT :mode);
 use File::Temp;
 use JSON;
@@ -317,6 +318,17 @@ sub run {
     my ($scfg, $storeid, $args, %opts) = @_;
 
     my ($raw_env, $anchor, $mountpoint, $mount_id) = restic_env($scfg, $storeid, $opts{credentials});
+    if ($opts{require_empty_local} && defined($mountpoint)) {
+        # Use the same pinned path that restic will initialize.
+        if (opendir(my $dir, $raw_env->{RESTIC_REPOSITORY})) {
+            local $! = 0;
+            my @entries = readdir($dir);
+            die "cannot read local repository destination: $!\n" if $!;
+            die "local repository destination is not empty\n" if grep { $_ ne '.' && $_ ne '..' } @entries;
+        } elsif ($! != ENOENT) {
+            die "cannot open local repository destination: $!\n";
+        }
+    }
     my $env = untaint_env($raw_env);
     local @ENV{ keys %$env } = values %$env;
     local $ENV{PATH} = '/usr/sbin:/usr/bin:/sbin:/bin';
@@ -489,8 +501,7 @@ sub probe {
 # PVE's storage-create hook runs under the storage configuration lock. Use
 # temporary credentials and bound network operations before saving anything.
 sub setup_repository {
-    my ($scfg, $storeid, $action, $repo_pw, $rest_pw) = @_;
-    die "invalid repository setup action\n" if $action ne 'attach' && $action ne 'initialize';
+    my ($scfg, $storeid, $repo_pw, $rest_pw) = @_;
     die "repository password is required\n" if !defined($repo_pw) || $repo_pw eq '';
     die "passwords must not contain newlines or NUL bytes\n"
         if $repo_pw =~ /[\r\n\0]/ || ($rest_pw // '') =~ /[\r\n\0]/;
@@ -504,15 +515,12 @@ sub setup_repository {
 
     my %opts = (timeout => 8, credentials => { file => $tmp->filename, rest => $rest_pw });
     my ($state) = probe($scfg, $storeid, %opts);
-    return if $state eq 'ok' && $action eq 'attach';
-    die "A Restic repository already exists here. Select attach to use it.\n" if $state eq 'ok';
+    return if $state eq 'ok';
     die "The Restic repository password is incorrect.\n" if $state eq 'wrong-password';
-    die "No Restic repository found. Check the location or select initialize for a new destination.\n"
-        if $state eq 'absent' && $action eq 'attach';
     die "Could not open the Restic repository. Check the location, network and REST credentials.\n"
         if $state ne 'absent';
-    eval { run($scfg, $storeid, ['init', '--no-cache'], %opts) };
-    die "Could not initialize the Restic repository. Check destination write access.\n" if $@;
+    eval { run($scfg, $storeid, ['init', '--no-cache'], %opts, require_empty_local => 1) };
+    die "Could not initialize the Restic repository. Check that the destination is empty and writable.\n" if $@;
 }
 
 # Explicit repository initialization. Refuses if anything already answers.

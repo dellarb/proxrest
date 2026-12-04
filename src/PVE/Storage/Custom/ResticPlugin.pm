@@ -46,20 +46,14 @@ sub properties {
     return {
         'restic-repo' => {
             title => "Repository URL or path",
-            description => "HTTP(S) repository URL or an absolute path on a mounted filesystem.",
+            description => "HTTP(S) repository URL or an absolute path on a mounted filesystem."
+                . " If no repository exists at this location, ProxRest will create one.",
             type => 'string',
         },
         'restic-password' => {
             title => "Repository password",
             description => "Restic repository password (stored in /etc/pve/priv/storage).",
             type => 'string',
-        },
-        'restic-setup' => {
-            title => "Repository setup",
-            description => "Attach to an existing repository, or initialize an empty destination.",
-            type => 'string',
-            enum => ['attach', 'initialize'],
-            default => 'attach',
         },
         'restic-append-only' => {
             title => "Append-only server",
@@ -104,7 +98,6 @@ sub options {
     return {
         'restic-repo' => { fixed => 1 },
         'restic-password' => { optional => 1 },
-        'restic-setup' => { fixed => 1, optional => 1 },
         'restic-append-only' => { optional => 1 },
         'restic-verify' => { optional => 1 },
         'restic-compression' => { optional => 1 },
@@ -186,8 +179,6 @@ sub check_tls_trust {
 sub on_add_hook {
     my ($class, $storeid, $scfg, %param) = @_;
 
-    my $action = delete $scfg->{'restic-setup'};
-    $action //= 'attach' if length($param{'restic-password'} // '');
     $scfg->{'restic-repo'} = "rest:$scfg->{'restic-repo'}"
         if ($scfg->{'restic-repo'} // '') =~ m!^https?://!;
     RS::repo_location($scfg); # validates, rejects embedded credentials
@@ -201,8 +192,8 @@ sub on_add_hook {
     check_settings($scfg);
     apply_tls_trust($storeid, $scfg, 1);
     check_tls_trust($storeid, $scfg);
-    RS::setup_repository($scfg, $storeid, $action, $param{'restic-password'}, $param{password})
-        if defined($action);
+    RS::setup_repository($scfg, $storeid, $param{'restic-password'}, $param{password})
+        if length($param{'restic-password'} // '');
 
     RS::set_secret($storeid, 'restic-pw', $param{'restic-password'})
         if defined($param{'restic-password'});

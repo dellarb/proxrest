@@ -16,9 +16,8 @@ The installer verifies the latest published package (including betas) and instal
 ## Set up storage
 
 1. Open **Datacenter → Storage → Add → Custom Plugins → ProxRest- Backup to Restic**.
-2. Enter the repository path or REST URL and password.
-3. Choose **initialize** for an empty destination or **attach** to an existing repository. Set **Is Mountpoint** for
-   mounted storage.
+2. Enter the repository path or REST URL and password. Set **Is Mountpoint** for mounted storage.
+3. Click **Add**. ProxRest opens an existing repository with the supplied password or creates one at a new destination.
 
 ## Back up and restore
 
@@ -33,10 +32,10 @@ Notes and **Protected** set in Proxmox are stored with the backup and can be cha
 
 ProxRest reads the whole guest on every backup and lets restic deduplicate. A repeat backup takes about as long as
 a full one but adds little or nothing to the repository. Speed depends on guest size and CPU, not on how much
-changed. Dedupe is the share of the guest that did not need storing.
+changed.
 
-Figures come from a small, shared test host (1 vCPU, about 2 GiB RAM). Treat them as behavior, not guaranteed
-throughput. Effective speed is guest size divided by wall time and includes fixed startup cost.
+Figures come from a small, shared test host (1 vCPU, about 2 GiB RAM). Treat the times as behavior, not guaranteed
+throughput.
 
 ### Virtual machines
 
@@ -45,34 +44,37 @@ below are the worst case for deduplication and compression.
 
 512 MiB disk, 64 MiB changed between runs.
 
-| Run | Time (local / REST) | Effective speed (local / REST) | Added to repository (dedupe) |
+| Run | Time | Added to repository | Dedupe |
 |---|---:|---:|---:|
-| First backup | 16 s / 18 s | 32 / 28 MiB/s | 512 MiB (0%) |
-| Repeat, nothing changed | 10 s / 9 s | 51 / 57 MiB/s | 0 MiB (100%) |
-| Repeat, 64 MiB changed | 9 s / 10 s | 57 / 51 MiB/s | ~66 MiB (~87%) |
+| First backup | 16 s | 512 MiB | — |
+| Repeat, nothing changed | 10 s | 0 MiB | 100% |
+| Repeat, 64 MiB changed | 9 s | ~67 MiB | ~87% |
 
 4 GiB disk, 1 GiB changed between runs.
 
-| Run | Time (local / REST) | Effective speed (local / REST) | Added to repository (dedupe) |
+| Run | Time | Added to repository | Dedupe |
 |---|---:|---:|---:|
-| First backup | 95 s / 106 s | 43 / 39 MiB/s | 4096 MiB (0%) |
-| Repeat, nothing changed | 36 s / 37 s | 114 / 111 MiB/s | 0 MiB (100%) |
-| Repeat, 1 GiB changed | 51 s / 54 s | 80 / 76 MiB/s | ~1026 MiB (~75%) |
+| First backup | 95 s | 4096 MiB | — |
+| Repeat, nothing changed | 36 s | 0 MiB | 100% |
+| Repeat, 1 GiB changed | 51 s | ~1026 MiB | ~75% |
 
 ### Containers
 
 262 MiB container, local repository, single run per scenario.
 
-| Change between backups | Time | Effective speed | Added to repository (dedupe) |
+| Change between backups | Time | Added to repository | Dedupe |
 |---|---:|---:|---:|
-| First backup | 13 s | 18 MiB/s | 153 MiB (34%, from compression) |
-| Nothing changed | 10.7 s | 22 MiB/s | 0.3 MiB (99.9%) |
-| One 10 MiB file rewritten | 10.9 s | 21 MiB/s | 11.6 MiB (95%) |
-| 256 MiB file added | 16 s | 30 MiB/s | 259 MiB (47%, new data is incompressible) |
-| File deleted | 11 s | 21 MiB/s | 1.4 MiB (99.4%) |
-| Permissions or xattrs changed | 10.7 s | 22 MiB/s | 2.0 MiB (99.1%) |
-| Small scattered edits | 10.8 s | 21 MiB/s | 13–14 MiB (~94%) |
-| Files renamed or moved | 11.2 s | 21 MiB/s | 10 MiB (~96%) |
+| First backup | 13 s | 153 MiB | — |
+| Nothing changed | 10.7 s | 0.3 MiB | 99.9% |
+| One 10 MiB file rewritten | 10.9 s | 11.6 MiB | 95% |
+| 256 MiB file added | 16 s | 259 MiB | — |
+| File deleted | 11 s | 1.4 MiB | 99.4% |
+| Permissions or xattrs changed | 10.7 s | 2.0 MiB | 99.1% |
+| Small scattered edits | 10.8 s | 13–14 MiB | ~94% |
+| Files renamed or moved | 11.2 s | 10 MiB | ~96% |
+
+Dedupe is the share of data that already existed in the repository and was not stored again. Rows marked — add
+data the repository never held, so there is nothing to deduplicate.
 
 ### What to expect
 
@@ -80,6 +82,8 @@ below are the worst case for deduplication and compression.
 - Unchanged data adds nothing to the repository, and changed data adds about its own size.
 - A 1 GiB change on a 4 GiB disk adds about its own size (75% dedupe) and costs roughly 15 s more than an
   unchanged repeat, so the larger the guest, the smaller the share spent on reading it again.
+- New data is stored once, at full size. Adding a 256 MiB file to a container adds about that much to the
+  repository.
 - Small scattered edits in containers cost roughly 1 MiB each, more than the bytes edited.
 
 ## Limitations

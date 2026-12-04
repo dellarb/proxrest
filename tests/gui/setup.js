@@ -31,12 +31,6 @@ async function main() {
     }
   }
 
-  async function action(value) {
-    const trigger = field('restic-setup').locator('xpath=ancestor::div[contains(@class,"x-form-trigger-wrap")]');
-    await trigger.locator('.x-form-arrow-trigger').click();
-    await page.locator('.x-boundlist:visible').getByText(value, { exact: true }).click();
-  }
-
   async function submit(error) {
     await button('Next').click();
     // Proxmox suppresses Add for 500 ms after a wizard tab change.
@@ -74,6 +68,7 @@ async function main() {
       await wizard.getByText(/^Repository password/).waitFor();
       await wizard.getByText(/^HTTP username/).waitFor();
       await wizard.getByText(/^HTTP password/).waitFor();
+      assert.equal(await field('restic-setup').count(), 0);
       assert.equal(await field('namespace').getAttribute('placeholder'), TEST_NODE);
       if (SCREENSHOTS) await page.screenshot({ path: SCREENSHOTS + '/restic-native-add.png' });
 
@@ -83,16 +78,12 @@ async function main() {
       await field('restic-repo').fill(repo);
       await field('is_mountpoint').fill(TEST_MOUNT);
       await field('restic-password').fill(password);
-      await submit('No Restic repository found');
-      assert.equal((await storage(TEST_ID)).ok(), false);
-      await action('initialize');
       await submit();
       const response = await storage(TEST_ID);
       assert.ok(response.ok());
       const config = (await response.json()).data;
       assert.equal(config['restic-repo'], repo);
       assert.equal(config['restic-password'], undefined);
-      assert.equal(config['restic-setup'], undefined);
       assert.equal(config.namespace, TEST_NODE);
 
       await openRestic();
@@ -103,11 +94,17 @@ async function main() {
       await submit('The Restic repository password is incorrect');
       assert.equal((await storage(TEST_ID + '-attach')).ok(), false);
       await field('restic-password').fill(password);
-      await action('initialize');
-      await submit('A Restic repository already exists here');
-      assert.equal((await storage(TEST_ID + '-attach')).ok(), false);
-      await action('attach');
       await submit();
+      assert.ok((await storage(TEST_ID + '-attach')).ok());
+
+      await openRestic();
+      await field('storage').fill(TEST_ID + '-nonempty');
+      await field('restic-repo').fill(repo + '/keys');
+      await field('is_mountpoint').fill(TEST_MOUNT);
+      await field('restic-password').fill(password);
+      await submit('Check that the destination is empty and writable');
+      assert.equal((await storage(TEST_ID + '-nonempty')).ok(), false);
+      await wizard.locator('.x-tool-close').click();
     }
 
     if (TEST_REST_URL) {

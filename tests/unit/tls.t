@@ -178,7 +178,7 @@ case 'unrelated-edit-keeps-pin' => sub {
     unlink_pin();
     ($served, $EP) = ($FP_A, 'A');
     my $stored = create_storage({ 'restic-repo' => repo(), 'restic-fingerprint' => $FP_A,
-        'restic-setup' => 'attach', 'restic-password' => 'secret' }, { 'restic-password' => 'secret' });
+        'restic-password' => 'secret' }, { 'restic-password' => 'secret' });
     is($stored->{'restic-fingerprint'}, $FP_A, 'the fingerprint is stored with the storage');
     my $before = slurp($PIN);
     ($served, $EP) = ('never presented', 'A'); # any endpoint contact during this edit would fail

@@ -66,7 +66,7 @@ sub extra_tags {
 sub job_init {
     my ($self, $start_time) = @_;
     my ($state, $detail) = RS::probe($self->{scfg}, $self->{storeid});
-    die "restic repository not initialized - use Repository setup in the Proxmox storage wizard\n"
+    die "restic repository not found - check the configured repository location\n"
         if $state eq 'absent';
     die "restic repository: wrong password\n" if $state eq 'wrong-password';
     die "restic repository unavailable: " . ($detail // $state) . "\n" if $state ne 'ok';

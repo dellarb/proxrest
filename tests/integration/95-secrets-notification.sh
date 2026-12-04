@@ -45,8 +45,12 @@ pvesh create /cluster/notifications/endpoints/webhook --name pr-test-hook --url 
   --body "$(printf '{"title":"{{ escape title }}","message":"{{ escape message }}"}' | base64 -w0)" > /dev/null
 pvesh create /cluster/notifications/matchers --name pr-test-matcher --target pr-test-hook --match-field exact:type=vzdump > /dev/null
 
+if pvesm add restic "$S" --restic-repo rest:http://127.0.0.1:18009/test --username tester --password wrong-rest-pw \
+  --restic-password "$REPOPW" --content backup > "$RESULTS/$NAME.refused" 2>&1; then ADDED=1; exit 1; fi
+grep -q 'Could not open the Restic repository' "$RESULTS/$NAME.refused"
+[ ! -e "$W/repo/test" ]
 pvesm add restic "$S" --restic-repo rest:http://127.0.0.1:18009/test --username tester --password "$RESTPW" \
-  --restic-password "$REPOPW" --restic-setup initialize --content backup
+  --restic-password "$REPOPW" --content backup
 ADDED=1
 vzdump "$VM" --storage "$S" --mode stop --fleecing enabled=1,storage=local-lvm > "$RESULTS/$NAME.backup" 2>&1
 grep -q 'Backup job finished successfully' "$RESULTS/$NAME.backup"
