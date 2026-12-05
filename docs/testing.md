@@ -130,6 +130,44 @@ The checks are themselves checked, and the harness is built so it cannot quietly
 - **Offline failures are readable, not re-run.** A failing offline run writes its failures with test id and source
   line to a run directory, so a diagnosis never depends on catching a flaky rerun.
 
+## What has been tested
+
+A functional summary of the testing carried out across the project, grouped by capability rather than by date. This
+is not a test log: the raw runs, fixtures, screenshots and per-release reports are kept in the private project
+archive outside this repository, and this section only states what each piece of that work demonstrates.
+
+### What each harness exercises
+
+| Layer | Harness | Functional areas exercised |
+|---|---|---|
+| Offline unit suite | `tests/unit/` — 9 files, 100 cases, 444 assertions | Manifest and catalogue validation, retention and deletion outcomes, lock classification, TLS pin lifecycle, validation cache, safety and path guards, installer parsing, release tooling |
+| Integration suite | `tests/integration/` — 37 scripts | Guest round trips, failure injection, mount loss, cancellation, stale locks, retention, restore variants, firmware, hostile input, TLS, secrets, interruption gaps, packaging lifecycle, recovery drills, benchmarks |
+| Native web UI | `tests/gui/` — 4 helpers | Storage wizard (initialise, attach, error paths), VM and container restore from the **Restore** button, inventory grid and timing |
+| Harness self-tests | `tests/selftest-runner.sh`, `tests/selftest-assertions.sh` | That a failing fixture fails, that a missing record is an error, and that a crashed case cannot be reported as ok |
+| Benchmarks | `tests/benchmarks/`, `97-performance-matrix.sh`, `98-catalogue-benchmark.sh` | Inventory listing latency at scale, and per-workload timing and deduplication |
+
+### Coverage by capability
+
+| Capability | Exercised against | Verified by |
+|---|---|---|
+| VM round trip — running and stopped, snapshot and stop mode | Local, local REST and append-only REST repositories | Restored disk matches the fixture checksum byte for byte; the guest boots |
+| Unprivileged container round trip | The same three backends | Contents, mode, ownership, ACLs, xattrs and hardlinks compared to baseline; the container starts |
+| Restore to an operator-chosen target storage and guest ID | Local filesystem, LVM thin | Target volumes are allocated under the target guest, and the source guest is unchanged |
+| EFI, TPM and excluded disks | Local | Firmware and disk hashes match after restore; the guest boots |
+| 16 GiB disk streaming without staging | Local | Restored checksum matches and allocation is thin |
+| Failures leave nothing published | All backends | The published point set is identical before and after |
+| Mount loss, task cancellation and stale locks | Local | Nothing is written to the detached path; earlier points remain; cleanup completes |
+| Retention, deletion and orphan scope | REST, local and append-only | The exact point and component delta; append-only is refused |
+| TLS trust and certificate pinning | HTTPS, self-signed, pinned | Fails closed on a missing or replaced certificate; a verified rotation replaces the pin |
+| Credentials never reach a log | Native notifications, journal, task logs | Every channel scanned for the password and secrets |
+| Recovering without ProxRest | Stock restic only | Extracted payload matches the independent baseline |
+| Recovery from a bare node | Append-only REST | A scrubbed node attaches by location and password and restores hashes equal to baseline |
+| Package upgrade, removal and reinstall | Real `.deb` files | Snapshot set, inventory and storage definition unchanged; `dpkg -V` clean |
+| Inventory of hundreds of points | Real browser, LAN and high-latency links | All rows in one request, timings recorded |
+
+The campaign is qualified through the beta3 candidate; work on later candidates is tracked privately and is added
+here once the same checks have passed on the packaged build.
+
 ## Benchmarks
 
 Behaviour under load is measured by three repeating steps — a first backup, a repeat with nothing changed, and a
