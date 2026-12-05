@@ -17,30 +17,40 @@ rm -rf "$ART"; mkdir -p "$ART"
 VZDUMP_CONF=/etc/vzdump.conf
 S=restic-installer-$$
 ADDED=0
+CONF_CHANGED=0
+restore_config() {
+  if [ -f "$ART/vzdump.conf.orig" ]; then
+    cp -a "$ART/vzdump.conf.orig" "$VZDUMP_CONF"
+  else
+    rm -f "$VZDUMP_CONF"
+  fi
+}
 finish() {
   local rc=$?
-  if [ -f "$ART/vzdump.conf.orig" ]; then cp -a "$ART/vzdump.conf.orig" "$VZDUMP_CONF"; fi
+  if (( CONF_CHANGED )); then restore_config || rc=1; fi
   if (( ADDED )); then pvesm remove "$S" || rc=1; fi
   if (( rc )); then record "$NAME" FAIL "see $ART"; fi
   exit "$rc"
 }
 trap finish EXIT
 
-export DEBIAN_FRONTEND=noninteractive
 [ "$(dpkg-deb -f "$DEB" Package)" = pve-restic ]
 FLEECING=/usr/lib/pve-restic/fleecing
 [ -x "$FLEECING" ] || { echo "refusing: $FLEECING is not installed" >&2; exit 1; }
 
-# The case rewrites a host-wide file, so it must not run over a hand-made configuration.
-cp -a "$VZDUMP_CONF" "$ART/vzdump.conf.orig" 2>/dev/null || : > "$ART/vzdump.conf.orig"
-if grep -qE '^[[:space:]]*fleecing[[:space:]]*:' "$VZDUMP_CONF" 2>/dev/null; then
-  echo "refusing: $VZDUMP_CONF already sets fleecing; this case would overwrite a real setting" >&2
-  exit 1
+# Save the node's config and compare the unattended install against the fixture without a default.
+: > "$ART/vzdump.conf.unattended"
+if [ -e "$VZDUMP_CONF" ]; then
+  cp -a "$VZDUMP_CONF" "$ART/vzdump.conf.orig"
+  sed '/^[[:blank:]]*fleecing[[:blank:]]*:/d' "$ART/vzdump.conf.orig" > "$ART/vzdump.conf.unattended"
 fi
-# Reinstall the exact package with the question unanswered.
-dpkg -i "$DEB" > "$ART/reinstall-unattended.log" 2>&1 \
+CONF_CHANGED=1
+cat "$ART/vzdump.conf.unattended" > "$VZDUMP_CONF"
+# Reinstall the exact package with the question unanswered, the way an operator's unattended apt run does.
+printf 'pve-restic pve-restic/fleecing-storage select -\n' | debconf-set-selections
+DEBIAN_FRONTEND=noninteractive dpkg -i "$DEB" > "$ART/reinstall-unattended.log" 2>&1 \
   || { record "$NAME" FAIL "unattended reinstallation failed"; exit 1; }
-cmp -s "$ART/vzdump.conf.orig" "$VZDUMP_CONF" \
+cmp -s "$ART/vzdump.conf.unattended" "$VZDUMP_CONF" \
   || { record "$NAME" FAIL "an unanswered install changed $VZDUMP_CONF"; exit 1; }
 
 # An eligible fleecing storage must exist for the question to have a choice.
@@ -49,13 +59,21 @@ $FLEECING list > "$ART/eligible" 2>&1 \
 [ -s "$ART/eligible" ] || { record "$NAME" FAIL "no storage is eligible for fleecing on this host"; exit 1; }
 CHOICE=$(awk 'NR == 1 { print $1 }' "$ART/eligible")
 
-# The answered path: preseed the answer and reconfigure, which runs the same debconf question the
-# first install asked.
-echo "pve-restic pve-restic/fleecing-storage select $CHOICE" | debconf-set-selections
-dpkg-reconfigure -f noninteractive pve-restic > "$ART/reconfigure.log" 2>&1 \
+# The answered path: preseed the answer and reconfigure, which runs the same debconf question the first
+# install asked. debconf only re-asks a question it does not consider seen, and the postinst resets the
+# stored answer to '-' after using it, so the seen flag is cleared first - this is the state of a node whose
+# operator has not answered yet.
+printf 'pve-restic pve-restic/fleecing-storage select %s\npve-restic pve-restic/fleecing-storage seen false\n' "$CHOICE" \
+  | debconf-set-selections
+debconf-show pve-restic > "$ART/debconf-preseed" 2>&1
+# A '*' before the owner means debconf considers the question seen, which would suppress the re-ask;
+# without it a non-interactive frontend takes the stored answer.
+assert_grep "^  pve-restic/fleecing-storage: $CHOICE$" "$ART/debconf-preseed" \
+  || { record "$NAME" FAIL "the preselected answer did not reach debconf"; exit 1; }
+DEBIAN_FRONTEND=noninteractive dpkg-reconfigure pve-restic > "$ART/reconfigure.log" 2>&1 \
   || { record "$NAME" FAIL "reconfiguration with an answer failed"; exit 1; }
-assert_grep "^[[:space:]]*fleecing[[:space:]]*:[[:space:]]*$CHOICE[[:space:]]*$" "$VZDUMP_CONF" \
-  || { record "$NAME" FAIL "the answered question did not write 'fleecing: $CHOICE' to $VZDUMP_CONF"; exit 1; }
+assert_grep "^[[:space:]]*fleecing[[:space:]]*:[[:space:]]*enabled=1,storage=$CHOICE[[:space:]]*$" "$VZDUMP_CONF" \
+  || { record "$NAME" FAIL "the answered question did not write 'fleecing: enabled=1,storage=$CHOICE' to $VZDUMP_CONF"; exit 1; }
 
 # And it is a working default: a backup that names no fleecing storage uses it and succeeds.
 restic_env restic-rest
@@ -76,6 +94,6 @@ vzdump "$VM_SRC" --storage "$S" --mode snapshot > "$ART/backup.log" 2>&1 \
 VOLID=$(newest_volid "$S" $VM_SRC)
 [ -n "$VOLID" ] || { record "$NAME" FAIL "the backup published no recovery point"; exit 1; }
 
-# Removing the package must not silently keep a default the operator cannot see any more is not a claim
-# here; but the configuration itself must survive an upgrade path (reinstall), which 82 already covers.
-record "$NAME" PASS "an unanswered install leaves $VZDUMP_CONF untouched; an answered question writes 'fleecing: $CHOICE' and a backup without --fleecing uses it ($VOLID)"
+restore_config
+CONF_CHANGED=0
+record "$NAME" PASS "an unanswered install leaves $VZDUMP_CONF untouched; an answered question writes 'fleecing: enabled=1,storage=$CHOICE' and a backup naming no fleecing storage uses it ($VOLID)"

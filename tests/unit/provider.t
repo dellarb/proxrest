@@ -152,6 +152,28 @@ case 'enhanced-reads-guest-configuration' => sub {
     like($@, qr/guest configuration mismatch/, 'mismatch is reported');
 };
 
+case 'backup-state-is-complete-for-every-storage-type' => sub {
+    no warnings qw(once redefine);
+    local $INC{'PVE/QemuConfig.pm'} = 1;
+    local *PVE::INotify::nodename = sub { 'node' };
+    local *PVE::QemuConfig::load_config = sub {
+        return { name => 'guest', smbios1 => 'uuid=11111111-1111-4111-8111-111111111111' };
+    };
+    my $session = { mount => '/' };
+    local *PVE::Storage::Custom::ResticPlugin::Restic::local_session = sub { $session };
+    for my $case ([rest => 'rest:http://example.invalid:8000/repo', undef],
+                  [local => '/srv/restic', $session]) {
+        my ($kind, $repo, $expected) = @$case;
+        my @warnings;
+        local $SIG{__WARN__} = sub { push @warnings, $_[0] };
+        my $p = $P->new(undef, { 'restic-repo' => $repo }, 'test', sub {});
+        $p->backup_init(100, 'qemu', 1);
+        is_deeply(\@warnings, [], "$kind: backup initialization emits no warnings");
+        ok(exists $p->{backup}->{session}, "$kind: backup state carries a session key");
+        is($p->{backup}->{session}, $expected, "$kind: backup state has the expected session");
+    }
+};
+
 case 'privileged-container-backup-refused' => sub {
     ok(!eval { 'PVE::Storage::Custom::ResticPlugin::Restic'->can('require_unprivileged_ct')->(9902, {}); 1 }, 'config without unprivileged flag is refused');
     like($@, qr/privileged.*refused/s, 'refusal says why');

@@ -8,10 +8,6 @@ guard_id "$TARGET"
 NAME="ct-roundtrip-$STORAGE-$MODE"
 
 pct status $CT_SRC | grep -q running || pct start $CT_SRC
-# Rootfs and mount-point content before the backup: a restore that reuses the source volumes cannot be
-# seen in the restored guest alone, so the source is compared afterwards.
-SRCROOT=$(vm_disk_sum $CT_SRC rootfs)
-SRCMP=$(vm_disk_sum $CT_SRC mp0)
 log "vzdump $CT_SRC -> $STORAGE ($MODE)"
 START=$(date +%s)
 if ! vzdump $CT_SRC --storage "$STORAGE" --mode "$MODE" > "$RESULTS/$NAME.backup.log" 2>&1; then
@@ -21,6 +17,14 @@ BDUR=$(( $(date +%s) - START ))
 VOLID=$(newest_volid "$STORAGE" $CT_SRC)
 log "backup volid $VOLID (${BDUR}s)"
 
+# Mount the stopped source for a comparison of fixture data and metadata around the restore.
+RESTART_SOURCE=0
+if pct status "$CT_SRC" | grep -qx 'status: running'; then
+  trap 'if (( RESTART_SOURCE )); then pct start "$CT_SRC"; fi' EXIT
+  pct stop "$CT_SRC"
+  RESTART_SOURCE=1
+fi
+ct_manifest "$CT_SRC" "$RESULTS/$NAME.source-before"
 destroy_guest "$TARGET"
 START=$(date +%s)
 if ! pct restore "$TARGET" "$VOLID" --storage local-lvm --unprivileged 1 > "$RESULTS/$NAME.restore.log" 2>&1; then
@@ -35,12 +39,13 @@ pct config "$TARGET" > "$RESULTS/$NAME.restored.cfg"
 # Restore placement: containers keep their archive map, but PVE allocates from it, so the restored
 # guest must own volumes named after the target and the source volumes must be untouched.
 PLACE=1; PDETAIL=""
-for line in $(grep -E '^(rootfs|mp[0-9]+):' "$RESULTS/$NAME.restored.cfg"); do
-  case $line in
+while IFS= read -r line; do
+  vol=${line#*: }; vol=${vol%%,*}
+  case $vol in
     *"vm-$TARGET-disk-"*) ;;
-    *) PLACE=0; PDETAIL="$PDETAIL; $line does not name vm-$TARGET-disk-*" ;;
+    *) PLACE=0; PDETAIL="$PDETAIL; '$vol' does not name vm-$TARGET-disk-*" ;;
   esac
-done
+done < <(grep -E '^(rootfs|mp[0-9]+):' "$RESULTS/$NAME.restored.cfg")
 if grep -q "vm-$CT_SRC-" "$RESULTS/$NAME.restored.cfg"; then
   PLACE=0; PDETAIL="$PDETAIL; the restored config names the source container's volumes"
 fi
@@ -48,9 +53,13 @@ pvesm list local-lvm > "$RESULTS/$NAME.target.volumes"
 for vol in $(grep -E '^(rootfs|mp[0-9]+):' "$RESULTS/$NAME.restored.cfg" | grep -Eo 'vm-[0-9]+-disk-[0-9]+'); do
   grep -q "$vol" "$RESULTS/$NAME.target.volumes" || { PLACE=0; PDETAIL="$PDETAIL; $vol was named but not allocated"; }
 done
-[ "$(vm_disk_sum $CT_SRC rootfs)" = "$SRCROOT" ] || { PLACE=0; PDETAIL="$PDETAIL; the source rootfs changed"; }
-[ "$(vm_disk_sum $CT_SRC mp0)" = "$SRCMP" ] || { PLACE=0; PDETAIL="$PDETAIL; the source mount point changed"; }
+ct_manifest "$CT_SRC" "$RESULTS/$NAME.source-after"
+for k in meta sums xattr acl hardlinks; do
+  diff -q "$RESULTS/$NAME.source-before.$k" "$RESULTS/$NAME.source-after.$k" >/dev/null \
+    || { PLACE=0; PDETAIL="$PDETAIL; the source container's $k changed during the restore"; }
+done
 [ $PLACE = 1 ] || { record "$NAME" FAIL "restore placement:$PDETAIL"; exit 1; }
+if (( RESTART_SOURCE )); then pct start "$CT_SRC"; RESTART_SOURCE=0; fi
 
 ct_manifest "$TARGET" "$RESULTS/$NAME.restored"
 OK=1; DETAIL="backup ${BDUR}s restore ${RDUR}s; own volumes vm-$TARGET-disk-*, source untouched"

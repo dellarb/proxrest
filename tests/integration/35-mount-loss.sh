@@ -25,7 +25,7 @@ finish() {
   exit "$status"
 }
 trap finish EXIT
-pvesm add restic "$STORAGE" --restic-repo "$RESTIC_REPOSITORY" --content backup \
+pvesm add restic "$STORAGE" --restic-repo "$RESTIC_REPOSITORY" --content backup --is_mountpoint "$MOUNT" \
   --restic-password "$(cat "$RESTIC_PASSWORD_FILE")"
 ADDED=1
 
@@ -80,6 +80,9 @@ remount
 pve-restic status "$STORAGE" > "$RESULTS/$NAME.remounted"
 commit_ids > "$RESULTS/$NAME.after"
 cmp "$RESULTS/$NAME.before" "$RESULTS/$NAME.after"
+pvesm remove "$STORAGE"
+ADDED=
+if [ -n "${VM_STARTED:-}" ]; then qm stop "$VM_SRC"; VM_STARTED=; fi
 record "$NAME" PASS "mount loss failed the backup without a new commit or stray writes; rejected the replacement and resumed after remount"
 
 # ---------------------------------------------------------------------------------------------------
@@ -92,11 +95,15 @@ MNT=$MOUNT
 AUTO_NAME=automount-loss-mid-backup
 AUTO_ADDED=0
 AUTO_VM_STARTED=0
+NOTMOUNT_ADDED=0
 auto_finish() {
   local status=$?
   if [ -n "${AUTO_BACKUP:-}" ]; then wait "$AUTO_BACKUP" || true; fi
   if [ -n "${AUTO_OVERMOUNT:-}" ]; then umount "$MNT" || status=1; fi
   mountpoint -q "$MNT" || remount || status=1
+  if (( NOTMOUNT_ADDED )); then
+    { pvesm remove "$NOTMOUNT_STORAGE" && rm -rf "$NOTMOUNT_DIR"; } || status=1
+  fi
   if (( AUTO_ADDED )); then pvesm remove "$STORAGE" || status=1; fi
   if (( AUTO_VM_STARTED )); then qm stop "$VM_SRC" || status=1; fi
   if (( status )); then record "$AUTO_NAME" FAIL "see $RESULTS/$AUTO_NAME.log"; fi
@@ -104,8 +111,7 @@ auto_finish() {
 }
 # From here the first case's cleanup is over; the second case has its own.
 trap auto_finish EXIT
-trap - EXIT
-# No --is-mountpoint: the wizard does not require it and the provider records the mount itself.
+# Omit is_mountpoint so the provider has to record the mount itself.
 pvesm add restic "$STORAGE" --restic-repo "$REPO" --restic-password "$(cat "$RESTIC_PASSWORD_FILE")" \
   --content backup > "$RESULTS/$AUTO_NAME.add.log" 2>&1
 AUTO_ADDED=1
@@ -126,17 +132,20 @@ NOTMOUNT_DIR=/var/lib/vz/restic-notmount-$$
 pvesm add restic "$NOTMOUNT_STORAGE" --restic-repo "$NOTMOUNT_DIR" \
   --restic-password "$(cat "$RESTIC_PASSWORD_FILE")" --content backup > "$RESULTS/notmount.add.log" 2>&1 \
   || { record "$AUTO_NAME" FAIL "a repository on a plain directory was refused at setup"; exit 1; }
+NOTMOUNT_ADDED=1
 if pve-restic status "$NOTMOUNT_STORAGE" > "$RESULTS/notmount.status.log" 2>&1; then
   NOTMOUNT_OK=PASS
 else
   NOTMOUNT_OK=FAIL
 fi
 pvesm list "$NOTMOUNT_STORAGE" > "$RESULTS/notmount.list.log" 2>&1 || NOTMOUNT_OK=FAIL
-pvesm remove "$NOTMOUNT_STORAGE" >/dev/null 2>&1; rm -rf "$NOTMOUNT_DIR"
+pvesm remove "$NOTMOUNT_STORAGE" >/dev/null 2>&1; rm -rf "$NOTMOUNT_DIR"; NOTMOUNT_ADDED=0
 [ "$NOTMOUNT_OK" = PASS ] \
   || { record "$AUTO_NAME" FAIL "a repository on a directory that is not a mount point was refused"; exit 1; }
 
 # Now the actual loss: the same mount goes away while a backup streams.
+# commit_ids reads through plain restic, so it must point at this case's repository, not the first one's.
+export RESTIC_REPOSITORY="$REPO"
 qm status "$VM_SRC" | grep -q running || { qm start "$VM_SRC"; AUTO_VM_STARTED=1; }
 commit_ids > "$RESULTS/$AUTO_NAME.before"
 timeout 180 vzdump "$VM_SRC" --storage "$STORAGE" --mode snapshot --bwlimit 32768 \
@@ -158,11 +167,14 @@ assert_grep 'repository mount changed while running restic' "$RESULTS/$AUTO_NAME
   || { record "$AUTO_NAME" FAIL "the loss was not detected as a mount change"; exit 1; }
 [ -z "$(find "$MNT" -mindepth 1 -print -quit)" ] \
   || { record "$AUTO_NAME" FAIL "data was written under the detached mount"; exit 1; }
+# The repository can only be read once the mount is back; the commit set is what decides publication.
+remount
 commit_ids > "$RESULTS/$AUTO_NAME.after"
 cmp "$RESULTS/$AUTO_NAME.before" "$RESULTS/$AUTO_NAME.after" \
   || { record "$AUTO_NAME" FAIL "the failed backup published a commit"; exit 1; }
-remount
 pve-restic status "$STORAGE" > "$RESULTS/$AUTO_NAME.remounted" 2>&1 \
   || { record "$AUTO_NAME" FAIL "the storage did not recover after the mount returned"; exit 1; }
-record "$AUTO_NAME" PASS "without Is Mountpoint the recorded mount detected the loss, failed the backup, published nothing and recovered on remount; a plain directory repository is not refused"
+pvesm remove "$STORAGE"
 AUTO_ADDED=0
+if (( AUTO_VM_STARTED )); then qm stop "$VM_SRC"; AUTO_VM_STARTED=0; fi
+record "$AUTO_NAME" PASS "without Is Mountpoint the recorded mount detected the loss, failed the backup, published nothing and recovered on remount; a plain directory repository is not refused"

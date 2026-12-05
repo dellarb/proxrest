@@ -7,10 +7,6 @@ guard_id "$TARGET"
 NAME="vm-roundtrip-$STORAGE-$MODE-$RSTORE"
 
 if [ "$MODE" = stop ]; then qm stop $VM_SRC >/dev/null 2>&1 || true; else qm status $VM_SRC | grep -q running || qm start $VM_SRC; fi
-# Source disks before the backup. A restore that reuses them changes nothing here, so this is the
-# half of the placement check the restored config cannot show.
-SRC0=$(vm_disk_sum $VM_SRC scsi0)
-SRC1=$(vm_disk_sum $VM_SRC scsi1)
 log "vzdump $VM_SRC -> $STORAGE ($MODE)"
 START=$(date +%s)
 if ! vzdump $VM_SRC --storage "$STORAGE" --mode "$MODE" --fleecing enabled=1,storage=local-lvm > "$RESULTS/$NAME.backup.log" 2>&1; then
@@ -20,6 +16,15 @@ BDUR=$(( $(date +%s) - START ))
 VOLID=$(newest_volid "$STORAGE" $VM_SRC)
 log "backup volid $VOLID (${BDUR}s)"
 
+# Stop the source fixture after the backup so its own writes cannot change the restore comparison.
+RESTART_SOURCE=0
+if qm status "$VM_SRC" | grep -qx 'status: running'; then
+  trap 'if (( RESTART_SOURCE )); then qm start "$VM_SRC"; fi' EXIT
+  qm stop "$VM_SRC"
+  RESTART_SOURCE=1
+fi
+SRC0=$(vm_disk_sum "$VM_SRC" scsi0)
+SRC1=$(vm_disk_sum "$VM_SRC" scsi1)
 destroy_guest "$TARGET"
 START=$(date +%s)
 if ! qmrestore "$VOLID" "$TARGET" --storage "$RSTORE" --unique 1 > "$RESULTS/$NAME.restore.log" 2>&1; then
@@ -44,9 +49,12 @@ pvesm list "$RSTORE" > "$RESULTS/$NAME.target.volumes"
 for dev in $(grep -Eo "vm-$TARGET-disk-[0-9]+(\.[a-z]+)?" "$RESULTS/$NAME.restored.cfg" | sort -u); do
   grep -q "$dev" "$RESULTS/$NAME.target.volumes" || { PLACE=0; PDETAIL="$PDETAIL; $dev was named but not allocated"; }
 done
-[ "$(vm_disk_sum $VM_SRC scsi0)" = "$SRC0" ] || { PLACE=0; PDETAIL="$PDETAIL; the source boot disk changed"; }
-[ "$(vm_disk_sum $VM_SRC scsi1)" = "$SRC1" ] || { PLACE=0; PDETAIL="$PDETAIL; the source data disk changed"; }
+[ "$(vm_disk_sum "$VM_SRC" scsi0)" = "$SRC0" ] \
+  || { PLACE=0; PDETAIL="$PDETAIL; the source boot disk changed during the restore"; }
+[ "$(vm_disk_sum "$VM_SRC" scsi1)" = "$SRC1" ] \
+  || { PLACE=0; PDETAIL="$PDETAIL; the source data disk changed during the restore"; }
 [ $PLACE = 1 ] || { record "$NAME" FAIL "restore placement:$PDETAIL"; exit 1; }
+if (( RESTART_SOURCE )); then qm start "$VM_SRC"; RESTART_SOURCE=0; fi
 
 S1=$(vm_disk_sum "$TARGET" scsi1)
 S0=$(vm_disk_sum "$TARGET" scsi0)

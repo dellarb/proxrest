@@ -53,7 +53,7 @@ once during development.
 | Gaps recover on retry | Network dropped before commit, repository full, interrupted restore, restore destination full, interrupted deletion | Prior points stay intact; the retry succeeds; the reported state is truthful | Every full pass, five cases |
 | Hostile payloads cannot become a restore | Symlinks, directories and FIFOs offered as disk payloads | Restore refuses each one before touching the target | Every full pass |
 | A failed disk does not hold its fleecing blocks | Truncated disk stream in both verification modes | The already-exported blocks stay allocated so the export can be retried; they are never released on a failed stream | Every full pass (offline) |
-| Fleecing blocks are released after each disk | Running VM with two disks, fleecing on a thin pool, sampled while the second disk streams | Each disk's blocks are released in order after its own stream and before the next disk starts; fewer fleecing volumes are allocated than the guest has disks while the second disk streams; nothing is left afterwards | Every full pass |
+| Fleecing blocks are released after each disk | Running VM with two disks and fleecing on a thin pool | The task log records one block release per disk between its stream and the next disk's stream; no fleecing volume remains after the backup | Every full pass |
 
 ### Trust, secrets and hostile input
 

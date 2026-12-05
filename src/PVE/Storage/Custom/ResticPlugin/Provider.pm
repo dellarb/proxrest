@@ -112,7 +112,8 @@ sub backup_init {
         node => $node,
         extra_tags => $self->extra_tags(),
         components => [],
-        session => RS::check_mount_guard($self->{scfg}, $self->{storeid}),
+        # The REST guard returns an empty list, which would leave the session key unpaired.
+        session => scalar(RS::check_mount_guard($self->{scfg}, $self->{storeid})),
     };
 
     my $config_class;

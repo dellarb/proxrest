@@ -58,6 +58,8 @@ volids() { pvesm list "$S_A" > "$ART/$1.native"; awk -v p="$S_A:" 'index($1, p) 
 inventory before
 volids before
 pve-restic list "$S_A" --json > "$ART/before.catalogue"
+# The two namespaces legitimately hold the same guest IDs (that is what namespaces are for), so points are
+# told apart by their volume names, not by VMID.
 python3 - "$ART" "$NS_A" "$NS_B" <<'PY'
 import json, sys
 from pathlib import Path
@@ -65,14 +67,14 @@ art, ns_a, ns_b = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
 points = json.loads((art / 'before.catalogue').read_text())['points']
 by_ns = {}
 for p in points:
-    by_ns.setdefault(p['ns'], set()).add(p['vmid'])
+    by_ns.setdefault(p['ns'], set()).add(p['volname'])
 assert set(by_ns) == {ns_a, ns_b}, by_ns
 assert len(by_ns[ns_a]) == 2 and len(by_ns[ns_b]) == 1, by_ns
-(art / 'write-vmids').write_text('\n'.join(str(v) for v in sorted(by_ns[ns_a])) + '\n')
-(art / 'other-vmids').write_text('\n'.join(str(v) for v in sorted(by_ns[ns_b])) + '\n')
+(art / 'write-vols').write_text('\n'.join(sorted(by_ns[ns_a])) + '\n')
+(art / 'other-vols').write_text('\n'.join(sorted(by_ns[ns_b])) + '\n')
 PY
-readarray -t WRITE_VMIDS < "$ART/write-vmids"
-readarray -t OTHER_VMIDS < "$ART/other-vmids"
+readarray -t WRITE_VOLS < "$ART/write-vols"
+readarray -t OTHER_VOLS < "$ART/other-vols"
 
 # Selecting the filter: only the write namespace is listed, and the filter changes nothing written.
 pvesm set "$S_A" --restic-list-namespace "$NS_A" > "$ART/select.log" 2>&1
@@ -80,12 +82,13 @@ volids filtered
 inventory after-select
 cmp -s "$ART/before.raw.json" "$ART/after-select.raw.json" \
   || { record "$NAME" FAIL "selecting the browse namespace changed the repository"; exit 1; }
-for vmid in "${WRITE_VMIDS[@]}"; do
-  grep -q "^$S_A:.* $vmid " "$ART/filtered.native" || { record "$NAME" FAIL "vm $vmid missing from the filtered list"; exit 1; }
+listed() { awk -v s="$S_A:" -v v="$1" 'index($1, s) == 1 && $1 == s v { found = 1 } END { exit !found }' "$ART/filtered.native"; }
+for vol in "${WRITE_VOLS[@]}"; do
+  listed "$vol" || { record "$NAME" FAIL "point $vol of $NS_A is missing from the filtered list"; exit 1; }
 done
-for vmid in "${OTHER_VMIDS[@]}"; do
-  if grep -q "^$S_A:.* $vmid " "$ART/filtered.native"; then
-    record "$NAME" FAIL "the sibling namespace's guest $vmid is listed although the filter selects $NS_A"; exit 1
+for vol in "${OTHER_VOLS[@]}"; do
+  if listed "$vol"; then
+    record "$NAME" FAIL "the sibling namespace's point $vol is listed although the filter selects $NS_A"; exit 1
   fi
 done
 # The storage definition: browsing is a display filter, the write namespace is untouched.
@@ -109,10 +112,12 @@ cmp -s "$ART/before.raw.json" "$ART/after-clear.raw.json" \
 # A filter that matches nothing lists nothing and still writes nothing.
 pvesm set "$S_A" --restic-list-namespace "absent-$RUN" > "$ART/absent.log" 2>&1
 volids absent
-[ -z "$(cat "$ART/absent.native")" ] || { record "$NAME" FAIL "a filter with no matching namespace listed points"; exit 1; }
+# The listing always carries its header row; a namespace with no points adds none.
+[ -z "$(awk 'NR > 1 && NF' "$ART/absent.native")" ] \
+  || { record "$NAME" FAIL "a filter with no matching namespace listed points"; exit 1; }
 pvesm set "$S_A" --delete restic-list-namespace > /dev/null 2>&1
 inventory after-absent
 cmp -s "$ART/before.raw.json" "$ART/after-absent.raw.json" \
   || { record "$NAME" FAIL "browsing under an empty filter changed the repository"; exit 1; }
 
-record "$NAME" PASS "selecting $NS_A lists exactly its ${#WRITE_VMIDS[@]} guests and hides the sibling namespace's; clearing restores the identical full listing; a non-matching filter lists nothing; the write namespace and the repository are unchanged throughout"
+record "$NAME" PASS "selecting $NS_A lists exactly its ${#WRITE_VOLS[@]} points and hides the sibling namespace's; clearing restores the identical full listing; a non-matching filter lists nothing; the write namespace and the repository are unchanged throughout"

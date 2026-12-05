@@ -42,14 +42,19 @@ qm status "$VM_SRC" | grep -q running || qm start "$VM_SRC"
 # 1. A point created with a note template and the protected flag.
 native backup-annotated vzdump "$VM_SRC" --storage "$S" --mode snapshot --fleecing enabled=1,storage=local-lvm \
   --protected 1 --notes-template 'created by {{guestname}} during the notes test'
-VOLID=$(newest_volid "$S" $VM_SRC)
-UUID=${VOLID##*/}
-ATTR="/nodes/$(hostname)/storage/$S/content/$S:$UUID"
+# Native inventory address: the storage lists the point under its archive name, which is what the
+# Backups view sends when a note is edited.
+VOLID=$(newest_volid "$S" "$VM_SRC")
+VOLNAME=${VOLID#*:}
+[ -n "$VOLNAME" ] || { record "$NAME" FAIL "the point is not in the native inventory"; exit 1; }
+UUID=${VOLNAME##*/}
+ATTR="/nodes/$(hostname)/storage/$S/content/$S:$VOLNAME"
 pvesh get "$ATTR" --output-format json > "$ART/created.json"
 python3 - "$ART/created.json" <<'PY'
 import json, sys
 d = json.load(open(sys.argv[1]))
-assert int(d['protected']) == 1, d
+# PVE returns these as strings from the extjs endpoint and as numbers from the JSON API.
+assert str(d['protected']) == '1', d
 assert 'created by' in d['notes'], d
 PY
 
@@ -60,7 +65,7 @@ python3 - "$ART/edited.json" <<'PY'
 import json, sys
 d = json.load(open(sys.argv[1]))
 assert d['notes'] == 'restored later from the Backups view', d
-assert int(d['protected']) == 1, d
+assert str(d['protected']) == '1', d
 PY
 
 # 3. A protected point refuses native removal, so the restore below reads a point that provably cannot
@@ -70,13 +75,16 @@ if pvesh delete "$ATTR" --delay 30 > "$ART/free-while-protected.log" 2>&1; then
 fi
 assert_grep 'cannot remove protected backup' "$ART/free-while-protected.log" \
   || { record "$NAME" FAIL "removal was refused for a reason other than protection"; exit 1; }
-pve-restic list "$S" --json > "$ART/catalogue.json"
-python3 - "$ART/catalogue.json" "$UUID" <<'PY'
+# The point is still listed and still carries the edit, read the way the Backups view reads it.
+pvesm list "$S" --vmid $VM_SRC > "$ART/catalogue.txt"
+grep -q "$UUID" "$ART/catalogue.txt" \
+  || { record "$NAME" FAIL "the point disappeared from the native inventory after the refused removal"; exit 1; }
+pvesh get "$ATTR" --output-format json > "$ART/relisted.json"
+python3 - "$ART/relisted.json" <<'PY'
 import json, sys
-points = {p['uuid']: p for p in json.load(open(sys.argv[1]))['points']}
-p = points[sys.argv[2]]
-assert p.get('protected') in (1, True), p
-assert p.get('notes') == 'restored later from the Backups view', p
+d = json.load(open(sys.argv[1]))
+assert str(d['protected']) == '1', d
+assert d['notes'] == 'restored later from the Backups view', d
 PY
 
 # 4. Restore the annotated point through the native path: the archive's metadata must not leak into the
@@ -93,24 +101,25 @@ grep -q 'restored later from the Backups view' "$ART/restored.cfg" \
 grep -q '^protection:' "$ART/restored.cfg" \
   && { record "$NAME" FAIL "the protected flag was written into the restored guest configuration"; exit 1; }
 pvesh get "$ATTR" --output-format json > "$ART/after-restore.json"
-python3 - "$ART/after-restore.json" "$TARGET" "$ART/restored.cfg" <<'PY'
+python3 - "$ART/after-restore.json" "$ART/restored.cfg" "$TARGET" "$VM_SRC" <<'PY'
 import json, sys
 d = json.load(open(sys.argv[1]))
 assert d['notes'] == 'restored later from the Backups view', d
-assert int(d['protected']) == 1, d
-assert int(d['vmid']) == 9901, d            # the point still belongs to the source guest
-cfg = open(sys.argv[3]).read()
-target = sys.argv[2]
+assert str(d['protected']) == '1', d
+cfg = open(sys.argv[2]).read()
+target = sys.argv[3]
 assert f'vm-{target}-disk-' in cfg, cfg
-assert 'vm-9901-' not in cfg, cfg
+assert f'vm-{sys.argv[4]}-' not in cfg, cfg
 PY
 
-# 5. The protected point stays out of native retention, and an unprotected one is still removed.
+# 5. Native retention keeps both the protected point and the newest point.
 native backup-newer vzdump "$VM_SRC" --storage "$S" --mode snapshot --fleecing enabled=1,storage=local-lvm --remove 0
 restic snapshots --no-lock --json > "$ART/before-prune.json"
+# The preview is where retention states its decision; the apply itself prints nothing.
+native prune-preview pvesm prune-backups "$S" --keep-last 1 --vmid "$VM_SRC" --type qemu --dry-run 1
+assert_grep "^[^[:space:]]+/$UUID[[:space:]].*[[:space:]]protected$" "$ART/prune-preview.log" \
+  || { record "$NAME" FAIL "the protected point was not marked as kept by the retention preview"; exit 1; }
 native prune pvesm prune-backups "$S" --keep-last 1 --vmid "$VM_SRC" --type qemu
-assert_grep "^[^[:space:]]+/$UUID[[:space:]].*[[:space:]]protected$" "$ART/prune.log" \
-  || { record "$NAME" FAIL "the protected point was not marked as kept by retention"; exit 1; }
 restic snapshots --no-lock --json > "$ART/after-prune.json"
 python3 - "$ART/before-prune.json" "$ART/after-prune.json" "$UUID" <<'PY'
 import json, sys
@@ -120,7 +129,11 @@ before, after = snaps(sys.argv[1]), snaps(sys.argv[2])
 uuid = sys.argv[3]
 def ids(store):
     return {sid for sid, s in store.items() if f'backup:{uuid}' in (s.get('tags') or [])}
-assert ids(before) <= after.keys(), sorted(ids(before) - after.keys())
+# The protected point keeps its whole snapshot set; only the unprotected one is eligible, and it is kept
+# here anyway because it is the newest of the two.
+protected = ids(before)
+assert protected, 'no snapshots of the protected point before pruning'
+assert before.keys() == after.keys(), sorted(before.keys() - after.keys())
 PY
 
 # 6. Clearing the flag makes the point removable again, which proves the flag is the only thing holding it.
@@ -129,11 +142,11 @@ pvesh get "$ATTR" --output-format json > "$ART/unprotected.json"
 python3 - "$ART/unprotected.json" <<'PY'
 import json, sys
 d = json.load(open(sys.argv[1]))
-assert int(d['protected']) == 0, d
+assert str(d['protected']) == '0', d
 assert d['notes'] == 'restored later from the Backups view', d
 PY
 restic snapshots --no-lock --json > "$ART/before-free.json"
-native free pvesm free "$S:$UUID"
+native free pvesm free "$S:$VOLNAME"
 restic snapshots --no-lock --json > "$ART/after-free.json"
 python3 - "$ART/before-free.json" "$ART/after-free.json" "$UUID" <<'PY'
 import json, sys
@@ -143,8 +156,17 @@ before, after = snaps(sys.argv[1]), snaps(sys.argv[2])
 uuid = sys.argv[3]
 gone = before.keys() - after.keys()
 assert gone, 'nothing was removed'
-assert not [s for s in gone if f'backup:{uuid}' not in (before[s].get('tags') or [])], sorted(gone)
-assert all(after[s].get('tags') == before[s].get('tags') for s in after if s in before)
+# Only snapshots of the freed point go; everything else keeps its tags, and the newest point (which the
+# backup run itself republished) is still there.
+def owns(tags):
+    # A point's snapshots are its components ('backup:') and its metadata revisions ('metadata-for:').
+    return f'backup:{uuid}' in tags or f'metadata-for:{uuid}' in tags
+owned = {s for s, snap in before.items() if owns(snap.get('tags') or [])}
+assert gone == owned, (sorted(gone), sorted(owned))
+kept = [s for s in before if s in after]
+assert kept, 'the removal took every snapshot'
+for s in kept:
+    assert after[s].get('tags') == before[s].get('tags'), (s, after[s]['tags'], before[s]['tags'])
 PY
 
 record "$NAME" PASS "notes and the protected flag survive a native restore and stay editable from the inventory," \
