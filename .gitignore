@@ -10,4 +10,7 @@ docs/phase*-gate.md
 docs/spikes/
 docs/evidence/
 docs/*.png
+# product images referenced by README.md are tracked, unlike the research screenshots above
+!docs/assets/
+!docs/assets/*.png
 tests/results/

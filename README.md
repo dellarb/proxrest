@@ -3,6 +3,8 @@
 ProxRest backs up Proxmox VMs and containers to ordinary Restic repositories, on local filesystem or to a Restic HTTP(S) server. It
 plugs into the standard Proxmox backup screens — no extra tooling, setup pages, or config files. The Restic repositories used are 100% vanilla Restic and support all the usual Restic tools to browse and manage.
 
+<img src="docs/assets/the-deal.png" alt="Proxmox VMs and containers backed up through ProxRest into a Restic backup host; Restic de-duplicates the backups so only unique data is stored." width="880">
+
 ## Install
 
 Run as root on each Proxmox node that will use the storage. Tested on Proxmox VE 9.3.1.

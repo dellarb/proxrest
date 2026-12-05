@@ -46,6 +46,8 @@ ln -s copyright "$ROOT/usr/share/doc/pve-restic/LICENSE"
 # operator documentation travels with the package
 install -m 0644 README.md CHANGELOG.md "$ROOT/usr/share/doc/pve-restic/"
 install -m 0644 docs/recovery.md docs/repository-format.md docs/testing.md docs/benchmarks.md docs/security.md docs/thirdparties.md "$ROOT/usr/share/doc/pve-restic/docs/"
+# the README illustration is linked relatively from the packaged README too
+install -D -m 0644 docs/assets/the-deal.png "$ROOT/usr/share/doc/pve-restic/docs/assets/the-deal.png"
 sed -i "s/^our \$VERSION_STRING = .*/our \$VERSION_STRING = '$VERSION';/" \
   "$ROOT/usr/share/perl5/PVE/Storage/Custom/ResticPlugin/Provider.pm"
 # the release version is the only place the package reports it; refuse to ship a mismatched build
