@@ -60,6 +60,25 @@ below are the worst case for deduplication and compression.
 | Repeat, nothing changed | 36 s | 0 MiB | 100% |
 | Repeat, 1 GiB changed | 51 s | ~1026 MiB | ~75% |
 
+8 GiB disk, 4 GiB changed between runs, repository over the network.
+
+| Run | Time | Added to repository | Dedupe |
+|---|---:|---:|---:|
+| First backup | 158 s | 8192 MiB | — |
+| Repeat, nothing changed | 68 s | ~0.3 MiB | 100% |
+| Repeat, 4 GiB changed | 114 s | ~4099 MiB | 50% |
+
+The three tables above use a single incompressible blob, the worst case for deduplication. A guest with the file mix a
+real system has — many small files, several large media files, database-style files and append-only logs —
+deduplicates far better and backs up faster, because the unchanged majority of the filesystem is skipped cheaply.
+8 GiB disk, 4 GiB rewritten between runs:
+
+| Run | Time | Added to repository | Dedupe |
+|---|---:|---:|---:|
+| First backup | 109 s | ~6203 MiB | 24% |
+| Repeat, nothing changed | 42 s | ~0.8 MiB | 100% |
+| Repeat, 4 GiB changed | 70 s | ~2318 MiB | 72% |
+
 ### Containers
 
 262 MiB container, local repository, single run per scenario.
@@ -87,6 +106,9 @@ data the repository never held, so there is nothing to deduplicate.
 - New data is stored once, at full size. Adding a 256 MiB file to a container adds about that much to the
   repository.
 - Small scattered edits in containers cost roughly 1 MiB each, more than the bytes edited.
+- A realistic mixed filesystem deduplicates better than a solid blob: the same 4 GiB change that adds 4 GiB to a
+  solid disk added 2.3 GiB (72% dedupe) to a guest with many small files, large media files, databases and logs, and
+  took 70 s instead of 114 s. Expect real guests to behave closer to the mixed figures.
 
 ## Limitations
 
@@ -149,4 +171,4 @@ their own licences.
 ProxRest itself is licensed [AGPL-3.0](LICENSE); the complete corresponding source is
 [github.com/dellarb/proxrest](https://github.com/dellarb/proxrest).
 
-[Recovery](docs/recovery.md) · [Repository format](docs/repository-format.md) · [Changelog](CHANGELOG.md) · [AGPL-3.0](LICENSE)
+[Recovery](docs/recovery.md) · [Repository format](docs/repository-format.md) · [Testing](docs/testing.md) · [Changelog](CHANGELOG.md) · [AGPL-3.0](LICENSE)
