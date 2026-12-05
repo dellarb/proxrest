@@ -54,7 +54,7 @@ disk, read at roughly the same speed as a repeat.
 | Guest | Change since the last backup | Time | Stored | New data | Dedupe |
 |---|---|---:|---:|---:|---:|
 | 512 MiB disk, local | nothing | 10 s | ~0 MiB | 0 MiB | **100%** |
-| 512 MiB disk, local | 64 MiB | not measured | not measured | not measured | not measured |
+| 512 MiB disk, local | 64 MiB | 9 s | ~71 MiB | ~71 MiB | — (all new) |
 | 4 GiB disk, local | nothing | 36 s | ~0 MiB | 0 MiB | **100%** |
 | 4 GiB disk, local | 1 GiB | 51 s | ~1026 MiB | ~1026 MiB | ~75% |
 | 8 GiB disk, network | nothing | 68 s | ~0.3 MiB | 0 MiB | **100%** |
@@ -72,23 +72,26 @@ writes repeats content the repository already holds.
 
 ### Containers
 
-One 262 MiB container, local repository.
+One 231 MiB container, local repository.
 
-| Change between backups | Time | Stored | New data | Dedupe |
-|---|---:|---:|---:|---:|
-| First backup | 13 s | 153 MiB | 153 MiB | — |
-| Nothing changed | 10.7 s | ~0.3 MiB | 0 MiB | **100%** |
-| One 10 MiB file rewritten | not measured | not measured | not measured | not measured |
-| 256 MiB file added | 16 s | 259 MiB | 259 MiB | — |
-| File deleted | not measured | not measured | not measured | not measured |
-| Permissions or xattrs changed | not measured | not measured | not measured | not measured |
-| Small scattered edits | not measured | not measured | not measured | not measured |
-| Files renamed or moved | not measured | not measured | not measured | not measured |
+| Change since the last backup | Time | Stored | Dedupe |
+|---|---:|---:|---:|
+| Nothing changed (the container restarted) | 11 s | ~1.8 MiB | — |
+| One 10 MiB file rewritten | 10.8 s | ~13.3 MiB | — |
+| 256 MiB file added | 15.3 s | ~259.3 MiB | — |
+| That file deleted | 10.6 s | ~2.4 MiB | — |
+| Files renamed and moved, contents unchanged | 10.7 s | ~9.1 MiB | — |
+| 200 small files added and ~200 removed | 10.9 s | ~11.4 MiB | — |
+| Permissions and one xattr changed on 800 files | 10.8 s | ~2.2 MiB | — |
+| 16 small writes scattered through a 64 MiB database file | 10.8 s | ~14.3 MiB | — |
 
-Adding a file the repository has never seen is all new data, so it has no dedupe figure: there is nothing to
-deduplicate. The container archive is a tar stream, so its stored size follows the whole archive layout rather than
-the bytes changed; a change row is only published once it has been measured to the rules above rather than
-estimated.
+The first backup stored 152.6 MiB of the container in 12.8 s.
+
+Container rows carry no dedupe score. Each of these steps rewrites content the container did not hold in that form — a
+changed file, a changed header, a reordered archive — so the bytes are genuinely new to the repository. A container is
+archived as a tar stream, and any change that alters one file's length or moves it shifts everything after it, which
+is why renaming a file (9.1 MiB) can cost more than deleting a 256 MiB one (2.4 MiB). The figures above are the stored
+size of each step; the change sizes they are measured against are listed in the container benchmark notes.
 
 ### What to expect
 

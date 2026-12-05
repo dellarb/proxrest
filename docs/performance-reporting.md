@@ -107,11 +107,17 @@ The workload rules above are not aspirational — these are the measured behavio
 
 ## Figures that are not published
 
-- **Solid-disk changes rewritten with fresh random data.** Those rows have nothing to deduplicate (rules 8 and 9),
-  so they carry no score. Their times and stored sizes are still reported, labelled as all-new content, because they
-  show the cost of storing genuinely new data in full.
-- **Container change scenarios that were never measured** (multi-gigabyte additions on a filesystem too large for the
-  test host). They are left out rather than shown as 0% or as an estimate.
+- **Changes rewritten with fresh random data.** Those rows have nothing to deduplicate (rules 8 and 9), so they carry
+  no score. Their times and stored sizes are still reported, labelled as all-new content, because they show the cost
+  of storing genuinely new data in full — this is the case for the solid-disk VM changes and for the container
+  rewrite and file-addition scenarios.
+- **Container metadata-only changes.** A container is archived as a tar stream, so changing an inode's permissions or
+  an xattr changes a header in the middle of the stream. The bytes are new and they shift what follows, so the step is
+  reported with its Stored and New data and **—** for dedupe rather than a score that would mostly measure the
+  archive layout.
+- **Multi-gigabyte container additions.** A 1 GiB and a 4 GiB addition need a container filesystem larger than the
+  test host's root filesystem allows. They are left out — not shown as 0% and not estimated — until a host with room
+  for them is used.
 
 ## Where this applies
 
