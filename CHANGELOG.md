@@ -2,7 +2,8 @@
 
 ## Unreleased
 
-- Add a testing guide (`docs/testing.md`) that describes every test suite, what each one shows, how to run it and which behaviours are out of scope.
+- Add `docs/testing.md`, a guide to every test suite and what it shows, and `docs/performance-reporting.md`, the
+  binding rules for how deduplication and timings are measured and stated.
 - Report deduplication as an efficiency score, 0% to 100%, over the data that could be deduplicated. Data the
   repository has never held counts neither for nor against it and is reported separately, so a backup that adds
   genuinely new content no longer looks like a deduplication failure.

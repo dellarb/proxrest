@@ -128,26 +128,34 @@ in ~16k small files, 30% in a few large media-like files, 10% in b-tree-like dat
 pages and appends to the logs. This is the more representative workload; `WORKLOAD=raw` (the default) stays
 reproducible against the earlier published figures.
 
-### Measured results (PVE 9.3.1, restic 0.18.0, 1 vCPU, repository over the network)
+### Measured results
 
-Median of three runs per combination.
+Reported according to [reporting performance and deduplication](performance-reporting.md): **Dedupe** is the share of
+the data this step had to consider that was already in the repository, and data the repository has never held counts
+neither for nor against it.
 
-| Workload | Disk / change | Step | Time | New data | Dedupe |
+The changed-step figures below predate that definition. The matrix at the time rewrote the changed region with fresh
+random data, which has nothing to deduplicate, so **those rows carry no dedupe score and are not published**. Their
+timings and stored sizes are still real: they show the cost of storing genuinely new content in full.
+
+| Workload | Disk / change | Step | Time | Stored | Dedupe |
 |---|---|---|---:|---:|---:|
-| raw | 8 GiB / 4 GiB | first backup | 158 s | 8192 MiB | — |
-| raw | 8 GiB / 4 GiB | nothing changed | 68 s | 0.3 MiB | 100% |
-| raw | 8 GiB / 4 GiB | 4 GiB changed | 114 s | 4099 MiB | 50% |
-| mixed | 8 GiB / 4 GiB | first backup | 109 s | 6203 MiB | 24% |
-| mixed | 8 GiB / 4 GiB | nothing changed | 42 s | 0.8 MiB | 100% |
-| mixed | 8 GiB / 4 GiB | 4 GiB changed | 70 s | 2318 MiB | 72% |
+| solid disk | 8 GiB / 4 GiB | first backup | 158 s | 8192 MiB | — |
+| solid disk | 8 GiB / 4 GiB | nothing changed | 68 s | 0.3 MiB | 100% |
+| solid disk | 8 GiB / 4 GiB | 4 GiB changed | 114 s | 4099 MiB | — (all new) |
+| mixed files | 8 GiB / 4 GiB | first backup | 109 s | 6203 MiB | — |
+| mixed files | 8 GiB / 4 GiB | nothing changed | 42 s | 0.8 MiB | 100% |
+| mixed files | 8 GiB / 4 GiB | 4 GiB changed | 70 s | 2318 MiB | *pending re-measurement* |
 
-Two results are worth calling out because they look surprising and are expected:
+Two results look surprising and are expected:
 
-- The mixed first backup deduplicates 24% against itself. The repetitive parts are real: unused ext4 blocks read as
-  zeros, and the database pages share a header, a constant free-space pattern and a per-page footer.
-- The mixed changed run adds less than the 4 GiB rewritten, because a lot of what the change step writes repeats
+- The first backup of the mixed filesystem stores 6203 MiB of an 8 GiB disk. The gap is not deduplication against an
+  earlier backup — there is none — but repeated content inside the single backup: unused ext4 blocks read as zeros,
+  and the database pages share a header, a constant free-space pattern and a per-page footer.
+- The mixed changed run stores less than the 4 GiB rewritten, because much of what the change step writes repeats
   content the repository already holds: the database rewrite changes only a few hundred bytes inside each touched page,
-  and the log append repeats the same line layout.
+  and the log append repeats the same line layout. Scoring that run needs a change built to the rules above, which is
+  why the cell is pending.
 
 Enhanced verification adds about 2 s to a run on these guests. The published figures are in the
 [performance section of the README](../README.md#performance).

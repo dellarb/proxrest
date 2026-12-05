@@ -41,7 +41,8 @@ throughput.
 
 **Dedupe** is deduplication efficiency, from 0% to 100%. **100%** means every byte that could be deduplicated was;
 **0%** means none was. Data the repository has never held is *new*: it counts neither for nor against dedupe, and is
-shown in its own column so the real cost stays visible.
+shown in its own column so the real cost stays visible. How every figure here is measured is set out in
+[reporting performance and deduplication](docs/performance-reporting.md).
 
 ### Virtual machines
 
@@ -156,4 +157,4 @@ their own licences.
 ProxRest itself is licensed [AGPL-3.0](LICENSE); the complete corresponding source is
 [github.com/dellarb/proxrest](https://github.com/dellarb/proxrest).
 
-[Recovery](docs/recovery.md) · [Repository format](docs/repository-format.md) · [Testing](docs/testing.md) · [Changelog](CHANGELOG.md) · [AGPL-3.0](LICENSE)
+[Recovery](docs/recovery.md) · [Repository format](docs/repository-format.md) · [Testing](docs/testing.md) · [Performance reporting](docs/performance-reporting.md) · [Changelog](CHANGELOG.md) · [AGPL-3.0](LICENSE)
