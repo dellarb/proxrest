@@ -111,6 +111,10 @@ DISK_MIB=8192 CHG_MIB=4096 CHG_OFFSET=2048 SCALE=4g REPEATS=3 97-performance-mat
 # a real repository over the network; each run uses its own namespace and its own data seed
 PERF_REMOTE_REPO=rest:https://host/path PERF_REMOTE_PW_ENV=RESTIC_PW BACKEND=remote \
   DISK_MIB=8192 CHG_MIB=4096 CHG_OFFSET=2048 SCALE=4g REPEATS=3 DATA_SALT=$RUN_ID 97-performance-matrix.sh
+
+# the same, with the realistic file mix instead of one solid blob
+PERF_REMOTE_REPO=rest:https://host/path PERF_REMOTE_PW_ENV=RESTIC_PW BACKEND=remote WORKLOAD=mixed \
+  DISK_MIB=8192 CHG_MIB=4096 SCALE=4g-mixed REPEATS=3 DATA_SALT=$RUN_ID 97-performance-matrix.sh
 ```
 
 Two properties of the remote mode matter for reading the results. An append-only rest-server exposes only the
@@ -160,5 +164,5 @@ These are scope limits, not open defects:
 - **mTLS client certificates.** System CAs and fingerprint pinning are supported; client certificates are not.
 - **Hypervisor rollback.** Recovery drills use a scrubbed host. Rolling a whole hypervisor back to a snapshot while
   keeping the package is not exercised.
-- **Benchmark realism.** The guests are small and synthetic, on a shared, low-core host with a fast local network.
-  Treat the times as behaviour, not guaranteed throughput.
+- **Benchmark realism.** The guests are synthetic (a solid blob or a scripted file mix), on a shared, low-core host with
+  a fast local network. Treat the times as behaviour, not guaranteed throughput.
