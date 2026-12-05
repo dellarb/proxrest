@@ -30,9 +30,7 @@ The installer verifies the latest published package (including betas) and instal
 ## Performance
 
 ProxRest reads the whole guest on every backup and lets Restic do the deduplication: Restic recognises sectors it
-already holds, skips storing them, and repeat backups are faster and add little or nothing to the repository. **Dedupe**
-is deduplication efficiency, 0% to 100%, over the data a step had to consider; content the repository has never held is
-*new* data, which counts neither for nor against the score and is shown beside it.
+already holds, skips storing them, and repeat backups are faster and add little or nothing to the repository. 
 
 ### Virtual machines
 
@@ -48,6 +46,7 @@ is deduplication efficiency, 0% to 100%, over the data a step had to consider; c
 | 8 GiB disk | nothing | 42 s | ~0.8 MiB | 0 MiB | **100%** |
 | 8 GiB disk | 4 GiB | 70 s | ~2318 MiB | ~2318 MiB | **76%** |
 
+**Dedupe** is deduplication efficiency, 0% (poor) to 100% (perfect).
 The test system was a modest consumer PC running Proxmox so absolute times will change depending on your hardware - relative times show the performance of Restic.
 
 ### Containers
