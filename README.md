@@ -41,14 +41,21 @@ against the score and is shown beside it.
 
 | Guest | Change since the last backup | Time | Stored | New data | Dedupe |
 |---|---|---:|---:|---:|---:|
+| 512 MiB disk | first backup | 16 s | 512 MiB | 512 MiB | n.a. |
 | 512 MiB disk | nothing | 10 s | ~0 MiB | 0 MiB | **100%** |
 | 512 MiB disk | 64 MiB | 9 s | ~71 MiB | ~71 MiB | n.a. |
+| 4 GiB disk | first backup | 95 s | 4096 MiB | 4096 MiB | n.a. |
 | 4 GiB disk | nothing | 36 s | ~0 MiB | 0 MiB | **100%** |
 | 4 GiB disk | 1 GiB | 51 s | ~1026 MiB | ~1026 MiB | ~75% |
+| 8 GiB disk | first backup | 158 s | 8192 MiB | 8192 MiB | n.a. |
 | 8 GiB disk | nothing | 68 s | ~0.3 MiB | 0 MiB | **100%** |
 | 8 GiB disk | 4 GiB | 114 s | 4099 MiB | 4099 MiB | n.a. |
+| 8 GiB disk, realistic filesystem | first backup | 109 s | ~6203 MiB | ~6200 MiB | n.a. |
 | 8 GiB disk, realistic filesystem | nothing | 42 s | ~0.8 MiB | 0 MiB | **100%** |
 | 8 GiB disk, realistic filesystem | 4 GiB | 70 s | ~2318 MiB | ~2318 MiB | **76%** |
+
+The first backup of each guest stores its whole disk and is listed for comparison; it has nothing to deduplicate
+against, so its dedupe is n.a.
 
 ### Containers
 

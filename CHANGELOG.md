@@ -3,8 +3,9 @@
 ## Unreleased
 
 - Condense the README performance section to a short lead, the VM and container tables, and a pointer to the detailed
-  reports. The measurement condition and the first-backup figures, previously in the README, are now stated in
-  `docs/performance-reporting.md`.
+  reports. The measurement condition and the container change explanation are now stated in
+  `docs/performance-reporting.md`; the VM table keeps a first-backup row for each guest, so a full first backup can be
+  compared with the repeats beside it.
 
 - Report each benchmark row on one line: the guest no longer carries a local or network label, a step with nothing to
   deduplicate reads **n.a.** instead of a dash, and the test conditions (small shared virtual machines, repositories on
