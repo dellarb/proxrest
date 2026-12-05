@@ -1,9 +1,10 @@
-# pve-restic repository format (schema 1)
+# RESTIC repository format (schema 1)
 
-An ordinary restic repository. pve-restic adds only standard snapshots and tags. Unrelated snapshots
-can live in the same repository and are ignored.
+An ordinary Restic repository. ProxRest adds only standard snapshots and tags, so a stock `restic` binary can list,
+copy, check and extract everything it writes. Unrelated snapshots can live in the same repository and are ignored.
 
-## Logical recovery point
+## Recovery point layout
+
 One backup = N **component** snapshots + 1 **commit** snapshot, all sharing `backup:<uuid>`.
 
 | component | file in snapshot | content |
@@ -44,6 +45,7 @@ When copying a single recovery point with Restic, use separate tag filters for
 `pve-restic,notes-for:<backup-uuid>` to carry all its records.
 
 ## Tags
+
 ```
 pve-restic  schema:1  ns:<namespace>  type:qemu|lxc  vmid:<id>  guest:<identity>  backup:<uuid>
 component:<name>  [name:<guest name>]  [extra tags]
@@ -51,7 +53,8 @@ commit only:  time:<epoch>  parts:<c1>+<c2>+...
 ```
 Values: `[A-Za-z0-9][A-Za-z0-9._-]{0,127}`; no escaping is needed because nothing else is accepted.
 
-## Manifest (example)
+## Manifest example
+
 ```json
 {
   "application": "pve-restic", "schema": 1, "provider_version": "0.1.0~beta3",
@@ -69,6 +72,7 @@ Values: `[A-Za-z0-9][A-Za-z0-9._-]{0,127}`; no escaping is needed because nothin
 No credentials are ever stored in manifests or tags.
 
 ## PVE volume ID
+
 `<storage>:backup/<type>/<vmid>/<YYYY-MM-DDTHH:MM:SSZ>/<backup-uuid>`, derived from the commit's tags.
 
 ## Manual extraction with stock Restic

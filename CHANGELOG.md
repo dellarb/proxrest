@@ -2,13 +2,19 @@
 
 ## Unreleased
 
-- Add `docs/testing.md`, a guide to every test suite and what it shows, and `docs/performance-reporting.md`, the
-  binding rules for how deduplication and timings are measured and stated.
+- Add `docs/testing.md`, an assurance summary of the scenarios ProxRest has been validated under and the check that
+  decided each one, and `docs/performance-reporting.md`, the binding rules for how deduplication and timings are
+  measured and stated.
+- Condense the README's performance section into a summary table; the measured figures, their vocabulary and the
+  measurement rules now sit in the reporting guide.
+- Retitle the repository format guide as the RESTIC repository format and state that a stock `restic` binary reads
+  everything ProxRest writes.
 - Report deduplication as an efficiency score, 0% to 100%, over the data that could be deduplicated. Data the
   repository has never held counts neither for nor against it and is reported separately, so a backup that adds
   genuinely new content no longer looks like a deduplication failure.
 - Measure an 8 GiB VM with a 4 GiB change against a repository on the network, and a realistic mixed filesystem
-  as well as a solid disk. The benchmark harness can target a remote repository and a mixed file workload.
+  as well as a solid disk. The benchmark harness can target a remote repository and a mixed file workload. Both a
+  1 GiB and a 4 GiB change now report deduplication efficiency over the data the step had to consider.
 
 - Automatically protect local repositories against mount loss and repository swaps. Add local storage without setting **Is Mountpoint**.
 

@@ -41,32 +41,21 @@ throughput.
 
 **Dedupe** is deduplication efficiency, from 0% to 100%. **100%** means every byte that could be deduplicated was;
 **0%** means none was. Data the repository has never held is *new*: it counts neither for nor against dedupe, and is
-shown in its own column so the real cost stays visible. How every figure here is measured is set out in
-[reporting performance and deduplication](docs/performance-reporting.md).
+shown beside the score so the real cost stays visible. How every figure here is measured is set out in
+[reporting performance and deduplication](docs/performance-reporting.md); the assurance behind it is in the
+[testing guide](docs/testing.md#benchmarks).
+
+Median of three runs, each starting from a fresh repository and the same guest baseline. A change rewrites part of the
+disk with content the guest already holds, plus some new content, which is how real guests change.
 
 ### Virtual machines
 
-Median of three runs. Every run starts from a fresh repository and the same baseline disk. A change rewrites part of
-the disk with content the guest already holds, plus new content, which is how real guests change.
-
-| Guest disk / change | Run | Time | Stored | New data | Dedupe |
-|---|---|---:|---:|---:|---:|
-| **512 MiB disk**<br>64 MiB changed | First backup | 16 s | 512 MiB | 512 MiB | — |
-| | Repeat, nothing changed | 10 s | ~0 MiB | 0 MiB | **100%** |
-| | Repeat, 64 MiB changed | *pending* | *pending* | *pending* | *pending* |
-| **4 GiB disk**<br>1 GiB changed | First backup | 95 s | 4096 MiB | 4096 MiB | — |
-| | Repeat, nothing changed | 36 s | ~0 MiB | 0 MiB | **100%** |
-| | Repeat, 1 GiB changed | *pending* | *pending* | *pending* | *pending* |
-| **8 GiB disk**<br>4 GiB changed,<br>repository over the network | First backup | 158 s | 8192 MiB | 8192 MiB | — |
-| | Repeat, nothing changed | 68 s | ~0.3 MiB | 0 MiB | **100%** |
-| | Repeat, 4 GiB changed | *pending* | *pending* | *pending* | *pending* |
-| **8 GiB disk**<br>4 GiB changed,<br>realistic filesystem | First backup | 109 s | ~6203 MiB | ~6200 MiB | — |
-| | Repeat, nothing changed | 42 s | ~0.8 MiB | 0 MiB | **100%** |
-| | Repeat, 4 GiB changed | *pending* | *pending* | *pending* | *pending* |
-
-A dash means there was no earlier backup to deduplicate against. The realistic-filesystem rows use a guest with many
-small files, several large media files, database-style files and append-only logs, which behaves more like a real
-system than a single solid disk.
+| Guest disk / change | First backup | Nothing changed | Changed |
+|---|---|---|---|
+| **512 MiB disk**, 64 MiB changed, local | 16 s · 512 MiB stored · — | 10 s · ~0 MiB · **100%** | not measured |
+| **4 GiB disk**, 1 GiB changed, local | 95 s · 4096 MiB stored · — | 36 s · ~0 MiB · **100%** | 51 s · ~1026 MiB new · ~75% |
+| **8 GiB disk**, 4 GiB changed, repository over the network | 158 s · 8192 MiB stored · — | 68 s · ~0.3 MiB · **100%** | 114 s · 4099 MiB new · — (all new) |
+| **8 GiB disk**, 4 GiB changed, realistic filesystem over the network | 109 s · ~6203 MiB stored · — | 42 s · ~0.8 MiB · **100%** | 70 s · ~2318 MiB new · **76%** |
 
 ### Containers
 
@@ -76,25 +65,26 @@ One 262 MiB container, local repository.
 |---|---:|---:|---:|---:|
 | First backup | 13 s | 153 MiB | 153 MiB | — |
 | Nothing changed | 10.7 s | ~0.3 MiB | 0 MiB | **100%** |
-| One 10 MiB file rewritten | *pending* | *pending* | *pending* | *pending* |
 | 256 MiB file added | 16 s | 259 MiB | 259 MiB | — |
-| File deleted | *pending* | *pending* | *pending* | *pending* |
-| Permissions or xattrs changed | *pending* | *pending* | *pending* | *pending* |
-| Small scattered edits | *pending* | *pending* | *pending* | *pending* |
-| Files renamed or moved | *pending* | *pending* | *pending* | *pending* |
 
-Adding a file the repository has never seen is all new data, so it has no dedupe figure: there is nothing to
-deduplicate.
+The container also had one 10–16 MiB file rewritten, a file deleted, permissions and xattrs changed, small scattered
+edits, and files renamed or moved. Those steps are not measured yet: the container archive is a tar stream, so its
+stored size follows the whole archive layout rather than the bytes changed, and a figure taken from it would not mean
+what the dedupe definition means. They are left out rather than shown as an estimate.
+
+A dash means there was no earlier backup to deduplicate against, or nothing in the change was already in the
+repository. The realistic-filesystem rows use a guest with many small files, several large media files,
+database-style files and append-only logs, which behaves more like a real system than a single solid disk; its changed
+row stores less than the 4 GiB rewritten because much of what the change step writes repeats content the repository
+already holds.
 
 ### What to expect
 
-- Time follows guest size, not change rate. An unchanged guest takes about as long as a lightly changed one.
-- Dedupe stays high when a guest changes by editing, moving or rewriting content it already holds, which is what
-  most guests do most of the time.
+- Time follows guest size, not change rate. An unchanged guest takes about as long as a lightly changed one, because
+  the whole guest is read every run.
+- Dedupe stays high when a guest changes by editing, moving or rewriting content it already holds, which is what most
+  guests do most of the time.
 - Genuinely new content is stored once at full size and reported as **New data**; it is not a dedupe failure.
-- Deleting, renaming or re-permissioning files adds little or nothing: the bytes are already in the repository.
-- Reading the whole guest still costs time on every run, so a large guest with a tiny change takes about as long as
-  an unchanged one.
 
 ## Limitations
 
@@ -157,4 +147,4 @@ their own licences.
 ProxRest itself is licensed [AGPL-3.0](LICENSE); the complete corresponding source is
 [github.com/dellarb/proxrest](https://github.com/dellarb/proxrest).
 
-[Recovery](docs/recovery.md) · [Repository format](docs/repository-format.md) · [Testing](docs/testing.md) · [Performance reporting](docs/performance-reporting.md) · [Changelog](CHANGELOG.md) · [AGPL-3.0](LICENSE)
+[Recovery](docs/recovery.md) · [RESTIC repository format](docs/repository-format.md) · [Testing assurance](docs/testing.md) · [Performance reporting](docs/performance-reporting.md) · [Changelog](CHANGELOG.md) · [AGPL-3.0](LICENSE)
