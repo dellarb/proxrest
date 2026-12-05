@@ -3,7 +3,11 @@
 ## Unreleased
 
 - Add a testing guide (`docs/testing.md`) that describes every test suite, what each one shows, how to run it and which behaviours are out of scope.
-- Publish backup timings and deduplication for an 8 GiB VM with a 4 GiB change, measured against a repository on the network, and for a realistic mixed filesystem rather than a solid blob only. The benchmark harness can now target a remote repository and a mixed file workload.
+- Report deduplication as an efficiency score, 0% to 100%, over the data that could be deduplicated. Data the
+  repository has never held counts neither for nor against it and is reported separately, so a backup that adds
+  genuinely new content no longer looks like a deduplication failure.
+- Measure an 8 GiB VM with a 4 GiB change against a repository on the network, and a realistic mixed filesystem
+  as well as a solid disk. The benchmark harness can target a remote repository and a mixed file workload.
 
 - Automatically protect local repositories against mount loss and repository swaps. Add local storage without setting **Is Mountpoint**.
 

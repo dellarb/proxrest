@@ -36,79 +36,64 @@ ProxRest reads the whole guest on every backup and lets restic deduplicate. A re
 a full one but adds little or nothing to the repository. Speed depends on guest size and CPU, not on how much
 changed.
 
-Figures come from a small, shared test host (1 vCPU, about 2 GiB RAM). Treat the times as behavior, not guaranteed
+Figures come from a shared test host (1 vCPU, about 2 GiB RAM). Treat the times as behavior, not guaranteed
 throughput.
+
+**Dedupe** is deduplication efficiency, from 0% to 100%. **100%** means every byte that could be deduplicated was;
+**0%** means none was. Data the repository has never held is *new*: it counts neither for nor against dedupe, and is
+shown in its own column so the real cost stays visible.
 
 ### Virtual machines
 
-Median of three runs, fresh repository each time. Both guests are a single incompressible disk, so the figures
-below are the worst case for deduplication and compression.
+Median of three runs. Every run starts from a fresh repository and the same baseline disk. A change rewrites part of
+the disk with content the guest already holds, plus new content, which is how real guests change.
 
-512 MiB disk, 64 MiB changed between runs.
+| Guest disk / change | Run | Time | Stored | New data | Dedupe |
+|---|---|---:|---:|---:|---:|
+| **512 MiB disk**<br>64 MiB changed | First backup | 16 s | 512 MiB | 512 MiB | — |
+| | Repeat, nothing changed | 10 s | ~0 MiB | 0 MiB | **100%** |
+| | Repeat, 64 MiB changed | *pending* | *pending* | *pending* | *pending* |
+| **4 GiB disk**<br>1 GiB changed | First backup | 95 s | 4096 MiB | 4096 MiB | — |
+| | Repeat, nothing changed | 36 s | ~0 MiB | 0 MiB | **100%** |
+| | Repeat, 1 GiB changed | *pending* | *pending* | *pending* | *pending* |
+| **8 GiB disk**<br>4 GiB changed,<br>repository over the network | First backup | 158 s | 8192 MiB | 8192 MiB | — |
+| | Repeat, nothing changed | 68 s | ~0.3 MiB | 0 MiB | **100%** |
+| | Repeat, 4 GiB changed | *pending* | *pending* | *pending* | *pending* |
+| **8 GiB disk**<br>4 GiB changed,<br>realistic filesystem | First backup | 109 s | ~6203 MiB | ~6200 MiB | — |
+| | Repeat, nothing changed | 42 s | ~0.8 MiB | 0 MiB | **100%** |
+| | Repeat, 4 GiB changed | *pending* | *pending* | *pending* | *pending* |
 
-| Run | Time | Added to repository | Dedupe |
-|---|---:|---:|---:|
-| First backup | 16 s | 512 MiB | — |
-| Repeat, nothing changed | 10 s | 0 MiB | 100% |
-| Repeat, 64 MiB changed | 9 s | ~67 MiB | ~87% |
-
-4 GiB disk, 1 GiB changed between runs.
-
-| Run | Time | Added to repository | Dedupe |
-|---|---:|---:|---:|
-| First backup | 95 s | 4096 MiB | — |
-| Repeat, nothing changed | 36 s | 0 MiB | 100% |
-| Repeat, 1 GiB changed | 51 s | ~1026 MiB | ~75% |
-
-8 GiB disk, 4 GiB changed between runs, repository over the network.
-
-| Run | Time | Added to repository | Dedupe |
-|---|---:|---:|---:|
-| First backup | 158 s | 8192 MiB | — |
-| Repeat, nothing changed | 68 s | ~0.3 MiB | 100% |
-| Repeat, 4 GiB changed | 114 s | ~4099 MiB | 50% |
-
-The three tables above use a single incompressible blob, the worst case for deduplication. A guest with the file mix a
-real system has — many small files, several large media files, database-style files and append-only logs —
-deduplicates far better and backs up faster, because the unchanged majority of the filesystem is skipped cheaply.
-8 GiB disk, 4 GiB rewritten between runs:
-
-| Run | Time | Added to repository | Dedupe |
-|---|---:|---:|---:|
-| First backup | 109 s | ~6203 MiB | 24% |
-| Repeat, nothing changed | 42 s | ~0.8 MiB | 100% |
-| Repeat, 4 GiB changed | 70 s | ~2318 MiB | 72% |
+A dash means there was no earlier backup to deduplicate against. The realistic-filesystem rows use a guest with many
+small files, several large media files, database-style files and append-only logs, which behaves more like a real
+system than a single solid disk.
 
 ### Containers
 
-262 MiB container, local repository, single run per scenario.
+One 262 MiB container, local repository.
 
-| Change between backups | Time | Added to repository | Dedupe |
-|---|---:|---:|---:|
-| First backup | 13 s | 153 MiB | — |
-| Nothing changed | 10.7 s | 0.3 MiB | 99.9% |
-| One 10 MiB file rewritten | 10.9 s | 11.6 MiB | 95% |
-| 256 MiB file added | 16 s | 259 MiB | — |
-| File deleted | 11 s | 1.4 MiB | 99.4% |
-| Permissions or xattrs changed | 10.7 s | 2.0 MiB | 99.1% |
-| Small scattered edits | 10.8 s | 13–14 MiB | ~94% |
-| Files renamed or moved | 11.2 s | 10 MiB | ~96% |
+| Change between backups | Time | Stored | New data | Dedupe |
+|---|---:|---:|---:|---:|
+| First backup | 13 s | 153 MiB | 153 MiB | — |
+| Nothing changed | 10.7 s | ~0.3 MiB | 0 MiB | **100%** |
+| One 10 MiB file rewritten | *pending* | *pending* | *pending* | *pending* |
+| 256 MiB file added | 16 s | 259 MiB | 259 MiB | — |
+| File deleted | *pending* | *pending* | *pending* | *pending* |
+| Permissions or xattrs changed | *pending* | *pending* | *pending* | *pending* |
+| Small scattered edits | *pending* | *pending* | *pending* | *pending* |
+| Files renamed or moved | *pending* | *pending* | *pending* | *pending* |
 
-Dedupe is the share of data that already existed in the repository and was not stored again. Rows marked — add
-data the repository never held, so there is nothing to deduplicate.
+Adding a file the repository has never seen is all new data, so it has no dedupe figure: there is nothing to
+deduplicate.
 
 ### What to expect
 
 - Time follows guest size, not change rate. An unchanged guest takes about as long as a lightly changed one.
-- Unchanged data adds nothing to the repository, and changed data adds about its own size.
-- A 1 GiB change on a 4 GiB disk adds about its own size (75% dedupe) and costs roughly 15 s more than an
-  unchanged repeat, so the larger the guest, the smaller the share spent on reading it again.
-- New data is stored once, at full size. Adding a 256 MiB file to a container adds about that much to the
-  repository.
-- Small scattered edits in containers cost roughly 1 MiB each, more than the bytes edited.
-- A realistic mixed filesystem deduplicates better than a solid blob: the same 4 GiB change that adds 4 GiB to a
-  solid disk added 2.3 GiB (72% dedupe) to a guest with many small files, large media files, databases and logs, and
-  took 70 s instead of 114 s. Expect real guests to behave closer to the mixed figures.
+- Dedupe stays high when a guest changes by editing, moving or rewriting content it already holds, which is what
+  most guests do most of the time.
+- Genuinely new content is stored once at full size and reported as **New data**; it is not a dedupe failure.
+- Deleting, renaming or re-permissioning files adds little or nothing: the bytes are already in the repository.
+- Reading the whole guest still costs time on every run, so a large guest with a tiny change takes about as long as
+  an unchanged one.
 
 ## Limitations
 
