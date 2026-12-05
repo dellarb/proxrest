@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.1.0~beta4
+
 - Add `docs/security.md`, a short statement of what ProxRest trusts, what append-only storage does and does not
   protect against, where credentials live and which limits stand, and `docs/thirdparties.md`, listing the runtime
   dependencies and their licences; the package now installs both. Rename `docs/performance-reporting.md` to

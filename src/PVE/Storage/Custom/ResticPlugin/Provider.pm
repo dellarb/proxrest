@@ -21,7 +21,7 @@ use PVE::Storage::Custom::ResticPlugin::Restic;
 
 BEGIN { *RS:: = \*PVE::Storage::Custom::ResticPlugin::Restic:: }
 
-our $VERSION_STRING = '0.1.0~beta3';
+our $VERSION_STRING = '0.1.0~beta4';
 my $RUNDIR = '/run/pve-restic';
 my $ID_MARKER = 'pve-restic-guest-id';
 
