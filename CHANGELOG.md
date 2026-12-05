@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Condense the README performance section to a short lead, the VM and container tables, and a pointer to the detailed
+  reports. The measurement condition and the first-backup figures, previously in the README, are now stated in
+  `docs/performance-reporting.md`.
+
+- Report each benchmark row on one line: the guest no longer carries a local or network label, a step with nothing to
+  deduplicate reads **n.a.** instead of a dash, and the test conditions (small shared virtual machines, repositories on
+  spinning disks) are stated once below the table.
 - Add `docs/testing.md`, an assurance summary of the scenarios ProxRest has been validated under and the check that
   decided each one, and `docs/performance-reporting.md`, the binding rules for how deduplication and timings are
   measured and stated.

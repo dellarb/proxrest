@@ -32,43 +32,23 @@ Notes and **Protected** set in Proxmox are stored with the backup and can be cha
 
 ## Performance
 
-ProxRest reads the whole guest on every backup and lets restic deduplicate. A repeat backup takes about as long as
-a full one but adds little or nothing to the repository. Speed depends on guest size and CPU, not on how much
-changed.
-
-Figures come from a small, shared virtual test machine, so they describe behavior rather than guaranteed
-throughput; a larger or dedicated host will be faster.
-
-**Dedupe** is deduplication efficiency, from 0% to 100%. **100%** means every byte that could be deduplicated was;
-**0%** means none was. Data the repository has never held is *new*: it counts neither for nor against dedupe, and is
-shown beside the score so the real cost stays visible. How every figure here is measured is set out in
-[reporting performance and deduplication](docs/performance-reporting.md); the assurance behind it is in the
-[testing guide](docs/testing.md#benchmarks).
-
-Median of three runs. Every run starts from a fresh repository and the same baseline disk; a change rewrites part of
-the disk with content the guest already holds, plus some new content. The first backup of each guest stores its whole
-disk, read at roughly the same speed as a repeat.
+ProxRest reads the whole guest on every backup and lets restic deduplicate, so a repeat backup takes about as long as
+a full one but adds little or nothing to the repository. **Dedupe** is deduplication efficiency, 0% to 100%, over the
+data a step had to consider; content the repository has never held is *new* data, which counts neither for nor
+against the score and is shown beside it.
 
 ### Virtual machines
 
 | Guest | Change since the last backup | Time | Stored | New data | Dedupe |
 |---|---|---:|---:|---:|---:|
-| 512 MiB disk, local | nothing | 10 s | ~0 MiB | 0 MiB | **100%** |
-| 512 MiB disk, local | 64 MiB | 9 s | ~71 MiB | ~71 MiB | — (all new) |
-| 4 GiB disk, local | nothing | 36 s | ~0 MiB | 0 MiB | **100%** |
-| 4 GiB disk, local | 1 GiB | 51 s | ~1026 MiB | ~1026 MiB | ~75% |
-| 8 GiB disk, network | nothing | 68 s | ~0.3 MiB | 0 MiB | **100%** |
-| 8 GiB disk, network | 4 GiB | 114 s | 4099 MiB | 4099 MiB | — (all new) |
-| 8 GiB disk, realistic filesystem, network | nothing | 42 s | ~0.8 MiB | 0 MiB | **100%** |
-| 8 GiB disk, realistic filesystem, network | 4 GiB | 70 s | ~2318 MiB | ~2318 MiB | **76%** |
-
-The first backups behind these repeats stored the whole guest: 512 MiB in 16 s, 4 GiB in 95 s, and 8 GiB over the
-network in 158 s (solid disk) and 109 s (realistic filesystem), storing 8192 MiB and 6203 MiB respectively.
-
-A dash means the change was all new content, so there was nothing to deduplicate. The realistic-filesystem guest has
-many small files, several large media files, database-style files and append-only logs, which behaves more like a real
-system than a single solid disk; its change stores less than the 4 GiB rewritten because much of what the change step
-writes repeats content the repository already holds.
+| 512 MiB disk | nothing | 10 s | ~0 MiB | 0 MiB | **100%** |
+| 512 MiB disk | 64 MiB | 9 s | ~71 MiB | ~71 MiB | n.a. |
+| 4 GiB disk | nothing | 36 s | ~0 MiB | 0 MiB | **100%** |
+| 4 GiB disk | 1 GiB | 51 s | ~1026 MiB | ~1026 MiB | ~75% |
+| 8 GiB disk | nothing | 68 s | ~0.3 MiB | 0 MiB | **100%** |
+| 8 GiB disk | 4 GiB | 114 s | 4099 MiB | 4099 MiB | n.a. |
+| 8 GiB disk, realistic filesystem | nothing | 42 s | ~0.8 MiB | 0 MiB | **100%** |
+| 8 GiB disk, realistic filesystem | 4 GiB | 70 s | ~2318 MiB | ~2318 MiB | **76%** |
 
 ### Containers
 
@@ -76,30 +56,19 @@ One 231 MiB container, local repository.
 
 | Change since the last backup | Time | Stored | Dedupe |
 |---|---:|---:|---:|
-| Nothing changed (the container restarted) | 11 s | ~1.8 MiB | — |
-| One 10 MiB file rewritten | 10.8 s | ~13.3 MiB | — |
-| 256 MiB file added | 15.3 s | ~259.3 MiB | — |
-| That file deleted | 10.6 s | ~2.4 MiB | — |
-| Files renamed and moved, contents unchanged | 10.7 s | ~9.1 MiB | — |
-| 200 small files added and ~200 removed | 10.9 s | ~11.4 MiB | — |
-| Permissions and one xattr changed on 800 files | 10.8 s | ~2.2 MiB | — |
-| 16 small writes scattered through a 64 MiB database file | 10.8 s | ~14.3 MiB | — |
+| Nothing changed (the container restarted) | 11 s | ~1.8 MiB | n.a. |
+| One 10 MiB file rewritten | 10.8 s | ~13.3 MiB | n.a. |
+| 256 MiB file added | 15.3 s | ~259.3 MiB | n.a. |
+| That file deleted | 10.6 s | ~2.4 MiB | n.a. |
+| Files renamed and moved, contents unchanged | 10.7 s | ~9.1 MiB | n.a. |
+| 200 small files added and ~200 removed | 10.9 s | ~11.4 MiB | n.a. |
+| Permissions and one xattr changed on 800 files | 10.8 s | ~2.2 MiB | n.a. |
+| 16 small writes scattered through a 64 MiB database file | 10.8 s | ~14.3 MiB | n.a. |
 
-The first backup stored 152.6 MiB of the container in 12.8 s.
-
-Container rows carry no dedupe score. Each of these steps rewrites content the container did not hold in that form — a
-changed file, a changed header, a reordered archive — so the bytes are genuinely new to the repository. A container is
-archived as a tar stream, and any change that alters one file's length or moves it shifts everything after it, which
-is why renaming a file (9.1 MiB) can cost more than deleting a 256 MiB one (2.4 MiB). The figures above are the stored
-size of each step; the change each step made is named in the row.
-
-### What to expect
-
-- Time follows guest size, not change rate. An unchanged guest takes about as long as a lightly changed one, because
-  the whole guest is read every run.
-- Dedupe stays high when a guest changes by editing, moving or rewriting content it already holds, which is what most
-  guests do most of the time.
-- Genuinely new content is stored once at full size and reported as **New data**; it is not a dedupe failure.
+These are medians of repeats on small, shared virtual machines with repositories on spinning disks: behaviour, not
+guaranteed throughput. How each figure is measured, what it means and where it comes from is set out in
+[reporting performance and deduplication](docs/performance-reporting.md); the assurance behind it is in the
+[testing guide](docs/testing.md#benchmarks).
 
 ## Limitations
 
