@@ -85,14 +85,14 @@ A score is only as meaningful as the data that produced it.
 
 ## Where the figures come from
 
-| Measurement | Harness | Raw output (project archive, never in the package) |
+| Measurement | Harness | Output |
 |---|---|---|
 | VM steps: first, unchanged, changed | `tests/integration/97-performance-matrix.sh` | per-run logs, `index.tsv`, `summary.md` |
 | Container change scenarios | `tests/benchmarks/lxc/bench-lxc.sh` | `lxc-benchmark.jsonl` |
 | Inventory listing times | `tests/integration/98-catalogue-benchmark.sh`, `tests/benchmarks/catalogue/` | catalogue result directories |
 
-A figure published in the README or this document is always a median of repeats taken from those files; the raw
-logs stay in the project's evidence archive so a figure can be re-derived without re-running the benchmark.
+A figure published in the README or this document is always a median of repeats taken from those outputs, so it can
+be re-derived from the recorded results without repeating the measurement.
 
 ## Checks in force
 
@@ -115,11 +115,10 @@ The workload rules above are not aspirational — these are the measured behavio
   an xattr changes a header in the middle of the stream. The bytes are new and they shift what follows, so the step is
   reported with its Stored and New data and **—** for dedupe rather than a score that would mostly measure the
   archive layout.
-- **Multi-gigabyte container additions.** A 1 GiB and a 4 GiB addition need a container filesystem larger than the
-  test host's root filesystem allows. They are left out — not shown as 0% and not estimated — until a host with room
-  for them is used.
+- **Multi-gigabyte container additions.** A 1 GiB and a 4 GiB addition need a container filesystem of that size on the
+  measurement host. Until a host with room for them is used, they are left out — not shown as 0% and not estimated.
 
 ## Where this applies
 
 The README's [performance section](../README.md#performance) follows these rules, as do
-[the testing assurance summary](testing.md) and any release note, changelog entry or report that quotes a figure.
+[the testing assurance summary](testing.md) and any release note, changelog entry or message that quotes a figure.

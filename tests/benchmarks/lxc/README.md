@@ -12,12 +12,12 @@ initially empty restic storage. Live repositories are never touched.
 | `bench-matrix.sh` | PVE host | A/B matrix: baseline vs sorted plugin, 3 repeats on fresh repositories, then cross-version restores |
 | `make-variants.sh` | workstation | Builds the `baseline` and `sorted` plugin variants from a git ref |
 | `run-remote.sh` | workstation | Copies the scripts to the host, starts the run detached, fetches `bench.jsonl` |
-| `summarize.py` | workstation | Renders `lxc-benchmark.jsonl` as Markdown tables (results live outside the repo, see below) |
+| `summarize.py` | workstation | Renders `lxc-benchmark.jsonl` as Markdown tables (results are kept outside the checkout) |
 
 Reserved VMIDs: 9950 (benchmark guest), 9951 (restore target), 9952 (clone for L11). `lib.sh` only allows 9900–9999.
 
-Raw results are project state, so they are kept **outside** the repository. Set `PROXREST_RESULTS` to the
-project's top-level `docs/results` directory (default: four levels up from this file, i.e. `<project>/docs/results`).
+Raw results are measurement output rather than source, so they are kept out of the repository. Set
+`PROXREST_RESULTS` to a directory outside the checkout to hold them (default: `results/` beside the checkout).
 
 ## Procedure
 
@@ -71,7 +71,7 @@ Not measured by this harness:
 - **Source reads**: `tar` reads the whole stream, so the source read is the submitted TAR minus headers. Not counted
   separately.
 - **Network bytes**: local repository only. The `network` field says so explicitly.
-- **Verification duration, HTTP and append-only**: not in this run (see the spike report).
+- **Verification duration, HTTP and append-only**: not measured in these scenarios.
 - **L15** (fresh-host restore): needs a second clean host.
 
 ## Restore checks (L13)
@@ -82,7 +82,7 @@ It then starts the container and reads a file.
 
 ## Limitations
 
-- One sample per scenario (no median of three). The host has 1 vCPU and 3 GiB RAM, so each run is slow and
-  low-variance results are not claimed.
-- Fixture sizes are scaled down (262 MiB base, 256 MiB added in L05 instead of 1 GiB) because the dev host has about
-  2.9 GiB free on `/` and 2.6 GiB on the repository mount.
+- One sample per scenario (no median of three); the measurement host is small, so each run is slow and low-variance
+  results are not claimed.
+- Fixture sizes are kept modest (262 MiB base, 256 MiB added in L05 instead of 1 GiB) to fit alongside the repository
+  on the measurement host.

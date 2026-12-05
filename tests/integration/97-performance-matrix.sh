@@ -63,12 +63,11 @@ fi
 [ $((CHG_OFFSET + CHG_MIB)) -le "$DISK_MIB" ] || { echo "CHG_OFFSET+CHG_MIB ($((CHG_OFFSET + CHG_MIB)) MiB) exceeds DISK_MIB ($DISK_MIB MiB)" >&2; exit 1; }
 
 # deterministic inputs, generated as streams onto the guest disk instead of full-size files:
-# a DISK_MIB pseudo-random baseline and a CHG_MIB replacement. Keeping no baseline file matters on a
-# small root filesystem, where a file as large as the guest disk does not fit next to the repo loop.
-# The same openssl parameters are used every run, so the baseline is reproducible.
-# Repositories live on a separate mount by default: the loop filesystem is formatted for this test and a
-# 4 GiB guest needs several GiB of unique packs, which must not compete with the PVE install for /. REPO_ROOT
-# is one directory per run; the local backend uses it directly and the REST backend serves it over HTTP.
+# a DISK_MIB pseudo-random baseline and a CHG_MIB replacement, so no file as large as the guest disk has to
+# exist on the host. The same openssl parameters are used every run, so the baseline is reproducible.
+# Repositories live on their own mount by default: a multi-gigabyte guest needs several GiB of unique packs,
+# which should not compete with the host system for space. REPO_ROOT is one directory per run; the local
+# backend uses it directly and the REST backend serves it over HTTP.
 REPO_ROOT=${REPO_ROOT:-/mnt/restic-local/perf}
 # Seed material per run. A local or loopback repository is deleted after its run, so the base seed alone
 # reproduces the published matrices; a remote repository is shared and never deleted, so the run tag is
@@ -91,8 +90,8 @@ INDEX=$PERF/index.tsv
 printf '#disk_mib\t%s\n#chg_mib\t%s\n#chg_offset\t%s\n#workload\t%s\n' \
   "$DISK_MIB" "$CHG_MIB" "$CHG_OFFSET" "$WORKLOAD" > "$INDEX"
 
-# LVM metadata archives and vzdump temp files land on the root filesystem even though the guest disk is
-# thin, and a full root fails mid-matrix with rc=28, which reads like a real failure in the logs. Keep a
+# LVM metadata archives and vzdump temp files land on the host system filesystem even though the guest disk
+# is thin, and a full one fails mid-matrix with rc=28, which reads like a real failure in the logs. Keep a
 # few hundred MiB free wherever the fixtures and repository live.
 NEED_FIX_MIB=512
 FIX_AVAIL_MIB=$(df -Pm "$(dirname "$FIXD")" | awk 'NR==2{print $4}')

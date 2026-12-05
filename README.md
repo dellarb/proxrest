@@ -36,8 +36,8 @@ ProxRest reads the whole guest on every backup and lets restic deduplicate. A re
 a full one but adds little or nothing to the repository. Speed depends on guest size and CPU, not on how much
 changed.
 
-Figures come from a shared test host (1 vCPU, about 2 GiB RAM). Treat the times as behavior, not guaranteed
-throughput.
+Figures come from a small, shared virtual test machine, so they describe behavior rather than guaranteed
+throughput; a larger or dedicated host will be faster.
 
 **Dedupe** is deduplication efficiency, from 0% to 100%. **100%** means every byte that could be deduplicated was;
 **0%** means none was. Data the repository has never held is *new*: it counts neither for nor against dedupe, and is
@@ -91,7 +91,7 @@ Container rows carry no dedupe score. Each of these steps rewrites content the c
 changed file, a changed header, a reordered archive — so the bytes are genuinely new to the repository. A container is
 archived as a tar stream, and any change that alters one file's length or moves it shifts everything after it, which
 is why renaming a file (9.1 MiB) can cost more than deleting a 256 MiB one (2.4 MiB). The figures above are the stored
-size of each step; the change sizes they are measured against are listed in the container benchmark notes.
+size of each step; the change each step made is named in the row.
 
 ### What to expect
 

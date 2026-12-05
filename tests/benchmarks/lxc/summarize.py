@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Summarise results/lxc-benchmark.jsonl as Markdown.
+"""Summarise lxc-benchmark.jsonl as Markdown.
 
 Backup records are grouped by (implementation, scenario); numeric metrics are reported as the
 median over repeats (rep field). Records without an implementation label (single runs) are
@@ -14,10 +14,9 @@ import sys
 from collections import defaultdict
 from pathlib import Path
 
-# Raw benchmark results are project state and are kept outside the repo, in the project's
-# top-level docs/ directory. Pass the file explicitly, or point PROXREST_RESULTS at that directory.
-_default = Path(os.environ.get("PROXREST_RESULTS",
-                               Path(__file__).resolve().parents[4] / "docs" / "results"))
+# Raw benchmark results are measurement output, not source, so they are kept out of the repo. Pass the
+# file explicitly, or point PROXREST_RESULTS at a directory outside the checkout to hold them.
+_default = Path(os.environ.get("PROXREST_RESULTS", Path(__file__).resolve().parents[4] / "results"))
 path = Path(sys.argv[1] if len(sys.argv) > 1 else _default / "lxc-benchmark.jsonl")
 rows = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
 

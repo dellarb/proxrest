@@ -3,10 +3,9 @@
 What ProxRest has been shown to do, in which scenario, against which check, and how often — so you can judge how far
 to rely on it before you point it at guests that matter. This is an assurance summary, not a test log: every row is a
 behaviour that was exercised on real Proxmox and verified by a check that cannot pass by accident (a checksum, a
-metadata comparison, a boot, or a refusal with nothing published). The raw logs, fixtures and result files behind
-every row are kept in the project's evidence archive, outside this package.
+metadata comparison, a boot, or a refusal with nothing published).
 
-## Why the evidence is layered
+## How the checking is layered
 
 Each layer answers a question the one below it cannot.
 
@@ -24,91 +23,91 @@ level where it was actually exercised.
 
 ## Assurance matrix
 
-Every row states the behaviour, the scenario that exercises it, the check that decides pass or fail, how many times
-it has been repeated in a full pass, and where the evidence is kept. "Every full pass" means the behaviour is
+Every row states the behaviour, the scenario that exercises it, the check that decides pass or fail, and how many
+times it has been repeated in a full pass. "Every full pass" means the behaviour is
 re-run by the whole integration matrix (`tests/integration/run-all.sh`) on the exact package being qualified, not
 once during development.
 
 ### Data integrity and round trip
 
-| Behaviour assured | Scenario exercised | How it is checked | Repeat | Evidence |
-|---|---|---|---|---|
-| A VM round trips through the native backup path | Stopped and running VM, `snapshot` mode, local, local REST and append-only REST repositories | Restored data disk matches the fixture checksum byte for byte; the restored guest reaches a login prompt | Every full pass, all three backends | archive: `*-final-native/vm-roundtrip-*` |
-| An unprivileged container round trips completely | Container with mount points, ACLs, xattrs and hardlinks | Rootfs and every mount point compared against the baseline: contents, mode, ownership, ACLs, xattrs, hardlinks; the container starts | Every full pass, all three backends | archive: `*-final-native/ct-roundtrip-*` |
-| A VM restore puts disks where the operator asked | Restore to a chosen target storage and an unused VMID | The target VMID has its own allocated volumes and its config names them; the source guest's disks are untouched | Every full pass | archive: `*-final-native/restore-variants*` |
-| Restore variants behave | Cross-storage restore, stop-mode backup, overwrite guard, identity guard | Each variant restores correctly, or is refused with a reason | Every full pass | archive: `*-final-native/restore-variants*` |
-| Firmware and excluded disks are handled | VM with EFI disk, TPM state and an excluded disk | EFI and TPM state archived and restored (hashes match); the excluded disk stays out of the point; the guest boots | Every full pass | archive: `*-final-native/vm-firmware*` |
-| Large disks stream without staging | 16 GiB logical disk | No staging file is created; restored checksum matches and the restore is thin-allocated | Every full pass | archive: `*-final-native/staging-*` |
-| Privileged containers are refused rather than half-backed-up | Privileged container backup attempt | Refused at backup time with an explanation, and the published snapshot set is unchanged | Every full pass | archive: `*-final-native/privileged-ct*` |
-| The repository is readable without ProxRest | Any point, read with stock restic only | Data extracted with plain `restic dump` matches the guest; no ProxRest code involved | Every full pass | archive: `*-final-native/manual-extract*` |
-| A copied repository is still a repository | Repository copied with stock restic to a new location | ProxRest discovers the copy and restores from it byte for byte | Every full pass | archive: `*-final-native/repository-copy*` |
+| Behaviour assured | Scenario exercised | How it is checked | Repeat |
+|---|---|---|---|
+| A VM round trips through the native backup path | Stopped and running VM, `snapshot` mode, local, local REST and append-only REST repositories | Restored data disk matches the fixture checksum byte for byte; the restored guest reaches a login prompt | Every full pass, all three backends |
+| An unprivileged container round trips completely | Container with mount points, ACLs, xattrs and hardlinks | Rootfs and every mount point compared against the baseline: contents, mode, ownership, ACLs, xattrs, hardlinks; the container starts | Every full pass, all three backends |
+| A VM restore puts disks where the operator asked | Restore to a chosen target storage and an unused VMID | The target VMID has its own allocated volumes and its config names them; the source guest's disks are untouched | Every full pass |
+| Restore variants behave | Cross-storage restore, stop-mode backup, overwrite guard, identity guard | Each variant restores correctly, or is refused with a reason | Every full pass |
+| Firmware and excluded disks are handled | VM with EFI disk, TPM state and an excluded disk | EFI and TPM state archived and restored (hashes match); the excluded disk stays out of the point; the guest boots | Every full pass |
+| Large disks stream without staging | 16 GiB logical disk | No staging file is created; restored checksum matches and the restore is thin-allocated | Every full pass |
+| Privileged containers are refused rather than half-backed-up | Privileged container backup attempt | Refused at backup time with an explanation, and the published snapshot set is unchanged | Every full pass |
+| The repository is readable without ProxRest | Any point, read with stock restic only | Data extracted with plain `restic dump` matches the guest; no ProxRest code involved | Every full pass |
+| A copied repository is still a repository | Repository copied with stock restic to a new location | ProxRest discovers the copy and restores from it byte for byte | Every full pass |
 
 ### Failure and interruption
 
-| Behaviour assured | Scenario exercised | How it is checked | Repeat | Evidence |
-|---|---|---|---|---|
-| Failures fail cleanly and publish nothing | A killed backup, a killed container producer, a wrong password, an unreachable endpoint, a missing mount | Each fails with a clear error and leaves the published snapshot set unchanged | Every full pass | archive: `*-final-native/failures*` |
-| Losing a mount mid-backup does not write to the detached path | Local repository unmounted while a backup runs | The operation fails; nothing is written under the no-longer-mounted directory | Every full pass | archive: `*-final-native/mount-loss*` |
-| Cancelling a task cleans up | Native task cancellation mid-backup | The task ends, earlier points remain, fleecing volumes and the writer are released | Every full pass | archive: `*-final-native/native-cancel*` |
-| Interruptions leave no stale locks | Interrupted backups; genuine stale locks planted deliberately | Only genuinely stale locks are removed; active ones are kept | Every full pass | archive: `*-final-native/stale-locks*` |
-| Gaps recover on retry | Network dropped before commit, repository full, interrupted restore, restore destination full, interrupted deletion | Prior points stay intact; the retry succeeds; the reported state is truthful | Every full pass, five cases | archive: `*-final-native/gap-*` |
-| Hostile payloads cannot become a restore | Symlinks, directories and FIFOs offered as disk payloads | Restore refuses each one before touching the target | Every full pass | archive: `*-final-native/hostile-restore*` |
+| Behaviour assured | Scenario exercised | How it is checked | Repeat |
+|---|---|---|---|
+| Failures fail cleanly and publish nothing | A killed backup, a killed container producer, a wrong password, an unreachable endpoint, a missing mount | Each fails with a clear error and leaves the published snapshot set unchanged | Every full pass |
+| Losing a mount mid-backup does not write to the detached path | Local repository unmounted while a backup runs | The operation fails; nothing is written under the no-longer-mounted directory | Every full pass |
+| Cancelling a task cleans up | Native task cancellation mid-backup | The task ends, earlier points remain, fleecing volumes and the writer are released | Every full pass |
+| Interruptions leave no stale locks | Interrupted backups; genuine stale locks planted deliberately | Only genuinely stale locks are removed; active ones are kept | Every full pass |
+| Gaps recover on retry | Network dropped before commit, repository full, interrupted restore, restore destination full, interrupted deletion | Prior points stay intact; the retry succeeds; the reported state is truthful | Every full pass, five cases |
+| Hostile payloads cannot become a restore | Symlinks, directories and FIFOs offered as disk payloads | Restore refuses each one before touching the target | Every full pass |
 
 ### Trust, secrets and hostile input
 
-| Behaviour assured | Scenario exercised | How it is checked | Repeat | Evidence |
-|---|---|---|---|---|
-| Untrusted endpoints are refused, visibly | HTTPS endpoint with an unpinned certificate | Refused, and the observed fingerprint is printed so it can be pinned deliberately | Every full pass | archive: `*-final-native/tls-untrusted-endpoint*` |
-| The certificate pin lifecycle is complete | Wrong pin, malformed pin, unrelated storage edit, bad rotation, missing certificate, verified rotation, export and reattach | The pin survives unrelated edits, fails closed on a missing or replaced certificate, and a verified rotation replaces it at mode 0600 | Every full pass | archive: `*-tls/` |
-| Secrets never reach a log | Success and failure paths, with all notification channels enabled | Task logs, the journal, notification bodies and artefacts scanned for credentials: never present | Every full pass | archive: `*-final-native/secrets-notification*` |
-| Host configuration capture withholds key material | Host-config capture, plus recovery export | PVE secrets and keys are excluded; the export is 0600 and omits secrets unless explicitly requested | Every full pass | archive: `*-final-native/host-config-export*` |
-| Malformed and hostile metadata is rejected, not trusted | Unit cases plus a real point edited to be inconsistent (bad schema, duplicate components, unresolvable tags, missing component, hostile paths) | Each is rejected with a reason and never listed as restorable | Every full pass (offline) | `tests/unit/catalogue.t`, `tests/unit/safety.t` |
+| Behaviour assured | Scenario exercised | How it is checked | Repeat |
+|---|---|---|---|
+| Untrusted endpoints are refused, visibly | HTTPS endpoint with an unpinned certificate | Refused, and the observed fingerprint is printed so it can be pinned deliberately | Every full pass |
+| The certificate pin lifecycle is complete | Wrong pin, malformed pin, unrelated storage edit, bad rotation, missing certificate, verified rotation, export and reattach | The pin survives unrelated edits, fails closed on a missing or replaced certificate, and a verified rotation replaces it at mode 0600 | Every full pass |
+| Secrets never reach a log | Success and failure paths, with all notification channels enabled | Task logs, the journal, notification bodies and artefacts scanned for credentials: never present | Every full pass |
+| Host configuration capture withholds key material | Host-config capture, plus recovery export | PVE secrets and keys are excluded; the export is 0600 and omits secrets unless explicitly requested | Every full pass |
+| Malformed and hostile metadata is rejected, not trusted | Unit cases plus a real point edited to be inconsistent (bad schema, duplicate components, unresolvable tags, missing component, hostile paths) | Each is rejected with a reason and never listed as restorable | Every full pass (offline) |
 
 ### Retention and deletion
 
-| Behaviour assured | Scenario exercised | How it is checked | Repeat | Evidence |
-|---|---|---|---|---|
-| A preview changes nothing | Native retention dry run and `pve-restic prune` preview | The repository is identical before and after | Every full pass | archive: `*-final-native/retention-*` |
-| Retention deletes exactly the selection | Native retention with keep policies; `pve-restic forget` | Only the selected points and their components are removed; the native task summary counts exactly what went | Every full pass | archive: `*-final-native/native-prune-summary*` |
-| A failed deletion is reported as a failure | Deletion that cannot complete | The point is not counted as deleted and the outcome says so | Every full pass | archive: `*-final-native/failed-deletion*` |
-| Orphan cleanup stays in scope | Orphaned component groups, with and without an age threshold, while a writer holds a lock, on append-only storage | Previews first; respects the age threshold; refuses on append-only and while a writer holds a lock; removes only in scope | Every full pass | archive: `*-final-native/orphan-cleanup*` |
-| Append-only storage is honoured | Deletion and destructive maintenance against an append-only repository | Refused through the plugin, nothing removed | Every full pass | archive: `*-final-native/append-only-*` |
+| Behaviour assured | Scenario exercised | How it is checked | Repeat |
+|---|---|---|---|
+| A preview changes nothing | Native retention dry run and `pve-restic prune` preview | The repository is identical before and after | Every full pass |
+| Retention deletes exactly the selection | Native retention with keep policies; `pve-restic forget` | Only the selected points and their components are removed; the native task summary counts exactly what went | Every full pass |
+| A failed deletion is reported as a failure | Deletion that cannot complete | The point is not counted as deleted and the outcome says so | Every full pass |
+| Orphan cleanup stays in scope | Orphaned component groups, with and without an age threshold, while a writer holds a lock, on append-only storage | Previews first; respects the age threshold; refuses on append-only and while a writer holds a lock; removes only in scope | Every full pass |
+| Append-only storage is honoured | Deletion and destructive maintenance against an append-only repository | Refused through the plugin, nothing removed | Every full pass |
 
 ### Scale and responsiveness
 
-| Behaviour assured | Scenario exercised | How it is checked | Repeat | Evidence |
-|---|---|---|---|---|
-| Large inventories stay usable | Inventories up to 900 points, cold and warm, local and over a 25 ms round-trip network, opened in a real browser | Listing time measured, and results compared with serial validation for equality | Every full pass (benchmark), each qualification | archive: `*-catalogue/`, `*-gui/` |
-| Cold browsing is fast without weakening validation | Cold cache, three or more points needing validation | One read-only mount serves all reads; results identical to serial validation, including malformed and missing components | Every full pass | archive: `*-final-native/batch-mount*` |
-| A mount problem never decides a rejection | Mount unavailable, mount killed, backend disappearing mid-listing, worker killed with SIGKILL | Falls back to `restic dump` per file; nothing left mounted, no stray processes, and no transient error cached as a rejection | Every full pass | archive: `*-final-native/batch-mount*` |
-| The validation cache is never authoritative | Cache deleted, corrupted, stale after a repository change, and a transient failure mid-listing | Recovers by revalidating; never caches a transient failure; restore and deletion never consult it | Every full pass | archive: `*-final-native/validation-cache*` |
-| Namespace filtering does not change what is written | Namespace browse filter | The inventory is filtered for display only; the written points are unchanged | Every full pass | archive: `*-final-native/namespace-browse*` |
+| Behaviour assured | Scenario exercised | How it is checked | Repeat |
+|---|---|---|---|
+| Large inventories stay usable | Inventories up to 900 points, cold and warm, local and over a 25 ms round-trip network, opened in a real browser | Listing time measured, and results compared with serial validation for equality | Every full pass (benchmark), each qualification |
+| Cold browsing is fast without weakening validation | Cold cache, three or more points needing validation | One read-only mount serves all reads; results identical to serial validation, including malformed and missing components | Every full pass |
+| A mount problem never decides a rejection | Mount unavailable, mount killed, backend disappearing mid-listing, worker killed with SIGKILL | Falls back to `restic dump` per file; nothing left mounted, no stray processes, and no transient error cached as a rejection | Every full pass |
+| The validation cache is never authoritative | Cache deleted, corrupted, stale after a repository change, and a transient failure mid-listing | Recovers by revalidating; never caches a transient failure; restore and deletion never consult it | Every full pass |
+| Namespace filtering does not change what is written | Namespace browse filter | The inventory is filtered for display only; the written points are unchanged | Every full pass |
 
 ### Native web UI
 
-| Behaviour assured | Scenario exercised | How it is checked | Repeat | Evidence |
-|---|---|---|---|---|
-| Storage can be added entirely in the Proxmox UI | Add → Custom Plugins → Restic, for a new repository, an existing repository, and with wrong credentials | The storage appears, its credentials stay masked, and the error cases report the real reason | Every full pass | archive: `*-gui/setup.log` |
-| Restore works from the **Restore** button | VM and container selected in the storage's **Backups** view | Native task reaches OK, the VM boots and the container starts, payloads equal the baselines | Every full pass | archive: `*-gui/restore.log` |
-| The inventory behaves like a native storage | Large inventory opened in the real PVE grid | Rows populate, search and sort work, and timings are recorded | Every full pass | archive: `*-gui/`, `*-catalogue/gui-*` |
+| Behaviour assured | Scenario exercised | How it is checked | Repeat |
+|---|---|---|---|
+| Storage can be added entirely in the Proxmox UI | Add → Custom Plugins → Restic, for a new repository, an existing repository, and with wrong credentials | The storage appears, its credentials stay masked, and the error cases report the real reason | Every full pass |
+| Restore works from the **Restore** button | VM and container selected in the storage's **Backups** view | Native task reaches OK, the VM boots and the container starts, payloads equal the baselines | Every full pass |
+| The inventory behaves like a native storage | Large inventory opened in the real PVE grid | Rows populate, search and sort work, and timings are recorded | Every full pass |
 
 ### Packaging and lifecycle
 
-| Behaviour assured | Scenario exercised | How it is checked | Repeat | Evidence |
-|---|---|---|---|---|
-| A package upgrade loses nothing | Real Debian upgrade from the previous release to the candidate | Snapshot sets, native inventory and storage definition identical before and after; PVE daemons active; operator documents installed | Every release qualification | archive: `*-extra/package-upgrade/`, `*-upgrade/` |
-| Removal and reinstall preserve data | `apt remove` then reinstall | Repository data, storage definitions and secret files remain in place | Every release qualification | archive: `*-lifecycle/` |
-| A fresh node can attach an existing repository | Clean disposable node, credentials entered by hand in the wizard | The existing points are discoverable and guest data recovers | Every release qualification | archive: `*-cold-dr/stageBC/` |
-| The package builds reproducibly | Build in the checkout, in a fresh clone elsewhere, and at the final commit | Byte-identical `.deb`; installed file checksum matches; `dpkg -V` clean after upgrade | Every release qualification | release qualification report |
+| Behaviour assured | Scenario exercised | How it is checked | Repeat |
+|---|---|---|---|
+| A package upgrade loses nothing | Real Debian upgrade from the previous release to the candidate | Snapshot sets, native inventory and storage definition identical before and after; PVE daemons active; operator documents installed | Every release qualification |
+| Removal and reinstall preserve data | `apt remove` then reinstall | Repository data, storage definitions and secret files remain in place | Every release qualification |
+| A fresh node can attach an existing repository | Clean disposable node, credentials entered by hand in the wizard | The existing points are discoverable and guest data recovers | Every release qualification |
+| The package builds reproducibly | Build in the checkout, in a fresh clone elsewhere, and at the final commit | Byte-identical `.deb`; installed file checksum matches; `dpkg -V` clean after upgrade | Every release qualification |
 
 ### Recovery drills
 
-| Behaviour assured | Scenario exercised | How it is checked | Repeat | Evidence |
-|---|---|---|---|---|
-| Recovery from a bare node works | Host scrubbed (guests, volumes, storage definitions, credentials, pins, package and caches removed, then rebooted), exact package reinstalled, repository attached by location and password only | Preflight proves nothing was retained; VM, container and EFI/TPM VM restored to new IDs with hashes and metadata equal to independent baselines; both VMs reach login; the container starts | Each qualification | archive: `*-cold-dr/` |
-| Recovery without ProxRest works | Any point, extracted with stock restic on a separate machine | Extracted payload matches the independent baseline | Every full pass | archive: `*-final-native/manual-extract*` |
+| Behaviour assured | Scenario exercised | How it is checked | Repeat |
+|---|---|---|---|
+| Recovery from a bare node works | Host scrubbed (guests, volumes, storage definitions, credentials, pins, package and caches removed, then rebooted), exact package reinstalled, repository attached by location and password only | Preflight proves nothing was retained; VM, container and EFI/TPM VM restored to new IDs with hashes and metadata equal to independent baselines; both VMs reach login; the container starts | Each qualification |
+| Recovery without ProxRest works | Any point, extracted with stock restic on a separate machine | Extracted payload matches the independent baseline | Every full pass |
 
-## Why you can believe the matrix
+## Why the checks can be trusted
 
 The checks are themselves checked, and the harness is built so it cannot quietly pass:
 

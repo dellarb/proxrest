@@ -1,8 +1,7 @@
 #!/bin/bash
-# Full single-host spike regression. Run ON the disposable PVE host as root:
-#   RESULTS=/root/spike-results bash tests/integration/run-all.sh
-# Prereqs: /etc/pve-restic-disposable marker, storages restic-local/-rest/-remote
-# (spike runbook is kept outside the repo: ../docs/progress.md and ../docs/spike.md),
+# Full single-host regression matrix. Run ON the disposable PVE host as root:
+#   RESULTS=/root/results bash tests/integration/run-all.sh
+# Prereqs: /etc/pve-restic-disposable marker, storages restic-local/-rest/-remote,
 # fixtures from 01-fixtures.sh (VM 9901, CT 9902).
 D=$(dirname "$0")
 . "$D/lib.sh"
