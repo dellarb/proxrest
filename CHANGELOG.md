@@ -5,8 +5,8 @@
 - Add `docs/testing.md`, an assurance summary of the scenarios ProxRest has been validated under and the check that
   decided each one, and `docs/performance-reporting.md`, the binding rules for how deduplication and timings are
   measured and stated.
-- Condense the README's performance section into a summary table; the measured figures, their vocabulary and the
-  measurement rules now sit in the reporting guide.
+- Report the measured deduplication efficiency of a 1 GiB and a 4 GiB VM change and of a realistic mixed
+  filesystem, in per-step tables, and leave steps that have not been measured clearly marked as such.
 - Retitle the repository format guide as the RESTIC repository format and state that a stock `restic` binary reads
   everything ProxRest writes.
 - Report deduplication as an efficiency score, 0% to 100%, over the data that could be deduplicated. Data the

@@ -45,17 +45,34 @@ shown beside the score so the real cost stays visible. How every figure here is 
 [reporting performance and deduplication](docs/performance-reporting.md); the assurance behind it is in the
 [testing guide](docs/testing.md#benchmarks).
 
-Median of three runs, each starting from a fresh repository and the same guest baseline. A change rewrites part of the
-disk with content the guest already holds, plus some new content, which is how real guests change.
+Median of three runs. Every run starts from a fresh repository and the same baseline disk. A change rewrites part of
+the disk with content the guest already holds, plus new content, which is how real guests change.
 
 ### Virtual machines
 
-| Guest disk / change | First backup | Nothing changed | Changed |
-|---|---|---|---|
-| **512 MiB disk**, 64 MiB changed, local | 16 s · 512 MiB stored · — | 10 s · ~0 MiB · **100%** | not measured |
-| **4 GiB disk**, 1 GiB changed, local | 95 s · 4096 MiB stored · — | 36 s · ~0 MiB · **100%** | 51 s · ~1026 MiB new · ~75% |
-| **8 GiB disk**, 4 GiB changed, repository over the network | 158 s · 8192 MiB stored · — | 68 s · ~0.3 MiB · **100%** | 114 s · 4099 MiB new · — (all new) |
-| **8 GiB disk**, 4 GiB changed, realistic filesystem over the network | 109 s · ~6203 MiB stored · — | 42 s · ~0.8 MiB · **100%** | 70 s · ~2318 MiB new · **76%** |
+| Guest disk / change | Run | Time | Stored | New data | Dedupe |
+|---|---|---:|---:|---:|---:|
+| **512 MiB disk**<br>64 MiB changed | First backup | 16 s | 512 MiB | 512 MiB | — |
+| ↳ | Repeat, nothing changed | 10 s | ~0 MiB | 0 MiB | **100%** |
+| ↳ | Repeat, 64 MiB changed | not measured | not measured | not measured | not measured |
+| **4 GiB disk**<br>1 GiB changed | First backup | 95 s | 4096 MiB | 4096 MiB | — |
+| ↳ | Repeat, nothing changed | 36 s | ~0 MiB | 0 MiB | **100%** |
+| ↳ | Repeat, 1 GiB changed | 51 s | ~1026 MiB | ~1026 MiB | ~75% |
+| **8 GiB disk**<br>4 GiB changed,<br>repository over the network | First backup | 158 s | 8192 MiB | 8192 MiB | — |
+| ↳ | Repeat, nothing changed | 68 s | ~0.3 MiB | 0 MiB | **100%** |
+| ↳ | Repeat, 4 GiB changed | 114 s | 4099 MiB | 4099 MiB | — (all new) |
+| **8 GiB disk**<br>4 GiB changed,<br>realistic filesystem | First backup | 109 s | ~6203 MiB | ~6200 MiB | — |
+| ↳ | Repeat, nothing changed | 42 s | ~0.8 MiB | 0 MiB | **100%** |
+| ↳ | Repeat, 4 GiB changed | 70 s | ~2318 MiB | ~2318 MiB | **76%** |
+
+Each scenario's runs are grouped by its first row; ↳ marks the following runs of the same guest, so the scenario
+label is not repeated.
+
+A dash means there was no earlier backup to deduplicate against, or nothing in the change was already in the
+repository. The realistic-filesystem rows use a guest with many small files, several large media files,
+database-style files and append-only logs, which behaves more like a real system than a single solid disk; its changed
+row stores less than the 4 GiB rewritten because much of what the change step writes repeats content the repository
+already holds.
 
 ### Containers
 
@@ -65,18 +82,17 @@ One 262 MiB container, local repository.
 |---|---:|---:|---:|---:|
 | First backup | 13 s | 153 MiB | 153 MiB | — |
 | Nothing changed | 10.7 s | ~0.3 MiB | 0 MiB | **100%** |
+| One 10 MiB file rewritten | not measured | not measured | not measured | not measured |
 | 256 MiB file added | 16 s | 259 MiB | 259 MiB | — |
+| File deleted | not measured | not measured | not measured | not measured |
+| Permissions or xattrs changed | not measured | not measured | not measured | not measured |
+| Small scattered edits | not measured | not measured | not measured | not measured |
+| Files renamed or moved | not measured | not measured | not measured | not measured |
 
-The container also had one 10–16 MiB file rewritten, a file deleted, permissions and xattrs changed, small scattered
-edits, and files renamed or moved. Those steps are not measured yet: the container archive is a tar stream, so its
-stored size follows the whole archive layout rather than the bytes changed, and a figure taken from it would not mean
-what the dedupe definition means. They are left out rather than shown as an estimate.
-
-A dash means there was no earlier backup to deduplicate against, or nothing in the change was already in the
-repository. The realistic-filesystem rows use a guest with many small files, several large media files,
-database-style files and append-only logs, which behaves more like a real system than a single solid disk; its changed
-row stores less than the 4 GiB rewritten because much of what the change step writes repeats content the repository
-already holds.
+Adding a file the repository has never seen is all new data, so it has no dedupe figure: there is nothing to
+deduplicate. The container archive is a tar stream, so its stored size follows the whole archive layout rather than
+the bytes changed; a change row is only published once it has been measured to the rules above rather than
+estimated.
 
 ### What to expect
 
