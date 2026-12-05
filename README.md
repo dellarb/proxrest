@@ -1,3 +1,8 @@
+> [!WARNING]
+> **In development — do not use yet.** ProxRest is not released. This README describes work in progress: the
+> package, the install command and every other instruction below may change or break without notice, and no
+> backup made with it should be relied on. Wait for a release announcement before using ProxRest for anything.
+
 # ProxRest
 
 ProxRest backs up Proxmox VMs and containers to ordinary Restic repositories, on local filesystem or to a Restic HTTP(S) server. It
