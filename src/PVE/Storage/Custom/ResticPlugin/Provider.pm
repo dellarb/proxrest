@@ -711,19 +711,26 @@ sub component_by_name {
 
 # The configuration PVE restores a guest from.
 #
-# PVE allocates the target volume of every restored VM disk from the '#qmdump#map' lines of the
-# archive, and a map line names the storage the disk came from. Such a line makes PVE use that
-# storage instead of the requested one, and refuse the restore when it does not allow images
-# content ("Content type 'images' is not available on storage 'local'") - which is what happened to
-# every VM backed up from a storage such as 'local'. The disk inventory does not need the map: the
-# configuration's "scsi0:"-style lines list the disks (PVE's parse_backup_hints derives one from the
-# other, and so does this provider's manifest validation). Containers are different: PVE reads their
-# rootfs from the map, so it stays.
+# PVE builds the list of volumes a restore allocates from the '#qmdump#map' lines of the archived
+# configuration only: PVE::QemuServer::parse_backup_hints reads disk allocation from the map and
+# ignores the plain "scsi0:"-style lines for anything but cloud-init drives. The map must therefore
+# stay - a restore without it allocates no volume and copies the archived "scsi0:" line verbatim, so
+# the restored guest would point at the source guest's disks.
+#
+# What must not stay is the storage a map line names. PVE uses the requested target storage when one
+# is given ('--storage'), but an unqualified restore otherwise takes the map's storage - and for a
+# VM that lived on a storage such as 'local' that failed with "Content type 'images' is not available
+# on storage 'local'". Blanking the storage field of each VM map line leaves the allocation to PVE:
+# the target storage when one is requested, otherwise PVE's own default. The device and format fields
+# are kept, so the disk inventory and the restored disk format are unchanged.
+#
+# Containers are left alone: PVE reads their rootfs from the same map, and an empty storage field
+# would send that lookup through the same fallback rather than the storage the container lived on.
 sub restore_config {
     my ($self, $volname, $raw) = @_;
     my ($p) = $self->point_and_manifest($volname);
     return $raw if $p->{type} eq 'lxc';
-    $raw =~ s/^#qmdump#map[^\n]*\n?//mg;
+    $raw =~ s/^#qmdump#map:([^:\n]+):([^:\n]+):[^:\n]*:/#qmdump#map:$1:$2::/mg;
     return $raw;
 }
 

@@ -9,7 +9,7 @@
   Acknowledgements section; the shipped `copyright` file now follows the machine-readable DEP-5 format and names the
   runtime dependency licences.
 
-- Fix restore of VM backups made by older releases: PVE no longer refuses them with "Content type 'images' is not available on storage" when the VM was backed up from a storage such as `local` that does not allow images. VM restores now place the disks like a native backup, whatever the source storage allowed.
+- Fix restore of VM backups made by older releases: PVE no longer refuses them with "Content type 'images' is not available on storage" when the VM was backed up from a storage such as `local` that does not allow images. VM restores now place the disks like a native backup, whatever the source storage allowed. A restore also always allocates new disk volumes for the restored guest instead of pointing it at the source guest's disks.
 - Backups keep the notes and protected flag set in Proxmox, and both can be edited from the storage's **Backups** view.
 - Offer a node-wide VM backup fleecing storage choice during interactive installation; the question explains that fleecing stores only temporary, changing disk blocks rather than whole guest disks, and no longer offers a no-op "leave unchanged" choice.
 - Release each VM disk's temporary fleecing blocks after Restic successfully saves that disk.

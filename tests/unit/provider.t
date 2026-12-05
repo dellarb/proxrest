@@ -182,18 +182,43 @@ case 'restore-rejects-hostile-manifest-paths-and-roles' => sub {
 # configuration it is handed, and those name the storage the disk came from - so a map for a disk on
 # 'local' made PVE use 'local' instead of the requested target and refuse the restore with
 # "Content type 'images' is not available on storage 'local'". A VM restore must not see a map.
-case 'restore-config-drops-vm-archive-disk-map' => sub {
+# PVE builds the allocation list of a restore from the '#qmdump#map' lines only, so the map for a
+# VM must stay - without it no volume is allocated and the archived "scsi0:" line is copied
+# verbatim, which pointed the restored guest at the source guest's disks. The storage named in the
+# map is what must not survive: it made an unqualified restore use the source storage and refuse
+# with "Content type 'images' is not available on storage 'local'".
+case 'restore-config-blanks-vm-archive-disk-map-storage' => sub {
     my $p = provider('enhanced');
     $p->{restore_cache} = { 'backup/qemu/100/2026-01-01T00:00:00Z/u' => [{ type => 'qemu' }, {}] };
     my $cfg = "name: vm\nscsi0: local:100/vm-100-disk-0.raw,size=1G\n"
         . "#qmdump#map:scsi0:drive-scsi0:local:raw:\n#qmdump#map:scsi1:drive-scsi1:local-lvm:raw:\n";
     my $got = $p->restore_config('backup/qemu/100/2026-01-01T00:00:00Z/u', $cfg);
-    unlike($got, qr/qmdump/, 'no archive disk map reaches PVE');
-    like($got, qr/^scsi0: local:100\/vm-100-disk-0\.raw,size=1G$/m, 'the disk inventory lines are kept');
-    is($got, "name: vm\nscsi0: local:100/vm-100-disk-0.raw,size=1G\n", 'every other line is unchanged');
+    is(
+        $got,
+        "name: vm\nscsi0: local:100/vm-100-disk-0.raw,size=1G\n"
+            . "#qmdump#map:scsi0:drive-scsi0::raw:\n#qmdump#map:scsi1:drive-scsi1::raw:\n",
+        'every VM map line keeps its device and format but names no storage'
+    );
+    is(scalar(() = $got =~ /^#qmdump#map:/mg), 2, 'both disk maps reach PVE, so both volumes are allocated');
+    unlike($got, qr/qmdump#map:scsi[01]:drive-scsi[01]:[^:\n]/, 'no map line names the source storage');
+    is(
+        join("\n", grep { m/^scsi/ } split(/\n/, $got)),
+        'scsi0: local:100/vm-100-disk-0.raw,size=1G',
+        'the disk inventory lines are unchanged'
+    );
 };
 
-# Containers are the opposite case: PVE reads the rootfs of a restore from the map.
+# A map line without a storage field must still be blanked without losing the format field.
+case 'restore-config-normalises-map-lines-without-storage' => sub {
+    my $p = provider('enhanced');
+    $p->{restore_cache} = { 'backup/qemu/100/2026-01-01T00:00:00Z/u' => [{ type => 'qemu' }, {}] };
+    my $got = $p->restore_config('backup/qemu/100/2026-01-01T00:00:00Z/u',
+        "#qmdump#map:virtio0:drive-virtio0::qcow2:\n");
+    is($got, "#qmdump#map:virtio0:drive-virtio0::qcow2:\n", 'an already blank storage field is left as-is');
+};
+
+# Containers are the opposite case: PVE reads the rootfs of a restore from the map, including the
+# storage it names, so a container archive keeps its map untouched.
 case 'restore-config-keeps-container-rootfs-map' => sub {
     my $p = provider('enhanced');
     $p->{restore_cache} = { 'backup/lxc/100/2026-01-01T00:00:00Z/u' => [{ type => 'lxc' }, {}] };
