@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Add `docs/security.md`, a short statement of what ProxRest trusts, what append-only storage does and does not
+  protect against, where credentials live and which limits stand, and `docs/thirdparties.md`, listing the runtime
+  dependencies and their licences; the package now installs both. Rename `docs/performance-reporting.md` to
+  `docs/benchmarks.md`, retitled **Benchmarks**; the rules inside it are unchanged.
+
 - Condense the README performance section to a short lead, the VM and container tables, and a pointer to the detailed
   reports. The measurement condition and the container change explanation are now stated in
   `docs/performance-reporting.md`; the VM table keeps a first-backup row for each guest, so a full first backup can be

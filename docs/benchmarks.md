@@ -1,4 +1,4 @@
-# Reporting performance and deduplication
+# Benchmarks
 
 How ProxRest measures and states deduplication, for anyone writing a benchmark, a report, a changelog entry or a
 message about this project. The rules are binding: a figure that does not follow them is not a ProxRest figure.

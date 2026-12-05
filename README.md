@@ -65,7 +65,7 @@ One 231 MiB container, local repository.
 
 These are medians of repeats on small, shared virtual machines with repositories on spinning disks: behaviour, not
 guaranteed throughput. How each figure is measured, what it means and where it comes from is set out in
-[reporting performance and deduplication](docs/performance-reporting.md); the assurance behind it is in the
+[benchmarks](docs/benchmarks.md); the assurance behind it is in the
 [testing guide](docs/testing.md#benchmarks).
 
 ## Limitations
@@ -129,4 +129,4 @@ their own licences.
 ProxRest itself is licensed [AGPL-3.0](LICENSE); the complete corresponding source is
 [github.com/dellarb/proxrest](https://github.com/dellarb/proxrest).
 
-[Recovery](docs/recovery.md) · [RESTIC repository format](docs/repository-format.md) · [Testing assurance](docs/testing.md) · [Performance reporting](docs/performance-reporting.md) · [Changelog](CHANGELOG.md) · [AGPL-3.0](LICENSE)
+[Recovery](docs/recovery.md) · [RESTIC repository format](docs/repository-format.md) · [Testing assurance](docs/testing.md) · [Benchmarks](docs/benchmarks.md) · [Security](docs/security.md) · [Third-party components](docs/thirdparties.md) · [Changelog](CHANGELOG.md) · [AGPL-3.0](LICENSE)

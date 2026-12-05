@@ -133,7 +133,7 @@ run benefits from an earlier one. Workloads are a solid disk and a realistic mix
 large media files, database-style pages, append-only logs).
 
 How dedupe and timings are measured and stated is defined in
-[reporting performance and deduplication](performance-reporting.md); the resulting figures are in the
+[benchmarks](benchmarks.md); the resulting figures are in the
 [performance summary](../README.md#performance). How to re-run the matrix is documented alongside the harness in
 `tests/integration/README.md`.
 
