@@ -81,3 +81,88 @@ pve-restic status "$STORAGE" > "$RESULTS/$NAME.remounted"
 commit_ids > "$RESULTS/$NAME.after"
 cmp "$RESULTS/$NAME.before" "$RESULTS/$NAME.after"
 record "$NAME" PASS "mount loss failed the backup without a new commit or stray writes; rejected the replacement and resumed after remount"
+
+# ---------------------------------------------------------------------------------------------------
+# The same guarantees without the explicit 'Is Mountpoint' setting, which is the beta5 default: the
+# binding recorded at setup must detect the unmounted repository by itself.
+# ---------------------------------------------------------------------------------------------------
+STORAGE=restic-automount-$$
+REPO=$MOUNT/automount-$$
+MNT=$MOUNT
+AUTO_NAME=automount-loss-mid-backup
+AUTO_ADDED=0
+AUTO_VM_STARTED=0
+auto_finish() {
+  local status=$?
+  if [ -n "${AUTO_BACKUP:-}" ]; then wait "$AUTO_BACKUP" || true; fi
+  if [ -n "${AUTO_OVERMOUNT:-}" ]; then umount "$MNT" || status=1; fi
+  mountpoint -q "$MNT" || remount || status=1
+  if (( AUTO_ADDED )); then pvesm remove "$STORAGE" || status=1; fi
+  if (( AUTO_VM_STARTED )); then qm stop "$VM_SRC" || status=1; fi
+  if (( status )); then record "$AUTO_NAME" FAIL "see $RESULTS/$AUTO_NAME.log"; fi
+  exit "$status"
+}
+# From here the first case's cleanup is over; the second case has its own.
+trap auto_finish EXIT
+trap - EXIT
+# No --is-mountpoint: the wizard does not require it and the provider records the mount itself.
+pvesm add restic "$STORAGE" --restic-repo "$REPO" --restic-password "$(cat "$RESTIC_PASSWORD_FILE")" \
+  --content backup > "$RESULTS/$AUTO_NAME.add.log" 2>&1
+AUTO_ADDED=1
+pvesh get "/storage/$STORAGE" --output-format json > "$RESULTS/$AUTO_NAME.storage.json"
+python3 - "$RESULTS/$AUTO_NAME.storage.json" "$MNT" <<'PY'
+import json, sys
+cfg = json.load(open(sys.argv[1]))
+# The binding is recorded at setup and names the mount the repository lives on; 'is_mountpoint' is not set.
+binding = json.loads(cfg['restic-local-binding'])
+assert binding[0] == sys.argv[2], binding
+assert 'is_mountpoint' not in cfg or cfg['is_mountpoint'] in ('', None), cfg.get('is_mountpoint')
+PY
+[ $? -eq 0 ] || { record "$AUTO_NAME" FAIL "the storage did not record the repository mount automatically"; exit 1; }
+
+# A repository on a directory that is not a mount point at all must still work: no false refusal.
+NOTMOUNT_STORAGE=restic-notmount-$$
+NOTMOUNT_DIR=/var/lib/vz/restic-notmount-$$
+pvesm add restic "$NOTMOUNT_STORAGE" --restic-repo "$NOTMOUNT_DIR" \
+  --restic-password "$(cat "$RESTIC_PASSWORD_FILE")" --content backup > "$RESULTS/notmount.add.log" 2>&1 \
+  || { record "$AUTO_NAME" FAIL "a repository on a plain directory was refused at setup"; exit 1; }
+if pve-restic status "$NOTMOUNT_STORAGE" > "$RESULTS/notmount.status.log" 2>&1; then
+  NOTMOUNT_OK=PASS
+else
+  NOTMOUNT_OK=FAIL
+fi
+pvesm list "$NOTMOUNT_STORAGE" > "$RESULTS/notmount.list.log" 2>&1 || NOTMOUNT_OK=FAIL
+pvesm remove "$NOTMOUNT_STORAGE" >/dev/null 2>&1; rm -rf "$NOTMOUNT_DIR"
+[ "$NOTMOUNT_OK" = PASS ] \
+  || { record "$AUTO_NAME" FAIL "a repository on a directory that is not a mount point was refused"; exit 1; }
+
+# Now the actual loss: the same mount goes away while a backup streams.
+qm status "$VM_SRC" | grep -q running || { qm start "$VM_SRC"; AUTO_VM_STARTED=1; }
+commit_ids > "$RESULTS/$AUTO_NAME.before"
+timeout 180 vzdump "$VM_SRC" --storage "$STORAGE" --mode snapshot --bwlimit 32768 \
+  --fleecing enabled=1,storage=local-lvm > "$RESULTS/$AUTO_NAME.log" 2>&1 &
+AUTO_BACKUP=$!
+for _ in $(seq 1 240); do
+  if pgrep -f '^/usr/bin/restic backup --stdin --stdin-filename drive-scsi1[.]raw ' >/dev/null; then break; fi
+  kill -0 "$AUTO_BACKUP" 2>/dev/null || true
+  sleep 0.25
+done
+pgrep -f '^/usr/bin/restic backup --stdin --stdin-filename drive-scsi1[.]raw ' >/dev/null \
+  || { record "$AUTO_NAME" FAIL "the backup never reached the second disk"; exit 1; }
+umount -l "$MNT"
+if wait "$AUTO_BACKUP"; then
+  record "$AUTO_NAME" FAIL "the backup succeeded after the repository mount was lost"; exit 1
+fi
+AUTO_BACKUP=
+assert_grep 'repository mount changed while running restic' "$RESULTS/$AUTO_NAME.log" \
+  || { record "$AUTO_NAME" FAIL "the loss was not detected as a mount change"; exit 1; }
+[ -z "$(find "$MNT" -mindepth 1 -print -quit)" ] \
+  || { record "$AUTO_NAME" FAIL "data was written under the detached mount"; exit 1; }
+commit_ids > "$RESULTS/$AUTO_NAME.after"
+cmp "$RESULTS/$AUTO_NAME.before" "$RESULTS/$AUTO_NAME.after" \
+  || { record "$AUTO_NAME" FAIL "the failed backup published a commit"; exit 1; }
+remount
+pve-restic status "$STORAGE" > "$RESULTS/$AUTO_NAME.remounted" 2>&1 \
+  || { record "$AUTO_NAME" FAIL "the storage did not recover after the mount returned"; exit 1; }
+record "$AUTO_NAME" PASS "without Is Mountpoint the recorded mount detected the loss, failed the backup, published nothing and recovered on remount; a plain directory repository is not refused"
+AUTO_ADDED=0

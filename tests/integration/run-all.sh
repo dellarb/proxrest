@@ -1,6 +1,6 @@
 #!/bin/bash
 # Full single-host regression matrix. Run ON the disposable PVE host as root:
-#   RESULTS=/root/results bash tests/integration/run-all.sh
+#   RESULTS=/root/results PROXREST_DEB=/root/pve-restic_<version>_all.deb bash tests/integration/run-all.sh
 # Prereqs: /etc/pve-restic-disposable marker, storages restic-local/-rest/-remote,
 # fixtures from 01-fixtures.sh (VM 9901, CT 9902).
 D=$(dirname "$0")
@@ -26,6 +26,16 @@ run_case 35-mount-loss.sh
 run_case 36-stale-locks.sh
 run_case 37-native-cancel.sh
 run_case 40-retention.sh
+run_case 41-backup-notes-protection.sh
+run_case 42-fleecing-release.sh
+run_case 45-hostile-restore-paths.sh
+run_case 46-namespace-browse.sh
+# The installer case reinstalls the exact package the host runs, so it only makes sense with the
+# candidate's own .deb (PROXREST_DEB=/path/to/pve-restic_<version>_all.deb). Without it the case is recorded
+# as not run, which is not a pass.
+if [ -n "${PROXREST_DEB:-}" ]; then run_case 43-installer-fleecing.sh "$PROXREST_DEB"; else
+  record installer-fleecing INFO "not run: PROXREST_DEB is unset, so the installed package could not be reinstalled"
+fi
 run_case 50-restore-variants.sh
 run_case 60-staging.sh
 run_case 70-manual-extract.sh restic-remote
@@ -37,7 +47,6 @@ run_case 88-verification-modes.sh
 run_case 89-orphan-cleanup.sh
 run_case 90-privileged-ct.sh
 run_case 91-host-config-export.sh
-run_case 92-hostile-restore-paths.sh
 run_case 93-tls-pinning.sh
 run_case 94-rate-compression.sh
 run_case 95-secrets-notification.sh

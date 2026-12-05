@@ -34,7 +34,7 @@ once during development.
 |---|---|---|---|
 | A VM round trips through the native backup path | Stopped and running VM, `snapshot` mode, local, local REST and append-only REST repositories | Restored data disk matches the fixture checksum byte for byte; the restored guest reaches a login prompt | Every full pass, all three backends |
 | An unprivileged container round trips completely | Container with mount points, ACLs, xattrs and hardlinks | Rootfs and every mount point compared against the baseline: contents, mode, ownership, ACLs, xattrs, hardlinks; the container starts | Every full pass, all three backends |
-| A VM restore puts disks where the operator asked | Restore to a chosen target storage and an unused VMID | The target VMID has its own allocated volumes and its config names them; the source guest's disks are untouched | Every full pass |
+| A restore puts disks where the operator asked | VM and container restored to a chosen target storage and an unused VMID | Every disk line in the restored config names `vm-<target>-disk-*`, those volumes exist, nothing names the source guest's volumes, and the source guest's disks are byte-identical afterwards | Every full pass, VM and container |
 | Restore variants behave | Cross-storage restore, stop-mode backup, overwrite guard, identity guard | Each variant restores correctly, or is refused with a reason | Every full pass |
 | Firmware and excluded disks are handled | VM with EFI disk, TPM state and an excluded disk | EFI and TPM state archived and restored (hashes match); the excluded disk stays out of the point; the guest boots | Every full pass |
 | Large disks stream without staging | 16 GiB logical disk | No staging file is created; restored checksum matches and the restore is thin-allocated | Every full pass |
@@ -47,11 +47,13 @@ once during development.
 | Behaviour assured | Scenario exercised | How it is checked | Repeat |
 |---|---|---|---|
 | Failures fail cleanly and publish nothing | A killed backup, a killed container producer, a wrong password, an unreachable endpoint, a missing mount | Each fails with a clear error and leaves the published snapshot set unchanged | Every full pass |
-| Losing a mount mid-backup does not write to the detached path | Local repository unmounted while a backup runs | The operation fails; nothing is written under the no-longer-mounted directory | Every full pass |
+| Losing a mount mid-backup does not write to the detached path | Local repository unmounted while a backup runs, with an explicit **Is Mountpoint** and with only the automatic mount binding | The operation fails, nothing is written under the no-longer-mounted directory, no commit is published, and the storage recovers on remount. A repository on a plain directory that is not a mount point is not refused | Every full pass |
 | Cancelling a task cleans up | Native task cancellation mid-backup | The task ends, earlier points remain, fleecing volumes and the writer are released | Every full pass |
 | Interruptions leave no stale locks | Interrupted backups; genuine stale locks planted deliberately | Only genuinely stale locks are removed; active ones are kept | Every full pass |
 | Gaps recover on retry | Network dropped before commit, repository full, interrupted restore, restore destination full, interrupted deletion | Prior points stay intact; the retry succeeds; the reported state is truthful | Every full pass, five cases |
 | Hostile payloads cannot become a restore | Symlinks, directories and FIFOs offered as disk payloads | Restore refuses each one before touching the target | Every full pass |
+| A failed disk does not hold its fleecing blocks | Truncated disk stream in both verification modes | The already-exported blocks stay allocated so the export can be retried; they are never released on a failed stream | Every full pass (offline) |
+| Fleecing blocks are released after each disk | Running VM with two disks, fleecing on a thin pool, sampled while the second disk streams | Each disk's blocks are released in order after its own stream and before the next disk starts; fewer fleecing volumes are allocated than the guest has disks while the second disk streams; nothing is left afterwards | Every full pass |
 
 ### Trust, secrets and hostile input
 
@@ -60,6 +62,7 @@ once during development.
 | Untrusted endpoints are refused, visibly | HTTPS endpoint with an unpinned certificate | Refused, and the observed fingerprint is printed so it can be pinned deliberately | Every full pass |
 | The certificate pin lifecycle is complete | Wrong pin, malformed pin, unrelated storage edit, bad rotation, missing certificate, verified rotation, export and reattach | The pin survives unrelated edits, fails closed on a missing or replaced certificate, and a verified rotation replaces it at mode 0600 | Every full pass |
 | Secrets never reach a log | Success and failure paths, with all notification channels enabled | Task logs, the journal, notification bodies and artefacts scanned for credentials: never present | Every full pass |
+| Backup notes and protection are metadata, not guest configuration | Point created with a note template and the protected flag, edited from the inventory, then restored to a second VMID | Note and flag survive the restore and stay editable, are never written into the restored guest configuration, hold the point out of retention and native removal until cleared, and the restored guest owns its own volumes | Every full pass |
 | Host configuration capture withholds key material | Host-config capture, plus recovery export | PVE secrets and keys are excluded; the export is 0600 and omits secrets unless explicitly requested | Every full pass |
 | Malformed and hostile metadata is rejected, not trusted | Unit cases plus a real point edited to be inconsistent (bad schema, duplicate components, unresolvable tags, missing component, hostile paths) | Each is rejected with a reason and never listed as restorable | Every full pass (offline) |
 
@@ -77,19 +80,19 @@ once during development.
 
 | Behaviour assured | Scenario exercised | How it is checked | Repeat |
 |---|---|---|---|
-| Large inventories stay usable | Inventories up to 900 points, cold and warm, local and over a 25 ms round-trip network, opened in a real browser | Listing time measured, and results compared with serial validation for equality | Every full pass (benchmark), each qualification |
+| Large inventories stay usable | Inventories up to 900 points, cold and warm, local and over a 25 ms round-trip network, opened in a real browser | Listing time measured, and results compared with serial validation for equality | Benchmarked at each release qualification (not part of the regression matrix) |
 | Cold browsing is fast without weakening validation | Cold cache, three or more points needing validation | One read-only mount serves all reads; results identical to serial validation, including malformed and missing components | Every full pass |
 | A mount problem never decides a rejection | Mount unavailable, mount killed, backend disappearing mid-listing, worker killed with SIGKILL | Falls back to `restic dump` per file; nothing left mounted, no stray processes, and no transient error cached as a rejection | Every full pass |
 | The validation cache is never authoritative | Cache deleted, corrupted, stale after a repository change, and a transient failure mid-listing | Recovers by revalidating; never caches a transient failure; restore and deletion never consult it | Every full pass |
-| Namespace filtering does not change what is written | Namespace browse filter | The inventory is filtered for display only; the written points are unchanged | Every full pass |
+| Namespace filtering does not change what is written | Two namespaces in one repository, browsed with a filter, cleared, and with a filter that matches nothing | The list shows exactly the selected namespace, clearing restores the identical full listing, a non-matching filter lists nothing, and the raw snapshot set and the write namespace are unchanged throughout | Every full pass |
 
 ### Native web UI
 
 | Behaviour assured | Scenario exercised | How it is checked | Repeat |
 |---|---|---|---|
-| Storage can be added entirely in the Proxmox UI | Add → Custom Plugins → Restic, for a new repository, an existing repository, and with wrong credentials | The storage appears, its credentials stay masked, and the error cases report the real reason | Every full pass |
-| Restore works from the **Restore** button | VM and container selected in the storage's **Backups** view | Native task reaches OK, the VM boots and the container starts, payloads equal the baselines | Every full pass |
-| The inventory behaves like a native storage | Large inventory opened in the real PVE grid | Rows populate, search and sort work, and timings are recorded | Every full pass |
+| Storage can be added entirely in the Proxmox UI | Add → ProxRest, for a new repository, an existing repository, and with wrong credentials | The storage appears, its credentials stay masked, and the error cases report the real reason | Every release qualification (`tests/gui/run-all.sh`) |
+| Restore works from the **Restore** button | VM and container selected in the storage's **Backups** view | Native task reaches OK, the VM boots and the container starts, payloads equal the baselines | Every release qualification (`tests/gui/run-all.sh`) |
+| The inventory behaves like a native storage | Large inventory opened in the real PVE grid | Rows populate, search and sort work, and timings are recorded | Every release qualification (`tests/gui/run-all.sh`) |
 
 ### Packaging and lifecycle
 
@@ -97,6 +100,7 @@ once during development.
 |---|---|---|---|
 | A package upgrade loses nothing | Real Debian upgrade from the previous release to the candidate | Snapshot sets, native inventory and storage definition identical before and after; PVE daemons active; operator documents installed | Every release qualification |
 | Removal and reinstall preserve data | `apt remove` then reinstall | Repository data, storage definitions and secret files remain in place | Every release qualification |
+| The installer's fleecing question behaves | Reinstall with the question unanswered, and with an answer | An unanswered install leaves `/etc/vzdump.conf` untouched; an answered question writes the node-wide default, and a backup naming no fleecing storage uses it | Every release qualification (needs the candidate `.deb`) |
 | A fresh node can attach an existing repository | Clean disposable node, credentials entered by hand in the wizard | The existing points are discoverable and guest data recovers | Every release qualification |
 | The package builds reproducibly | Build in the checkout, in a fresh clone elsewhere, and at the final commit | Byte-identical `.deb`; installed file checksum matches; `dpkg -V` clean after upgrade | Every release qualification |
 
@@ -113,7 +117,8 @@ The checks are themselves checked, and the harness is built so it cannot quietly
 
 - **The runner and assertions are tested.** `tests/selftest-runner.sh` (69 checks) and `tests/selftest-assertions.sh`
   (18 checks) prove that a failing fixture fails, that a missing test record is an error rather than a silent pass,
-  and that a crashed case cannot be reported as ok.
+  and that a crashed case cannot be reported as ok. Every case that is skipped is recorded as `INFO`, which never
+  counts as a pass.
 - **Fixtures are validated before anything runs.** Guest baselines (checksums, xattrs, ACLs, hardlinks) are verified
   at the start of the integration run, so a corrupted fixture stops the run instead of producing a false pass.
 - **The suites cannot touch a production host.** Integration scripts refuse to run unless the disposable-node

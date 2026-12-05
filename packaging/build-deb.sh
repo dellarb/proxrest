@@ -1,10 +1,21 @@
 #!/bin/sh
 # Build the pve-restic .deb (arch: all). Usage: packaging/build-deb.sh [version]
-# No version (or an empty one) packages the working tree as its current development version; a release build
-# always passes one, e.g. packaging/build-deb.sh "$(packaging/release-version.sh v1.2.3-beta1)" -> 1.2.3~beta1.
+# No version (or an empty one) packages the working tree as the version its source already declares: the single
+# source of the version is $VERSION_STRING in Provider.pm, so a plain `packaging/build-deb.sh` can never stamp a
+# stale default. A release build passes one, e.g. packaging/build-deb.sh "$(packaging/release-version.sh v1.2.3-beta1)"
+# -> 1.2.3~beta1.
 set -eu
 cd "$(dirname "$0")/.."
-VERSION="${1:-0.1.0~beta3}"
+source_version() {
+  sed -n "s/^our \$VERSION_STRING = '\([^']*\)';$/\\1/p" \
+    src/PVE/Storage/Custom/ResticPlugin/Provider.pm | head -n 1
+}
+if [ -z "${1:-}" ]; then
+  VERSION=$(source_version)
+  [ -n "$VERSION" ] || { echo 'build-deb.sh: cannot read the version from Provider.pm' >&2; exit 64; }
+else
+  VERSION=$1
+fi
 # Debian version: numeric upstream, optional ~pre-release suffix (v1.2.3 -> 1.2.3, v1.2.3-beta1 -> 1.2.3~beta1).
 case "$VERSION" in
   ''|*[!0-9A-Za-z.+~-]*) echo "build-deb.sh: unusable version '$VERSION'" >&2; exit 64 ;;
