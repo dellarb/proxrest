@@ -45,34 +45,30 @@ shown beside the score so the real cost stays visible. How every figure here is 
 [reporting performance and deduplication](docs/performance-reporting.md); the assurance behind it is in the
 [testing guide](docs/testing.md#benchmarks).
 
-Median of three runs. Every run starts from a fresh repository and the same baseline disk. A change rewrites part of
-the disk with content the guest already holds, plus new content, which is how real guests change.
+Median of three runs. Every run starts from a fresh repository and the same baseline disk; a change rewrites part of
+the disk with content the guest already holds, plus some new content. The first backup of each guest stores its whole
+disk, read at roughly the same speed as a repeat.
 
 ### Virtual machines
 
-| Guest disk / change | Run | Time | Stored | New data | Dedupe |
+| Guest | Change since the last backup | Time | Stored | New data | Dedupe |
 |---|---|---:|---:|---:|---:|
-| **512 MiB disk**<br>64 MiB changed | First backup | 16 s | 512 MiB | 512 MiB | — |
-| ↳ | Repeat, nothing changed | 10 s | ~0 MiB | 0 MiB | **100%** |
-| ↳ | Repeat, 64 MiB changed | not measured | not measured | not measured | not measured |
-| **4 GiB disk**<br>1 GiB changed | First backup | 95 s | 4096 MiB | 4096 MiB | — |
-| ↳ | Repeat, nothing changed | 36 s | ~0 MiB | 0 MiB | **100%** |
-| ↳ | Repeat, 1 GiB changed | 51 s | ~1026 MiB | ~1026 MiB | ~75% |
-| **8 GiB disk**<br>4 GiB changed,<br>repository over the network | First backup | 158 s | 8192 MiB | 8192 MiB | — |
-| ↳ | Repeat, nothing changed | 68 s | ~0.3 MiB | 0 MiB | **100%** |
-| ↳ | Repeat, 4 GiB changed | 114 s | 4099 MiB | 4099 MiB | — (all new) |
-| **8 GiB disk**<br>4 GiB changed,<br>realistic filesystem | First backup | 109 s | ~6203 MiB | ~6200 MiB | — |
-| ↳ | Repeat, nothing changed | 42 s | ~0.8 MiB | 0 MiB | **100%** |
-| ↳ | Repeat, 4 GiB changed | 70 s | ~2318 MiB | ~2318 MiB | **76%** |
+| 512 MiB disk, local | nothing | 10 s | ~0 MiB | 0 MiB | **100%** |
+| 512 MiB disk, local | 64 MiB | not measured | not measured | not measured | not measured |
+| 4 GiB disk, local | nothing | 36 s | ~0 MiB | 0 MiB | **100%** |
+| 4 GiB disk, local | 1 GiB | 51 s | ~1026 MiB | ~1026 MiB | ~75% |
+| 8 GiB disk, network | nothing | 68 s | ~0.3 MiB | 0 MiB | **100%** |
+| 8 GiB disk, network | 4 GiB | 114 s | 4099 MiB | 4099 MiB | — (all new) |
+| 8 GiB disk, realistic filesystem, network | nothing | 42 s | ~0.8 MiB | 0 MiB | **100%** |
+| 8 GiB disk, realistic filesystem, network | 4 GiB | 70 s | ~2318 MiB | ~2318 MiB | **76%** |
 
-Each scenario's runs are grouped by its first row; ↳ marks the following runs of the same guest, so the scenario
-label is not repeated.
+The first backups behind these repeats stored the whole guest: 512 MiB in 16 s, 4 GiB in 95 s, and 8 GiB over the
+network in 158 s (solid disk) and 109 s (realistic filesystem), storing 8192 MiB and 6203 MiB respectively.
 
-A dash means there was no earlier backup to deduplicate against, or nothing in the change was already in the
-repository. The realistic-filesystem rows use a guest with many small files, several large media files,
-database-style files and append-only logs, which behaves more like a real system than a single solid disk; its changed
-row stores less than the 4 GiB rewritten because much of what the change step writes repeats content the repository
-already holds.
+A dash means the change was all new content, so there was nothing to deduplicate. The realistic-filesystem guest has
+many small files, several large media files, database-style files and append-only logs, which behaves more like a real
+system than a single solid disk; its change stores less than the 4 GiB rewritten because much of what the change step
+writes repeats content the repository already holds.
 
 ### Containers
 
