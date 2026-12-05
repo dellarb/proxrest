@@ -1,7 +1,7 @@
 # ProxRest
 
-ProxRest backs up Proxmox VMs and unprivileged containers to ordinary Restic repositories, local or over HTTP(S). It
-plugs into the standard Proxmox screens — no extra tooling, setup pages, or config files.
+ProxRest backs up Proxmox VMs and containers to ordinary Restic repositories, on local filesystem or to a Restic HTTP(S) server. It
+plugs into the standard Proxmox backup screens — no extra tooling, setup pages, or config files. The Restic repositories used are 100% vanilla Restic and support all the usual Restic tools to browse and manage.
 
 ## Install
 
@@ -19,23 +19,18 @@ The installer verifies the latest published package (including betas) and instal
 2. For a local repository, mount the intended filesystem first. Enter the repository path or REST URL and password.
 3. Click **Add**. ProxRest opens an existing repository with the supplied password or creates one at a new destination.
 
-ProxRest remembers the mount and repository for local backups. If the mount or repository is unavailable, ProxRest refuses access. A repository on the root filesystem uses the same free space as the host system.
-
 ## Back up and restore
 
 1. Run **VM → Backup → Backup now**.
 2. Restore the result to an unused VMID to confirm the backup works.
 3. For scheduled backups, use **Datacenter → Backup → Add**.
 
-Notes and **Protected** set in Proxmox are stored with the backup and can be changed later from the storage's
-**Backups** view.
-
 ## Performance
 
-ProxRest reads the whole guest on every backup and lets restic deduplicate, so a repeat backup takes about as long as
-a full one but adds little or nothing to the repository. **Dedupe** is deduplication efficiency, 0% to 100%, over the
-data a step had to consider; content the repository has never held is *new* data, which counts neither for nor
-against the score and is shown beside it.
+ProxRest reads the whole guest on every backup and lets Restic do the deduplication: Restic recognises sectors it
+already holds, skips storing them, and repeat backups are faster and add little or nothing to the repository. **Dedupe**
+is deduplication efficiency, 0% to 100%, over the data a step had to consider; content the repository has never held is
+*new* data, which counts neither for nor against the score and is shown beside it.
 
 ### Virtual machines
 
@@ -47,15 +42,11 @@ against the score and is shown beside it.
 | 4 GiB disk | first backup | 95 s | 4096 MiB | 4096 MiB | n.a. |
 | 4 GiB disk | nothing | 36 s | ~0 MiB | 0 MiB | **100%** |
 | 4 GiB disk | 1 GiB | 51 s | ~1026 MiB | ~1026 MiB | ~75% |
-| 8 GiB disk | first backup | 158 s | 8192 MiB | 8192 MiB | n.a. |
-| 8 GiB disk | nothing | 68 s | ~0.3 MiB | 0 MiB | **100%** |
-| 8 GiB disk | 4 GiB | 114 s | 4099 MiB | 4099 MiB | n.a. |
-| 8 GiB disk, realistic filesystem | first backup | 109 s | ~6203 MiB | ~6200 MiB | n.a. |
-| 8 GiB disk, realistic filesystem | nothing | 42 s | ~0.8 MiB | 0 MiB | **100%** |
-| 8 GiB disk, realistic filesystem | 4 GiB | 70 s | ~2318 MiB | ~2318 MiB | **76%** |
+| 8 GiB disk | first backup | 109 s | ~6203 MiB | ~6200 MiB | n.a. |
+| 8 GiB disk | nothing | 42 s | ~0.8 MiB | 0 MiB | **100%** |
+| 8 GiB disk | 4 GiB | 70 s | ~2318 MiB | ~2318 MiB | **76%** |
 
-The first backup of each guest stores its whole disk and is listed for comparison; it has nothing to deduplicate
-against, so its dedupe is n.a.
+The test system was a modest consumer PC running Proxmox so absolute times will change depending on your hardware - relative times show the performance of Restic.
 
 ### Containers
 
@@ -124,14 +115,14 @@ ProxRest builds on the work of others. Thank you to:
   `PVE::Storage::Common`, `PVE::Tools`) that this plugin implements, and for a community whose plugins and forum
   threads documented the hard parts long before we got there.
 - **[restic](https://restic.net/)** (BSD-2-Clause) — for the backup engine that does the actual work: `init`, `backup`,
-  `snapshots`, `cat`, `list`, `unlock` and `mount`. ProxRest is a front end for restic, not a fork of it.
+  `snapshots`, `cat`, `list`, `unlock` and `mount`. ProxRest is a front end for Restic, not a fork of it.
 - **[FUSE](https://github.com/libfuse/libfuse)** and **[libnbd](https://libguestfs.org/)** — for reading repository
   contents and guest disks at restore time.
 - **[Debian](https://www.debian.org/)** — for the packaging tools and the dependency packaging that make a single
   `.deb` enough to install.
 
 ProxRest is an independent project. It is not affiliated with, endorsed by or supported by Proxmox Server Solutions
-GmbH or the restic project. Please file ProxRest issues [here](https://github.com/dellarb/proxrest/issues) rather than
+GmbH or the Restic project. Please file ProxRest issues [here](https://github.com/dellarb/proxrest/issues) rather than
 with them. None of the projects above are bundled in this package: they are installed separately by APT and stay under
 their own licences.
 
