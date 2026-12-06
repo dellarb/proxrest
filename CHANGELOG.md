@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+## 0.1.0~beta6
+
+- Packaging only: rebuilds the same source as `0.1.0~beta5` so that the candidate carries the two inventory-scope
+  corrections to the packaged documentation. No runtime change. `docs/testing.md` and `docs/benchmarks.md` now
+  describe the inventory claim as what was actually measured, **up to 100 recovery points**, instead of the
+  900-point figure left over from an earlier campaign, and state that no larger measurement exists or is gated.
+
+## 0.1.0~beta5
+
+- Add the in-development warning and the repository illustration to the README.
+- Summarise the functional testing campaign in `docs/testing.md` and restrict the inventory claim to the sizes that
+  were measured, so that no published row claims more coverage than the recorded results support.
+
 ## 0.1.0~beta4
 
 - Add `docs/security.md`, a short statement of what ProxRest trusts, what append-only storage does and does not
