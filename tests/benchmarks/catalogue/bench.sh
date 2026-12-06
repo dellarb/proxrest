@@ -1,16 +1,16 @@
 #!/bin/bash
 # Catalogue inventory benchmark. Run ON the disposable PVE host as root.
 #   bench.sh BACKEND OUTFILE        BACKEND: local | rest | rest-wan
-# For ascending sizes (10, 50, 100, 300 recovery points, seeded incrementally into ONE repository per
+# For ascending sizes (10, 50, 100 recovery points, seeded incrementally into ONE repository per
 # backend) it records:   backend  points  mode  seconds  [detail]
 #   native-cold      `pvesm list` with the validation cache removed (restic's own cache kept)
 #   native-warm      `pvesm list` again, three repeats (validation cache populated)
 #   native-cold-all  same, validation cache AND restic's metadata cache removed (first-ever listing)
 #   mount-leftovers  entries left in /run/pve-restic after the listings (must be 0)
-# Cold serial listings take ~1 s per point; set SKIP_COLD_AT=300 to skip it at that size.
+# Cold serial listings take ~1 s per point; set SKIP_COLD_AT=100 to skip it at that size.
 set -u
 KIND=${1:?backend}; OUT=${2:?outfile}
-SIZES=${SIZES:-"10 50 100 300"}
+SIZES=${SIZES:-"10 50 100"}
 HERE=$(cd "$(dirname "$0")" && pwd)
 STORE=catbench
 W=/root/cat-$KIND

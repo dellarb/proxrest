@@ -1,5 +1,5 @@
 #!/bin/bash
-# Catalogue scalability: native backup inventory listing for ~10, 50, 100 and 300 logical recovery
+# Catalogue scalability: native backup inventory listing for ~10, 50 and 100 logical recovery
 # points. Run ON the disposable PVE host as root:  98-catalogue-benchmark.sh
 #
 # Every run starts from an empty repository (local loop-mounted filesystem and a local REST server)
@@ -19,7 +19,6 @@
 SIZE_SMALL=${SIZE_SMALL:-10}
 SIZE_MEDIUM=${SIZE_MEDIUM:-50}
 SIZE_LARGE=${SIZE_LARGE:-100}
-SIZE_XL=${SIZE_XL:-300}
 REPEATS=${REPEATS:-3}
 WAN_MS=${WAN_MS:-25}
 PORT=${PORT:-18019}
@@ -195,7 +194,7 @@ for t in json.load(sys.stdin)[0]["tags"]:
 run_series() {
   local kind=$1 wan=${2:-}
   local n
-  for n in "$SIZE_SMALL" "$SIZE_MEDIUM" "$SIZE_LARGE" "$SIZE_XL"; do
+  for n in "$SIZE_SMALL" "$SIZE_MEDIUM" "$SIZE_LARGE"; do
     local tag="$kind${wan:+-wan}-$n"
     RUN_TAG=$tag
     add_storage "$kind"
@@ -238,7 +237,7 @@ run_series() {
   done
 }
 
-log "catalogue benchmark: sizes $SIZE_SMALL $SIZE_MEDIUM $SIZE_LARGE $SIZE_XL, repeats $REPEATS"
+log "catalogue benchmark: sizes $SIZE_SMALL $SIZE_MEDIUM $SIZE_LARGE, repeats $REPEATS"
 run_series local
 run_series rest
 if tc qdisc add dev lo root netem delay 1ms 2>/dev/null; then

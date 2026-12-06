@@ -80,7 +80,7 @@ once during development.
 
 | Behaviour assured | Scenario exercised | How it is checked | Repeat |
 |---|---|---|---|
-| Large inventories stay usable | Inventories up to 900 points, cold and warm, local and over a 25 ms round-trip network, opened in a real browser | Listing time measured, and results compared with serial validation for equality | Benchmarked at each release qualification (not part of the regression matrix) |
+| Large inventories stay usable | Inventories up to 100 points, cold and warm, local and over a 25 ms round-trip network, opened in a real browser | Listing time measured, and results compared with serial validation for equality | Benchmarked at each release qualification (not part of the regression matrix) |
 | Cold browsing is fast without weakening validation | Cold cache, three or more points needing validation | One read-only mount serves all reads; results identical to serial validation, including malformed and missing components | Every full pass |
 | A mount problem never decides a rejection | Mount unavailable, mount killed, backend disappearing mid-listing, worker killed with SIGKILL | Falls back to `restic dump` per file; nothing left mounted, no stray processes, and no transient error cached as a rejection | Every full pass |
 | The validation cache is never authoritative | Cache deleted, corrupted, stale after a repository change, and a transient failure mid-listing | Recovers by revalidating; never caches a transient failure; restore and deletion never consult it | Every full pass |
@@ -163,7 +163,7 @@ archive outside this repository, and this section only states what each piece of
 | Recovering without ProxRest | Stock restic only | Extracted payload matches the independent baseline |
 | Recovery from a bare node | Append-only REST | A scrubbed node attaches by location and password and restores hashes equal to baseline |
 | Package upgrade, removal and reinstall | Real `.deb` files | Snapshot set, inventory and storage definition unchanged; `dpkg -V` clean |
-| Inventory of hundreds of points | Real browser, LAN and high-latency links | All rows in one request, timings recorded |
+| Inventory of up to 100 points | Real browser, LAN and high-latency links | All rows in one request, timings recorded |
 
 The campaign is qualified through the beta3 candidate; work on later candidates is tracked privately and is added
 here once the same checks have passed on the packaged build.

@@ -91,11 +91,11 @@ A score is only as meaningful as the data that produced it.
 | Container change scenarios | `tests/benchmarks/lxc/bench-lxc.sh` | `lxc-benchmark.jsonl` |
 | Inventory listing times | `tests/integration/98-catalogue-benchmark.sh`, `tests/benchmarks/catalogue/` | catalogue result directories |
 
-Release qualification measures inventory listing at **10, 50 and 100** recovery points. A larger run, up to and
-including 300 points, is optional stress testing and is not a release gate; the beta3 300-point results remain on
-record as history and are not required to be repeated. Listing has two costs that must not be conflated: `pvesm list`
-(the call the native Backups view makes) reuses a previous validation of the same snapshots, while `pve-restic list`
-without `--cached` re-reads every point's manifest, so it grows by roughly a second per point.
+Inventory listing is measured at **10, 50 and 100** recovery points, and that is the full extent of what is claimed.
+No measurement above 100 points exists for any candidate and none is planned or gated; the harness defaults do not
+include a larger size. Listing has two costs that must not be conflated: `pvesm list` (the call the native Backups
+view makes) reuses a previous validation of the same snapshots, while `pve-restic list` without `--cached` re-reads
+every point's manifest, so it grows by roughly a second per point.
 
 A figure published in the README or this document is always a median of repeats taken from those outputs, so it can
 be re-derived from the recorded results without repeating the measurement.
