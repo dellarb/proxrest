@@ -15,7 +15,7 @@ ProxRest backs up Proxmox VMs and containers to ordinary Restic repositories, on
 | **ProxRest** | 🟢 | 🟢 | 🟡 | 🟢 | **Deduplicated backups to standard Restic repositories local or http.** |
 | Proxmox Backup Server (PBS) | 🟡 | 🟢 | 🟢 | 🔴 | Efficient, deduplicated backups but requires running a dedicated backup service. |
 
-Use a local disk, mounted NAS share, existing Restic server or even a Raspberry Pi with an external hard drive.
+Use a local disk, mounted NAS share, existing HTTP Restic server or even a Raspberry Pi with an external hard drive.
 
 Your Restic server or repository can also serve your other Restic backup clients — less infrastructure to run and maintain.
 
