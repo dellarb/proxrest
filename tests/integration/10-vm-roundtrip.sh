@@ -39,7 +39,7 @@ qm status "$TARGET" | grep -q stopped || { record "$NAME" FAIL "restored guest n
 # qmrestore still reports success. Assert the config, the allocation, and that the source is untouched.
 qm config "$TARGET" > "$RESULTS/$NAME.restored.cfg"
 PLACE=1; PDETAIL=""
-if grep -E '^(scsi|virtio|sata|ide)[0-9]+:' "$RESULTS/$NAME.restored.cfg" | grep -vq "\(^\|:\)vm-$TARGET-disk-"; then
+if grep -E '^(scsi|virtio|sata|ide)[0-9]+:' "$RESULTS/$NAME.restored.cfg" | grep -vq "\(^\|[:/]\)vm-$TARGET-disk-"; then
   PLACE=0; PDETAIL="$PDETAIL; a restored disk line does not name vm-$TARGET-disk-*"
 fi
 if grep -q "vm-$VM_SRC-" "$RESULTS/$NAME.restored.cfg"; then

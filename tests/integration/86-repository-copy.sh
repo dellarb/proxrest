@@ -5,8 +5,6 @@ NAME=repository-copy
 S=restic-portable-test
 MOUNT=/mnt/restic-local
 TARGET=9937
-VM_UUID=06d18b99-776f-4728-90c3-e3f52227ee1f
-CT_UUID=95564c28-925d-4cd1-b0db-972aa37acd98
 mountpoint -q "$MOUNT"
 guard_id "$TARGET"
 if qm status "$TARGET" >/dev/null 2>&1 || pct status "$TARGET" >/dev/null 2>&1; then
@@ -14,7 +12,23 @@ if qm status "$TARGET" >/dev/null 2>&1 || pct status "$TARGET" >/dev/null 2>&1; 
   exit 1
 fi
 restic_env restic-remote
-[ "$RESTIC_REPOSITORY" = rest:http://backup.example.net:8000/backups/proxrest ]
+# The two source points are chosen from whatever this host's REST repository actually holds, so the case runs
+# against any topology instead of one host's historical snapshot ids and endpoint URL.
+pick_uuid() { # qemu|lxc — the backup UUID of the newest point of that guest type
+  restic snapshots --json 2>/dev/null | python3 -c '
+import json,sys
+kind=sys.argv[1]
+for s in json.load(sys.stdin):
+    tags=s.get("tags") or []
+    if "type:" + kind not in tags: continue
+    for t in tags:
+        if t.startswith("backup:"):
+            print(t.split(":",1)[1]); raise SystemExit
+' "$1"
+}
+VM_UUID=$(pick_uuid qemu)
+CT_UUID=$(pick_uuid lxc)
+[ -n "$VM_UUID" ] && [ -n "$CT_UUID" ] || { record "$NAME" FAIL "restic-remote holds no VM and CT point pair to copy"; exit 1; }
 SOURCE_REPO=$RESTIC_REPOSITORY
 SOURCE_PASSWORD_FILE=$RESTIC_PASSWORD_FILE
 DEST=$(mktemp -d "$MOUNT/copy.XXXXXX")

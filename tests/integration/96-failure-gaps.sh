@@ -76,8 +76,11 @@ case_network() {
 
 # Repository full: root can use the reserved blocks, so fill the whole loop filesystem.
 case_full() {
-  local S=restic-local NAME=gap-repository-full LOG BG P0 I0 P1 I1 P2 rc
+  # NAME/LOG are read by the EXIT trap below, which can outlive this function's locals under `set -u`.
+  S=restic-local; NAME=gap-repository-full
+  local BG P0 I0 P1 I1 P2 rc DATA
   LOG=$RESULTS/$NAME.backup.log
+  # FILL is read by the EXIT trap, which can run after this function's locals are gone.
   FILL=/mnt/restic-local/gap-filler
   restic_env "$S"
   [ "$RESTIC_REPOSITORY" = /mnt/restic-local/repo ]
@@ -91,6 +94,15 @@ case_full() {
   read -r P0 I0 <<<"$(counts "$S")"
   point_uuids "$S" > "$RESULTS/$NAME.before"
   qm status $VM_SRC | grep -qx 'status: running' || qm start $VM_SRC
+  # The guest must carry bytes the repository has never held before the space runs out. Filling the filesystem is
+  # not by itself enough: restic deduplicates against what is already stored, so an unchanged guest still commits
+  # a point from a few kilobytes of packs on a filesystem with no free space at all. Writing unique content first
+  # makes the next backup have to allocate, which is the condition this case is about.
+  DATA=$(pvesm path "$(qm config $VM_SRC | awk -F'[ ,]' '$1=="scsi1:"{print $2}')")
+  qm stop $VM_SRC >/dev/null 2>&1; sleep 1
+  head -c 128M /dev/urandom | dd of="$DATA" bs=1M seek=700 conv=notrunc,fsync status=none \
+    || { record "$NAME" FAIL "could not write unique guest data"; exit 1; }
+  qm start $VM_SRC >/dev/null 2>&1
   dd if=/dev/zero of="$FILL" bs=1M status=none || true
   local avail; avail=$(df --output=avail -B1 /mnt/restic-local | tail -1)
   log "repository filesystem full (avail ${avail} bytes)"
@@ -116,32 +128,60 @@ case_full() {
     record "$NAME-retry" FAIL "retry failed: $(tail -2 "$LOG.retry")"
   fi
   trap - EXIT
+  # The unique data written above is still on the guest's data disk. The other gap cases compare a restore of the
+  # newest point against the fixture baseline, so leaving it there would make them restore modified bytes and report
+  # a checksum mismatch that has nothing to do with what they test. The fixture's own content is 32 MiB of
+  # pseudo-random bytes at offset 0 plus a marker at 512 MiB; everything else on the disk is zero, and this case
+  # writes at 700 MiB, so zeroing that range restores the baseline exactly.
+  qm stop $VM_SRC >/dev/null 2>&1; sleep 1
+  head -c 128M /dev/zero | dd of="$DATA" bs=1M seek=700 conv=notrunc,fsync status=none || true
+  qm start $VM_SRC >/dev/null 2>&1
+  [ "$(vm_disk_sum $VM_SRC scsi1)" = "$(cat "$FIX/vm-scsi1.sha256")" ] \
+    || { record "$NAME" FAIL "guest data disk was not restored to the fixture baseline"; exit 1; }
 }
 
 # Restore interrupted: kill the FUSE mount (restic mount) while qmrestore reads the disk.
 case_restore_interrupt() {
-  local S=restic-local NAME=gap-restore-interrupted T=9963 LOG BG V rc
+  # T/NAME/LOG are declared without `local` on purpose: the EXIT trap below also runs after this function has
+  # returned, when a function-local would be out of scope and `set -u` would abort the trap.
+  S=restic-local; NAME=gap-restore-interrupted; T=9963
+  local BG V rc MPID
   LOG=$RESULTS/$NAME.restore.log
   guard_id $T
   restic_env "$S"
   finish() {
     local status=$?
-    destroy_guest $T >/dev/null 2>&1 || true
+    destroy_guest "$T" >/dev/null 2>&1 || true
     if (( status )); then record "$NAME" FAIL "see $LOG"; fi
     exit "$status"
   }
   trap finish EXIT
   destroy_guest $T >/dev/null 2>&1 || true
+  # Take a point of the guest as it is now. The newest point in the repository may have been taken by an earlier
+  # case from data it has since put back, and the retry below compares the restored disk against the fixture
+  # baseline, so the point this case interrupts has to be a backup of the current (baseline) disk.
+  vzdump $VM_SRC --storage "$S" --mode snapshot --fleecing enabled=1,storage=local-lvm > "$RESULTS/$NAME.backup.log" 2>&1 \
+    || { record "$NAME" FAIL "could not take a point to interrupt"; exit 1; }
   V=$(newest_volid "$S" $VM_SRC)
   [ -n "$V" ] || { record "$NAME" FAIL "no VM recovery point on $S"; exit 1; }
   qmrestore "$V" $T --storage local-lvm --unique 1 > "$LOG" 2>&1 &
   BG=$!
-  for _ in $(seq 1 600); do
-    lvs --noheadings -o lv_name pve 2>/dev/null | grep -q "vm-$T-disk-1" && break
-    kill -0 "$BG" 2>/dev/null || break
-    sleep 0.1
+  # Wait for the restore's own restic mount, not for an LV: the mount is what this case kills, it exists only
+  # while the guest disks are being read, and on a fast local repository the whole restore can finish in a few
+  # seconds. Polling for an allocated LV therefore raced the restore and reported "restore finished before the
+  # mount could be killed" instead of testing the interruption.
+  local MPID= p
+  # Poll without an external sleep: a warm local restore of the fixture VM finishes in about three seconds, and
+  # the mount is only open while the disks are being read. Match the process NAME exactly (`pgrep -x restic`) and
+  # then confirm its argv: `pgrep -f` would also match this script and its `bash -c` callers, whose command lines
+  # contain the pattern, and kill an unrelated shell.
+  while kill -0 "$BG" 2>/dev/null; do
+    for p in $(pgrep -x restic 2>/dev/null); do
+      if tr '\0' ' ' 2>/dev/null < "/proc/$p/cmdline" | grep -q ' mount --allow-other '; then MPID=$p; break; fi
+    done 2>/dev/null
+    [ -n "$MPID" ] && break
   done
-  if pkill -KILL -f 'restic mount --allow-other'; then log "killed restic mount mid-restore"
+  if [ -n "$MPID" ] && kill -KILL "$MPID" 2>/dev/null; then log "killed restic mount (pid $MPID) mid-restore"
   else record "$NAME" FAIL "restore finished before the mount could be killed"; wait "$BG" || true; exit 1; fi
   rc=0; wait "$BG" || rc=$?
   local left_mounts left_procs
@@ -170,8 +210,10 @@ case_restore_interrupt() {
 
 # Destination full: restore to a dedicated, deliberately small ext4 directory storage.
 case_restore_full() {
-  local S=restic-local NAME=gap-restore-destination-full T=9964 DST=restic-smallfs
-  local MP=/mnt/restic-smallfs IMG=/var/lib/vz/gap-smallfs.img LOG V rc
+  # T/NAME/LOG/MP/IMG/DST are read by the EXIT trap, which can outlive this function's locals under `set -u`.
+  S=restic-local; NAME=gap-restore-destination-full; T=9964; DST=restic-smallfs
+  MP=/mnt/restic-smallfs; IMG=/var/lib/vz/gap-smallfs.img
+  local V rc
   LOG=$RESULTS/$NAME.restore.log
   guard_id $T
   finish() {
@@ -228,7 +270,9 @@ component_forget_pid() {
 
 # Interrupted deletion: kill restic between removing the commit and removing its components.
 case_delete() {
-  local S=restic-local NAME=gap-interrupted-deletion CT_T=9902 LOG UUID VOL P0 I0 P1 I1 pid try
+  # NAME/LOG are read by the EXIT trap below, which can outlive this function's locals under `set -u`.
+  S=restic-local; NAME=gap-interrupted-deletion; CT_T=9902
+  local UUID VOL P0 I0 P1 I1 pid try BG
   LOG=$RESULTS/$NAME.forget.log
   restic_env "$S"
   [ "$RESTIC_REPOSITORY" = /mnt/restic-local/repo ]
