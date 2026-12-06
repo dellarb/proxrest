@@ -8,6 +8,18 @@
 ProxRest backs up Proxmox VMs and containers to ordinary Restic repositories, on local filesystem or to a Restic HTTP(S) server. It
 plugs into the standard Proxmox backup screens — no extra tooling, setup pages, or config files. The Restic repositories used are 100% vanilla Restic and support all the usual Restic tools to browse and manage.
 
+## Why ProxRest?
+
+| | Ease | Storage efficiency | Backup speed | Infra | Approach |
+|---|:---:|:---:|:---:|:---:|---|
+| Traditional Proxmox backups | 🟢 | 🔴 | 🔴 | 🟢 | Simple to set up, but read the whole guest and write a new full backup file every time. |
+| **ProxRest** | 🟢 | 🟢 | 🟡 | 🟢 | Deduplicated backups to standard Restic repositories local or http. |
+| Proxmox Backup Server (PBS) | 🟡 | 🟢 | 🟢 | 🔴 | Efficient, deduplicated backups but requires running a dedicated backup service. |
+
+Use a local disk, mounted NAS share, existing Restic server or even a Raspberry Pi with an external hard drive.
+
+Your Restic server or repository can also serve your other Restic backup clients — less infrastructure to run and maintain.
+
 <img src="docs/assets/the-deal.png" alt="Proxmox VMs and containers backed up through ProxRest into a Restic backup host; Restic de-duplicates the backups so only unique data is stored." width="880">
 
 ## Install
