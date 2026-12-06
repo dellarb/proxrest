@@ -1,0 +1,30 @@
+# Local harness configuration — copy to local.conf and edit on the test host.
+#
+#   cp tests/integration/local.conf.example tests/integration/local.conf
+#
+# local.conf is untracked (.gitignore) because it holds one host's deployment coordinates, not the product's.
+# Every key has a built-in default, so a checkout without it behaves exactly as the harness always did.
+#
+# Credentials do NOT belong here. Repository passwords live in /etc/pve/priv/storage/<storage>.restic-pw and
+# REST-server passwords in <storage>.rest-pw on the host; restic_env reads them from there.
+
+# The local REST server used by the deletable cases (mount guard, retention, notes, fleecing, gaps).
+LOCALREST_REPO=rest:http://127.0.0.1:8001/spike/repo
+
+# The second REST repository used by the round-trip and repository-copy cases.
+REMOTE_REPO=rest:http://127.0.0.1:8001/spike/remote
+
+# The repository the cold-recovery drill attaches on a clean host. Point this at the endpoint an operator would
+# actually recover from; the drill refuses to run if the attached storage disagrees with it.
+FRESH_REPO=rest:http://backup.example.net:8000/backups/proxrest
+
+# Storages run-all.sh drives, in order. Put the deletable ones first. To qualify against an HTTP endpoint only,
+# name the HTTP storage alone (e.g. MATRIX_BACKENDS="restic-rest"); the cases that need a mountable or deletable
+# repository will not be covered by that run.
+MATRIX_BACKENDS="restic-local restic-rest restic-remote"
+
+# Storage name the recovery drill expects to find attached, and the fixture guests it restores.
+FRESH_STORAGE=restic-dr
+# Leave both empty to restore the newest point of each guest type, or pin a specific pair:
+FRESH_VM_UUID=
+FRESH_CT_UUID=

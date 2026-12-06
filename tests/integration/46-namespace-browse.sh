@@ -26,7 +26,7 @@ finish() {
 trap finish EXIT
 
 restic_env "$BASE"
-[ "$RESTIC_REPOSITORY" = rest:http://127.0.0.1:8001/spike/repo ]
+require_repo "$LOCALREST_REPO"
 # The shared fixture repository accumulates old runs; this case owns a fresh sibling repository.
 export RESTIC_REPOSITORY="${RESTIC_REPOSITORY%/repo}/namespace-$RUN"
 restic init -q

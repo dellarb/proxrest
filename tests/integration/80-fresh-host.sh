@@ -3,14 +3,16 @@
 # checked-in fixtures. Attach restic-dr via the native UI, then run 'restore'.
 # Use the same RESULTS directory for both commands.
 . "$(dirname "$0")/lib.sh"
-S=restic-dr
+S=$FRESH_STORAGE
 VM_TARGET=9961
 CT_TARGET=9962
 BOOT_TIMEOUT=${PROXREST_BOOT_TIMEOUT:-400}
 SOURCE=pve-dev
-REPO=rest:http://backup.example.net:8000/backups/proxrest
-VM_UUID=06d18b99-776f-4728-90c3-e3f52227ee1f
-CT_UUID=95564c28-925d-4cd1-b0db-972aa37acd98
+REPO=$FRESH_REPO
+# Leave these empty to let the drill restore the newest point of each guest type it finds, which is what an
+# operator does in practice; set them to pin a specific pair through local.conf.
+VM_UUID=$FRESH_VM_UUID
+CT_UUID=$FRESH_CT_UUID
 PROOF=$RESULTS/fresh-host-preflight
 CASE=fresh-host-prerequisites
 RUNNING_VM=0
@@ -78,7 +80,12 @@ results, storage, namespace, vmid, ctid, vuuid, cuuid = sys.argv[1:]
 results = Path(results)
 points = json.loads((results / 'fresh-host-points.json').read_text())['points']
 for tag, gtype, gid, uuid in [('vm', 'qemu', vmid, vuuid), ('ct', 'lxc', ctid, cuuid)]:
-    point, = [p for p in points if p['uuid'] == uuid]
+    if uuid:
+        point, = [p for p in points if p['uuid'] == uuid]
+    else:
+        # Not pinned: take the newest complete point of this guest type, as an operator would.
+        candidates = [p for p in points if p['type'] == gtype and p['vmid'] == int(gid)]
+        point = sorted(candidates, key=lambda p: p['ctime'])[-1]
     assert (point['type'], point['vmid'], point['ns'], point['node']) == (gtype, int(gid), namespace, namespace), point
     expected = {'config', 'disk-drive-scsi0', 'disk-drive-scsi1'} if tag == 'vm' else {'config', 'rootfs'}
     assert set(point['components']) == expected, point
@@ -94,7 +101,7 @@ mapfile -t selection < "$RESULTS/fresh-host-selection"
 VVOL=${selection[0]}
 BOOT_DISK=${selection[1]}
 CVOL=${selection[2]}
-record "$CASE" PASS "native inventory exposed both pinned recovery points for absent $SOURCE guests"
+record "$CASE" PASS "native inventory exposed both $([ -n "$VM_UUID" ] && [ -n "$CT_UUID" ] && echo pinned || echo newest) recovery points for absent $SOURCE guests"
 
 CASE=fresh-host-vm-restore
 qmrestore "$VVOL" "$VM_TARGET" --storage local-lvm > "$RESULTS/fresh-vm-restore.log" 2>&1

@@ -23,7 +23,7 @@ trap finish EXIT
 
 # A deletable private repository: notes and protection are edited in place, so this cannot be append-only.
 restic_env restic-rest
-[ "$RESTIC_REPOSITORY" = rest:http://127.0.0.1:8001/spike/repo ]
+require_repo "$LOCALREST_REPO"
 RUN=$(tr -d '-' < /proc/sys/kernel/random/uuid | cut -c1-12)
 export RESTIC_REPOSITORY="${RESTIC_REPOSITORY%/repo}/notes-$RUN"
 restic init -q

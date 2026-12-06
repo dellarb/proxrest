@@ -19,7 +19,7 @@ finish() {
 trap finish EXIT
 
 restic_env "$S"
-[ "$RESTIC_REPOSITORY" = rest:http://backup.example.net:8000/backups/proxrest ]
+require_repo "$FRESH_REPO"
 ids() {
   restic snapshots --no-lock --json | python3 -c 'import json,sys; print("\n".join(sorted(s["id"] for s in json.load(sys.stdin))))'
 }

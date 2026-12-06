@@ -3,7 +3,7 @@
 . "$(dirname "$0")/lib.sh"
 STORAGE=${1:-restic-rest}
 [ "$STORAGE" = restic-rest ]
-(restic_env "$STORAGE"; [ "$RESTIC_REPOSITORY" = rest:http://127.0.0.1:8001/spike/repo ])
+(restic_env "$STORAGE"; require_repo "$LOCALREST_REPO")
 
 points() { pve-restic list "$1" --json | python3 -c 'import json,sys; d=json.load(sys.stdin); print(len(d["points"]), len(d["incomplete"]), len(d["rejected"]))'; }
 
@@ -87,7 +87,7 @@ systemctl start rest-spike; trap - EXIT; sleep 1
 # --- 6. Plugin refuses deletion even when the loopback server accepts it ---
 (
   restic_env restic-rest
-  [ "$RESTIC_REPOSITORY" = rest:http://127.0.0.1:8001/spike/repo ]
+  require_repo "$LOCALREST_REPO"
   S=restic-rest-append-test
   pvesm add restic "$S" --restic-repo "$RESTIC_REPOSITORY" --username "$RESTIC_REST_USERNAME" \
     --namespace pve-dev --content backup --restic-append-only 1

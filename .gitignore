@@ -14,3 +14,5 @@ docs/*.png
 !docs/assets/
 !docs/assets/*.png
 tests/results/
+# Per-host harness configuration: deployment coordinates only, never credentials (see lib.sh).
+tests/integration/local.conf

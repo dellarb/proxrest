@@ -77,7 +77,7 @@ assert_grep "^[[:space:]]*fleecing[[:space:]]*:[[:space:]]*enabled=1,storage=$CH
 
 # And it is a working default: a backup that names no fleecing storage uses it and succeeds.
 restic_env restic-rest
-[ "$RESTIC_REPOSITORY" = rest:http://127.0.0.1:8001/spike/repo ]
+require_repo "$LOCALREST_REPO"
 RUN=$(tr -d '-' < /proc/sys/kernel/random/uuid | cut -c1-12)
 export RESTIC_REPOSITORY="${RESTIC_REPOSITORY%/repo}/installer-$RUN"
 restic init -q

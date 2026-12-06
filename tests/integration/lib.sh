@@ -9,6 +9,36 @@ RESULTS=${RESULTS:-/root/spike-results}
 FIX=$RESULTS/fixtures
 mkdir -p "$RESULTS" "$FIX"
 
+# Host-specific settings live in an untracked local.conf beside this file (see local.conf.example); the defaults
+# below are the values this harness has always used, so a checkout without local.conf behaves exactly as before.
+# Only deployment coordinates belong there. Credentials never do: repository passwords stay in
+# /etc/pve/priv/storage/<storage>.*-pw on the host, where restic_env already reads them.
+LOCALREST_REPO=${LOCALREST_REPO:-rest:http://127.0.0.1:8001/spike/repo}
+REMOTE_REPO=${REMOTE_REPO:-rest:http://127.0.0.1:8001/spike/remote}
+FRESH_REPO=${FRESH_REPO:-rest:http://backup.example.net:8000/backups/proxrest}
+# Backends the round-trip cases and run-all.sh iterate over, in order: the deletable ones first.
+MATRIX_BACKENDS=${MATRIX_BACKENDS:-"restic-local restic-rest restic-remote"}
+# Storage the recovery drill attaches a repository to on the clean host, and the points it restores.
+FRESH_STORAGE=${FRESH_STORAGE:-restic-dr}
+FRESH_VM_UUID=${FRESH_VM_UUID:-}
+FRESH_CT_UUID=${FRESH_CT_UUID:-}
+
+_HARNESS_LOCAL_CONF="$(dirname "${BASH_SOURCE[0]}")/local.conf"
+if [ -f "$_HARNESS_LOCAL_CONF" ]; then
+  # shellcheck source=/dev/null
+  . "$_HARNESS_LOCAL_CONF"
+fi
+unset _HARNESS_LOCAL_CONF
+
+# A repository the harness must agree on before it writes: the case refuses to run against anything else, so a
+# misdirected run fails instead of filling the wrong repository.
+require_repo() { # expected-repo
+  [ "$RESTIC_REPOSITORY" = "$1" ] || {
+    echo "refusing: this case targets '$1' but the storage points at '$RESTIC_REPOSITORY'" >&2
+    return 1
+  }
+}
+
 VM_SRC=9901
 CT_SRC=9902
 

@@ -21,7 +21,7 @@ finish() {
 trap finish EXIT
 
 restic_env restic-rest
-[ "$RESTIC_REPOSITORY" = rest:http://127.0.0.1:8001/spike/repo ]
+require_repo "$LOCALREST_REPO"
 RUN=$(tr -d '-' < /proc/sys/kernel/random/uuid | cut -c1-12)
 export RESTIC_REPOSITORY="${RESTIC_REPOSITORY%/repo}/fleecing-$RUN"
 restic init -q

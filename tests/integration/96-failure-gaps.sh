@@ -21,7 +21,7 @@ case_network() {
   GAP_NETWORK_NAME=$NAME
   GAP_NETWORK_LOG=$LOG
   restic_env "$S"
-  [ "$RESTIC_REPOSITORY" = rest:http://127.0.0.1:8001/spike/repo ]
+  require_repo "$LOCALREST_REPO"
   finish() {
     local status=$?
     iptables -D OUTPUT -o lo -p tcp --dport 8001 -j DROP 2>/dev/null || true

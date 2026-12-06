@@ -1,8 +1,9 @@
 #!/bin/bash
 # Full single-host regression matrix. Run ON the disposable PVE host as root:
 #   RESULTS=/root/results PROXREST_DEB=/root/pve-restic_<version>_all.deb bash tests/integration/run-all.sh
-# Prereqs: /etc/pve-restic-disposable marker, storages restic-local/-rest/-remote,
-# fixtures from 01-fixtures.sh (VM 9901, CT 9902).
+# Prereqs: /etc/pve-restic-disposable marker, the storages named in MATRIX_BACKENDS (default
+# restic-local/-rest/-remote), and fixtures from 01-fixtures.sh (VM 9901, CT 9902). Host-specific paths and
+# endpoints come from the untracked local.conf; see local.conf.example.
 D=$(dirname "$0")
 . "$D/lib.sh"
 mv -f "$RESULTS/results.jsonl" "$RESULTS/results.$(date +%s).jsonl" 2>/dev/null || true
@@ -13,7 +14,7 @@ run_case() {
 targets=(9913 9915)
 vm_target=9910
 ct_target=9920
-for s in restic-local restic-rest restic-remote; do
+for s in $MATRIX_BACKENDS; do
   targets+=("$vm_target" "$ct_target")
   run_case 10-vm-roundtrip.sh "$s" "$vm_target"
   run_case 20-ct-roundtrip.sh "$s" "$ct_target"
