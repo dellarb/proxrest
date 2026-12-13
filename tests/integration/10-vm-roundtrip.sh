@@ -59,7 +59,7 @@ if (( RESTART_SOURCE )); then qm start "$VM_SRC"; RESTART_SOURCE=0; fi
 S1=$(vm_disk_sum "$TARGET" scsi1)
 S0=$(vm_disk_sum "$TARGET" scsi0)
 # expected scsi0 = bytes captured in the backup (boot disk changes while running)
-P0=$(pve-restic list "$STORAGE" --json | python3 -c "
+P0=$(proxrest list "$STORAGE" --json | python3 -c "
 import json,sys; d=json.load(sys.stdin); u='${VOLID##*/}'
 p=[x for x in d['points'] if x['uuid']==u][0]; print(p['components']['disk-drive-scsi0'])")
 E0=$( (restic_env "$STORAGE"; restic dump "$P0" /drive-scsi0.raw) | sha256sum | cut -d" " -f1)

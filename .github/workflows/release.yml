@@ -86,28 +86,32 @@ jobs:
           VERSION: ${{ needs.version.outputs.version }}
         run: |
           packaging/build-deb.sh "$VERSION"
-          cp "build/pve-restic_${VERSION}_all.deb" build/pve-restic.deb
-          ( cd build && sha256sum pve-restic.deb > SHA256SUMS )
+          cp "build/proxrest_${VERSION}_all.deb" build/proxrest.deb
+          ( cd build && sha256sum proxrest.deb > SHA256SUMS )
           packaging/release-notes.sh --notes "$TAG" > build/release-notes.md
 
           # Sanity-check the package before it can reach a release.
-          dpkg-deb --info build/pve-restic.deb | grep -qx " Version: ${VERSION}"
-          test "$(dpkg-deb -f build/pve-restic.deb Package)" = pve-restic
-          test "$(dpkg-deb -f build/pve-restic.deb Architecture)" = all
+          dpkg-deb --info build/proxrest.deb | grep -qx " Version: ${VERSION}"
+          test "$(dpkg-deb -f build/proxrest.deb Package)" = proxrest
+          test "$(dpkg-deb -f build/proxrest.deb Architecture)" = all
+          test "$(dpkg-deb -f build/proxrest.deb Replaces)" = pve-restic
+          test "$(dpkg-deb -f build/proxrest.deb Breaks)" = "pve-restic (<< ${VERSION})"
+          test "$(readlink build/pkgroot/usr/sbin/pve-restic)" = proxrest
+          dpkg-deb -c build/proxrest.deb | grep 'usr/lib/proxrest/fleecing' >/dev/null
           ( cd build && sha256sum --check --strict SHA256SUMS )
           test -s build/release-notes.md
 
           cat build/SHA256SUMS
           {
-            echo "deb=build/pve-restic.deb"
+            echo "deb=build/proxrest.deb"
             echo "checksums=build/SHA256SUMS"
             echo "notes=build/release-notes.md"
           } >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: pve-restic-${{ needs.version.outputs.version }}
+          name: proxrest-${{ needs.version.outputs.version }}
           path: |
-            build/pve-restic.deb
+            build/proxrest.deb
             build/SHA256SUMS
             build/release-notes.md
           if-no-files-found: error
@@ -124,7 +128,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: pve-restic-${{ needs.version.outputs.version }}
+          name: proxrest-${{ needs.version.outputs.version }}
           path: dist
       - name: Create or update the GitHub release
         shell: bash
@@ -141,10 +145,10 @@ jobs:
           [ "$PRERELEASE" = true ] && flags+=(--prerelease) || flags+=(--latest)
           if gh release view "$TAG" >/dev/null 2>&1; then
             echo "Re-publishing $TAG (assets are replaced)"
-            gh release upload "$TAG" dist/pve-restic.deb dist/SHA256SUMS --clobber
+            gh release upload "$TAG" dist/proxrest.deb dist/SHA256SUMS --clobber
             gh release edit "$TAG" --notes-file dist/release-notes.md "${flags[@]}" --draft=false
           else
-            gh release create "$TAG" dist/pve-restic.deb dist/SHA256SUMS \
+            gh release create "$TAG" dist/proxrest.deb dist/SHA256SUMS \
               --title "$TAG" --notes-file dist/release-notes.md "${flags[@]}" --draft=false
           fi
           gh release view "$TAG" --json url,tagName,isPrerelease,assets \

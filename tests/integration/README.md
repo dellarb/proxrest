@@ -16,7 +16,7 @@ endpoint; cases that need a mountable or deletable repository are then simply no
 reported as the smaller scope it is.
 
 * `run-all.sh` runs the whole matrix:
-  `RESULTS=/root/results PROXREST_DEB=/root/pve-restic_<version>_all.deb bash tests/integration/run-all.sh`.
+  `RESULTS=/root/results PROXREST_DEB=/root/proxrest_<version>_all.deb bash tests/integration/run-all.sh`.
   Fixture baselines are validated before any backup or restore test starts. Each case appends one
   record (`PASS`, `FAIL`, `INFO`) to `$RESULTS/results.jsonl`; `INFO` is never a pass. `43-installer-fleecing.sh`
   reinstalls the package the host runs, so it is only run when `PROXREST_DEB` names the candidate's own `.deb`.

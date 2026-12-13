@@ -41,9 +41,9 @@ pvesm add restic "$S" --restic-repo "$URL" --restic-fingerprint "$FP" --content 
 ADDED=1
 [ "$(stat -c %a /etc/pve/priv/storage/$S.ca.pem)" = 600 ]
 cat /proc/sys/kernel/random/uuid > "$W/pw"
-pve-restic set-secret "$S" repo < "$W/pw" >/dev/null
-pve-restic init "$S" > "$RESULTS/$NAME.init" 2>&1
-pve-restic status "$S" > "$RESULTS/$NAME.status" 2>&1
+proxrest set-secret "$S" repo < "$W/pw" >/dev/null
+proxrest init "$S" > "$RESULTS/$NAME.init" 2>&1
+proxrest status "$S" > "$RESULTS/$NAME.status" 2>&1
 grep -qx 'state: ok' "$RESULTS/$NAME.status"
 # Failures below must never be swallowed by the EXIT trap: report them and exit.
 die() { record "$NAME" FAIL "$*"; exit 1; }
@@ -53,7 +53,7 @@ BEFORE=$(sha256sum /etc/pve/priv/storage/$S.ca.pem | cut -d' ' -f1)
 pvesm set "$S" --namespace n1 > "$RESULTS/$NAME.edit" 2>&1 || die 'an unrelated edit was refused'
 AFTER=$(sha256sum /etc/pve/priv/storage/$S.ca.pem | cut -d' ' -f1)
 [ "$BEFORE" = "$AFTER" ] || die 'an unrelated edit rewrote the pin'
-pve-restic status "$S" > "$RESULTS/$NAME.status-after-edit" 2>&1
+proxrest status "$S" > "$RESULTS/$NAME.status-after-edit" 2>&1
 grep -qx 'state: ok' "$RESULTS/$NAME.status-after-edit" || die 'the storage is not usable after an unrelated edit'
 
 # 5. a fingerprint the server does not present is refused and the working pin is kept
@@ -61,24 +61,24 @@ if pvesm set "$S" --restic-fingerprint "$BAD" > "$RESULTS/$NAME.rotate-bad" 2>&1
 assert_grep 'does not match restic-fingerprint' "$RESULTS/$NAME.rotate-bad" || die 'the rotation refusal does not name the mismatch'
 [ "$(sha256sum /etc/pve/priv/storage/$S.ca.pem | cut -d' ' -f1)" = "$BEFORE" ] \
   || die 'a refused rotation overwrote the pin'
-pve-restic status "$S" > "$RESULTS/$NAME.status-after-bad-rotation" 2>&1
+proxrest status "$S" > "$RESULTS/$NAME.status-after-bad-rotation" 2>&1
 grep -qx 'state: ok' "$RESULTS/$NAME.status-after-bad-rotation" || die 'a refused rotation broke the working configuration'
 
 # 6. re-setting the same fingerprint is a no-op, and the pin still works
 pvesm set "$S" --restic-fingerprint "$FP" > "$RESULTS/$NAME.rotate-same" 2>&1 || die 're-setting the same fingerprint was refused'
-pve-restic status "$S" > "$RESULTS/$NAME.status-after-same" 2>&1
+proxrest status "$S" > "$RESULTS/$NAME.status-after-same" 2>&1
 grep -qx 'state: ok' "$RESULTS/$NAME.status-after-same" || die 'the storage is not usable after re-setting its fingerprint'
 
 # 7. missing certificate material fails closed: no silent fallback to system trust
 mv /etc/pve/priv/storage/$S.ca.pem "$W/pin.saved"
-if pve-restic status "$S" > "$RESULTS/$NAME.missing-pin" 2>&1; then
+if proxrest status "$S" > "$RESULTS/$NAME.missing-pin" 2>&1; then
   die 'a pinned storage without its certificate reported success'
 fi
 assert_grep 'pinned certificate .* is missing' "$RESULTS/$NAME.missing-pin" || die 'the missing pin is not reported' 
 mv "$W/pin.saved" /etc/pve/priv/storage/$S.ca.pem
 
 # 8. the recovery export carries the fingerprint (never the pin file)
-pve-restic export "$S" "$W/export" > "$RESULTS/$NAME.export" 2>&1
+proxrest export "$S" "$W/export" > "$RESULTS/$NAME.export" 2>&1
 assert_grep "^restic-fingerprint: $FP$" "$W/export" || die 'the export lacks the fingerprint'
 assert_no_match "$W/export" 'BEGIN CERTIFICATE' || die 'the export contains certificate material'
 # 9. a genuine certificate change: the old pin now fails closed, a verified rotation replaces it
@@ -90,7 +90,7 @@ FP2=$(openssl x509 -in "$W/cert2" -noout -fingerprint -sha256 | sed 's/^.*=//')
 /usr/bin/restic-rest-server --tls --tls-cert "$W/cert2" --tls-key "$W/key2" --no-auth --listen 127.0.0.1:18007 --path "$W/repo" > "$RESULTS/$NAME.server2" 2>&1 &
 SERVER=$!
 for _ in $(seq 1 30); do curl -ks --max-time 1 -o /dev/null https://127.0.0.1:18007/ && break; sleep 0.1; done
-if pve-restic status "$S" > "$RESULTS/$NAME.status-new-cert-old-pin" 2>&1; then
+if proxrest status "$S" > "$RESULTS/$NAME.status-new-cert-old-pin" 2>&1; then
   die 'the old pin accepted a different certificate (no fail-closed)'
 fi
 assert_no_match "$RESULTS/$NAME.status-new-cert-old-pin" '^state: ok$' || die 'status reported ok for a mismatching certificate'
@@ -100,11 +100,11 @@ AFTER2=$(sha256sum /etc/pve/priv/storage/$S.ca.pem | cut -d' ' -f1)
 [ "$AFTER2" != "$BEFORE" ] || die 'the pin file was not replaced by the rotation'
 [ "$(openssl x509 -in /etc/pve/priv/storage/$S.ca.pem -noout -fingerprint -sha256 | sed 's/^.*=//')" = "$FP2" ] || die 'the stored pin is not the new certificate'
 [ "$(stat -c %a /etc/pve/priv/storage/$S.ca.pem)" = 600 ] || die 'the rotated pin file is not 0600'
-pve-restic status "$S" > "$RESULTS/$NAME.status-after-rotation" 2>&1
+proxrest status "$S" > "$RESULTS/$NAME.status-after-rotation" 2>&1
 grep -qx 'state: ok' "$RESULTS/$NAME.status-after-rotation" || die 'the storage is not usable after a valid rotation'
 
 # 10. export carries the NEW fingerprint, and a clean reattachment from it works
-pve-restic export "$S" "$W/export2" > "$RESULTS/$NAME.export2" 2>&1
+proxrest export "$S" "$W/export2" > "$RESULTS/$NAME.export2" 2>&1
 assert_grep "^restic-fingerprint: $FP2$" "$W/export2" || die 'the export lacks the rotated fingerprint'
 EXPORTED=$(sed -n 's/^restic-fingerprint: //p' "$W/export2")
 pvesm remove "$S" > "$RESULTS/$NAME.remove" 2>&1 || die 'removal failed'
@@ -112,7 +112,7 @@ ADDED=0
 [ ! -e /etc/pve/priv/storage/$S.ca.pem ] || die 'removal left the pin file behind'
 pvesm add restic "$S" --restic-repo "$URL" --restic-fingerprint "$EXPORTED" --content backup > "$RESULTS/$NAME.reattach" 2>&1 || die 'reattachment with the exported fingerprint failed'
 ADDED=1
-pve-restic set-secret "$S" repo < "$W/pw" >/dev/null
-pve-restic status "$S" > "$RESULTS/$NAME.status-reattached" 2>&1
+proxrest set-secret "$S" repo < "$W/pw" >/dev/null
+proxrest status "$S" > "$RESULTS/$NAME.status-reattached" 2>&1
 grep -qx 'state: ok' "$RESULTS/$NAME.status-reattached" || die 'the reattached storage is not usable'
 record "$NAME" PASS "untrusted refused with fingerprint hint; wrong and malformed pins refused; unrelated edits keep the pin; bad rotations preserved it; re-setting the same pin is a no-op; a missing pin fails closed; a replaced server certificate fails closed under the old pin; a verified rotation replaces the pin (0600); the export carries each fingerprint; removal and clean reattachment from the export work"

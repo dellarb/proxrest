@@ -38,8 +38,8 @@ run() {
   for _ in $(seq 1 30); do curl -s --max-time 1 -o /dev/null http://127.0.0.1:18008/ && break; sleep 0.1; done
   pvesm add restic "$S" --restic-repo rest:http://127.0.0.1:18008/test --content backup --restic-compression "$comp"
   ADDED=1
-  pve-restic set-secret "$S" repo < "$W/password" >/dev/null
-  pve-restic init "$S" > /dev/null 2>&1
+  proxrest set-secret "$S" repo < "$W/password" >/dev/null
+  proxrest init "$S" > /dev/null 2>&1
   local t0=$SECONDS
   vzdump "$VM" --storage "$S" --mode stop --fleecing enabled=1,storage=local-lvm "$@" > "$RESULTS/$NAME.$label" 2>&1
   local dt=$((SECONDS - t0))

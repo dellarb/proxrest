@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build the pve-restic .deb (arch: all). Usage: packaging/build-deb.sh [version]
+# Build the proxrest .deb (arch: all). Usage: packaging/build-deb.sh [version]
 # No version (or an empty one) packages the working tree as the version its source already declares: the single
 # source of the version is $VERSION_STRING in Provider.pm, so a plain `packaging/build-deb.sh` can never stamp a
 # stale default. A release build passes one, e.g. packaging/build-deb.sh "$(packaging/release-version.sh v1.2.3-beta1)"
@@ -29,14 +29,18 @@ export SOURCE_DATE_EPOCH
 umask 022
 OUT="${OUT:-build}"
 ROOT="$OUT/pkgroot"
+# The cache directory keeps its pre-rename name (like the /run and /var/cache paths in the
+# plugin): it is a runtime path holding existing validation caches, not public branding.
 rm -rf "$ROOT"; mkdir -p "$ROOT/DEBIAN" "$ROOT/usr/share/perl5/PVE/Storage/Custom/ResticPlugin" \
-  "$ROOT/usr/sbin" "$ROOT/usr/lib/pve-restic" "$ROOT/usr/share/doc/pve-restic/docs" "$ROOT/var/cache/pve-restic"
+  "$ROOT/usr/sbin" "$ROOT/usr/lib/proxrest" "$ROOT/usr/share/doc/proxrest/docs" "$ROOT/var/cache/pve-restic"
 install -m 0644 src/PVE/Storage/Custom/ResticPlugin.pm "$ROOT/usr/share/perl5/PVE/Storage/Custom/"
 install -m 0644 src/PVE/Storage/Custom/ResticPlugin/*.pm "$ROOT/usr/share/perl5/PVE/Storage/Custom/ResticPlugin/"
-install -m 0755 src/bin/pve-restic "$ROOT/usr/sbin/pve-restic"
-install -m 0755 packaging/fleecing "$ROOT/usr/lib/pve-restic/fleecing"
+install -m 0755 src/bin/proxrest "$ROOT/usr/sbin/proxrest"
+# Compatibility alias: pre-rename automation still calls the CLI pve-restic.
+ln -s proxrest "$ROOT/usr/sbin/pve-restic"
+install -m 0755 packaging/fleecing "$ROOT/usr/lib/proxrest/fleecing"
 # DEP-5 copyright: our licence plus a pointer to the runtime dependencies, which are not bundled here.
-COPYRIGHT="$ROOT/usr/share/doc/pve-restic/copyright"
+COPYRIGHT="$ROOT/usr/share/doc/proxrest/copyright"
 cat > "$COPYRIGHT" <<'COPY'
 Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
 Upstream-Name: proxrest
@@ -55,12 +59,12 @@ cat >> "$COPYRIGHT" <<'COPY'
 # AGPL-3.0, restic is BSD-2-Clause, FUSE and libnbd are LGPL-2.1-or-later.
 # See /usr/share/doc/<package>/copyright for each of them.
 COPY
-ln -s copyright "$ROOT/usr/share/doc/pve-restic/LICENSE"
+ln -s copyright "$ROOT/usr/share/doc/proxrest/LICENSE"
 # operator documentation travels with the package
-install -m 0644 README.md CHANGELOG.md "$ROOT/usr/share/doc/pve-restic/"
-install -m 0644 docs/recovery.md docs/repository-format.md docs/testing.md docs/benchmarks.md docs/security.md docs/thirdparties.md "$ROOT/usr/share/doc/pve-restic/docs/"
+install -m 0644 README.md CHANGELOG.md "$ROOT/usr/share/doc/proxrest/"
+install -m 0644 docs/recovery.md docs/repository-format.md docs/testing.md docs/benchmarks.md docs/security.md docs/thirdparties.md "$ROOT/usr/share/doc/proxrest/docs/"
 # the README illustration is linked relatively from the packaged README too
-install -D -m 0644 docs/assets/the-deal.png "$ROOT/usr/share/doc/pve-restic/docs/assets/the-deal.png"
+install -D -m 0644 docs/assets/the-deal.png "$ROOT/usr/share/doc/proxrest/docs/assets/the-deal.png"
 sed -i "s/^our \$VERSION_STRING = .*/our \$VERSION_STRING = '$VERSION';/" \
   "$ROOT/usr/share/perl5/PVE/Storage/Custom/ResticPlugin/Provider.pm"
 # the release version is the only place the package reports it; refuse to ship a mismatched build
@@ -68,11 +72,13 @@ grep -qx "our \$VERSION_STRING = '$VERSION';" \
   "$ROOT/usr/share/perl5/PVE/Storage/Custom/ResticPlugin/Provider.pm" \
   || { echo "build-deb.sh: could not stamp version $VERSION into Provider.pm" >&2; exit 1; }
 cat > "$ROOT/DEBIAN/control" <<CTL
-Package: pve-restic
+Package: proxrest
 Version: $VERSION
 Architecture: all
-Maintainer: pve-restic maintainers <root@localhost>
+Maintainer: ProxRest maintainers <root@localhost>
 Depends: restic (>= 0.18.0), fuse3, libnbd-bin, tar, pve-manager (>= 9.3.1), libpve-storage-perl (>= 9.1.24)
+Replaces: pve-restic
+Breaks: pve-restic (<< $VERSION)
 Section: admin
 Priority: optional
 License: AGPL-3.0-or-later
@@ -85,7 +91,7 @@ cat > "$ROOT/DEBIAN/postinst" <<'PI'
 set -e
 # Never prompt here: a dialog inside the dpkg transaction holds lock-frontend and
 # can wedge every later apt run on the node if its terminal disappears. Fleecing is
-# chosen afterwards in a terminal (pve-restic fleecing). That node-wide default
+# chosen afterwards in a terminal (proxrest fleecing). That node-wide default
 # is optional - per-job fleecing overrides work too - and Proxmox itself refuses
 # a VM backup whose effective fleecing settings enable no storage.
 if [ "$1" = configure ]; then
@@ -103,5 +109,5 @@ for s in pvedaemon pveproxy pvestatd pvescheduler; do
 done
 PR
 chmod 0755 "$ROOT/DEBIAN/postinst" "$ROOT/DEBIAN/postrm"
-dpkg-deb --root-owner-group -Zxz --build "$ROOT" "$OUT/pve-restic_${VERSION}_all.deb" >/dev/null
-sha256sum "$OUT/pve-restic_${VERSION}_all.deb"
+dpkg-deb --root-owner-group -Zxz --build "$ROOT" "$OUT/proxrest_${VERSION}_all.deb" >/dev/null
+sha256sum "$OUT/proxrest_${VERSION}_all.deb"

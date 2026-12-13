@@ -1,6 +1,6 @@
 #!/bin/bash
 # Full single-host regression matrix. Run ON the disposable PVE host as root:
-#   RESULTS=/root/results PROXREST_DEB=/root/pve-restic_<version>_all.deb bash tests/integration/run-all.sh
+#   RESULTS=/root/results PROXREST_DEB=/root/proxrest_<version>_all.deb bash tests/integration/run-all.sh
 # Prereqs: /etc/pve-restic-disposable marker, the storages named in MATRIX_BACKENDS (default
 # restic-local/-rest/-remote), and fixtures from 01-fixtures.sh (VM 9901, CT 9902). Host-specific paths and
 # endpoints come from the untracked local.conf; see local.conf.example.
@@ -22,7 +22,7 @@ for s in $MATRIX_BACKENDS; do
   ct_target=$((ct_target + 1))
 done
 run_case 30-failures.sh restic-rest
-pve-restic unlock restic-rest >/dev/null 2>&1 || record stale-lock-cleanup FAIL "could not unlock restic-rest"
+proxrest unlock restic-rest >/dev/null 2>&1 || record stale-lock-cleanup FAIL "could not unlock restic-rest"
 run_case 35-mount-loss.sh
 run_case 36-stale-locks.sh
 run_case 37-native-cancel.sh
@@ -32,7 +32,7 @@ run_case 42-fleecing-release.sh
 run_case 45-hostile-restore-paths.sh
 run_case 46-namespace-browse.sh
 # The installer case reinstalls the exact package the host runs, so it only makes sense with the
-# candidate's own .deb (PROXREST_DEB=/path/to/pve-restic_<version>_all.deb). Without it the case is recorded
+# candidate's own .deb (PROXREST_DEB=/path/to/proxrest_<version>_all.deb). Without it the case is recorded
 # as not run, which is not a pass.
 if [ -n "${PROXREST_DEB:-}" ]; then run_case 43-installer-fleecing.sh "$PROXREST_DEB"; else
   record installer-fleecing INFO "not run: PROXREST_DEB is unset, so the installed package could not be reinstalled"

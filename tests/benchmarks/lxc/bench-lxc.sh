@@ -15,7 +15,7 @@ set -uo pipefail
 # This harness never needs credentials, but refuse to run traced so that cannot change silently.
 case $- in *x*) echo "refusing to run with shell tracing enabled (bash -x / set -x)" >&2; exit 5 ;; esac
 HERE=$(cd "$(dirname "$0")" && pwd)
-export RESULTS=${RESULTS:-/root/pve-restic-bench/out}
+export RESULTS=${RESULTS:-/root/proxrest-bench/out}
 . "$HERE/lib.sh"           # marker check, guard_id, destroy_guest, ct_manifest, newest_volid (sets -euo)
 set +eu
 

@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# Common helpers for pve-restic integration tests. Runs ON the disposable PVE host.
+# Common helpers for proxrest integration tests. Runs ON the disposable PVE host.
 set -euo pipefail
 
 MARKER=/etc/pve-restic-disposable

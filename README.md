@@ -114,9 +114,9 @@ a node-wide default enables it. You can optionally set that node-wide default
 changing an existing default takes an explicit `--yes`:
 
 ```sh
-pve-restic fleecing list
-pve-restic fleecing configure <storage1>          # first time
-pve-restic fleecing configure <storage2> --yes    # change it later
+proxrest fleecing list
+proxrest fleecing configure <storage1>          # first time
+proxrest fleecing configure <storage2> --yes    # change it later
 ```
 
 Enforcement is Proxmox's, not ProxRest's. What counts is the *effective* fleecing setting: fleecing enabled with a
@@ -130,19 +130,19 @@ CLI), and a per-job choice works with no node-wide default at all. Container bac
 
 ### Other installation methods
 
-- **Specific release** — Download `pve-restic.deb` and `SHA256SUMS` from the same [release](https://github.com/dellarb/proxrest/releases). Run `sha256sum -c SHA256SUMS && apt install ./pve-restic.deb` as root.
+- **Specific release** — Download `proxrest.deb` and `SHA256SUMS` from the same [release](https://github.com/dellarb/proxrest/releases). Run `sha256sum -c SHA256SUMS && apt install ./proxrest.deb` as root.
 - **Build from source** — Builds the newest commit and installs the package on this node:
 
   ```sh
   git clone --depth 1 https://github.com/dellarb/proxrest.git /tmp/proxrest &&
   cd /tmp/proxrest &&
   packaging/build-deb.sh &&
-  apt install ./build/pve-restic_*_all.deb
+  apt install ./build/proxrest_*_all.deb
   ```
 
   To build on another Debian machine instead, run `packaging/build-deb.sh` from a checkout and copy the resulting
   `.deb` from `build/` to the PVE node.
-- **Upgrade** — Re-run the install command, or install a newer `.deb` over the existing package. Storage definitions and repository data are left in place.
+- **Upgrade** — Re-run the install command, or install a newer `.deb` over the existing package. Storage definitions and repository data are left in place. Upgrading from a pre-rename `pve-restic` package removes that package and installs `proxrest` in its place; the `pve-restic` command name remains as a compatibility alias, so existing scripts keep working.
 
 ## Acknowledgements
 

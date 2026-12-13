@@ -158,7 +158,7 @@ async function main() {
       await page.locator('.x-window input[name=vmid]').waitFor();
     }
 
-    assert.equal((await ctx.request.get(endpoint('/pve-docs/pve-restic.html'))).ok(), false);
+    assert.equal((await ctx.request.get(endpoint('/pve-docs/proxrest.html'))).ok(), false);
     if (FRESH_HOST) {
       console.log('PASS native UI attached the repository, showed both historical recovery points and opened restore');
       return;

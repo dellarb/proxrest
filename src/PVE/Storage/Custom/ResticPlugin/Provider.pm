@@ -21,7 +21,7 @@ use PVE::Storage::Custom::ResticPlugin::Restic;
 
 BEGIN { *RS:: = \*PVE::Storage::Custom::ResticPlugin::Restic:: }
 
-our $VERSION_STRING = '0.1.0~beta9';
+our $VERSION_STRING = '0.1.0~beta10';
 my $RUNDIR = '/run/pve-restic';
 my $ID_MARKER = 'pve-restic-guest-id';
 
@@ -48,8 +48,8 @@ sub warn_if_no_node_fleecing_default {
     return if $fleecing->{enabled} && defined $fleecing->{storage} && length $fleecing->{storage};
     $self->log('warn', 'the node-wide fleecing default does not enable a fleecing storage'
         . ' (a per-job fleecing override is supported and may still apply to this backup);'
-        . ' to set the node-wide default run: pve-restic fleecing list;'
-        . ' pve-restic fleecing configure <storage>.'
+        . ' to set the node-wide default run: proxrest fleecing list;'
+        . ' proxrest fleecing configure <storage>.'
         . ' If the effective settings do not enable fleecing, Proxmox will refuse this backup'
         . ' before any data is streamed.');
     return;
@@ -66,7 +66,7 @@ sub new {
     return $self;
 }
 
-sub provider_name { return 'pve-restic' }
+sub provider_name { return 'proxrest' }
 
 sub log {
     my ($self, $level, $msg) = @_;
@@ -175,7 +175,7 @@ sub backup_init {
     $b->{name} = undef if !RS::safe_value($b->{name});
 
     $self->{backup} = $b;
-    $self->log('info', "pve-restic $VERSION_STRING: backup $uuid, namespace '$b->{ns}',"
+    $self->log('info', "proxrest $VERSION_STRING: backup $uuid, namespace '$b->{ns}',"
         . " guest identity $b->{guest} ($b->{guest_source})");
 
     return { 'archive-name' => RS::volname_for($vmtype, $vmid, $start_time, $uuid) };

@@ -30,8 +30,8 @@ for s in "$S" "$S2"; do
   pvesm add restic "$s" --restic-repo "$RESTIC_REPOSITORY" --username "$RESTIC_REST_USERNAME" \
     --namespace "$ns" --content backup > "$ART/add-$s.log" 2>&1
   ADDED+=("$s")
-  pve-restic set-secret "$s" repo < "$RESTIC_PASSWORD_FILE" >/dev/null
-  pve-restic set-secret "$s" rest < "/etc/pve/priv/storage/$BASE.rest-pw" >/dev/null
+  proxrest set-secret "$s" repo < "$RESTIC_PASSWORD_FILE" >/dev/null
+  proxrest set-secret "$s" rest < "/etc/pve/priv/storage/$BASE.rest-pw" >/dev/null
 done
 
 inventory() { restic snapshots --json > "$ART/$1.raw.json"; }
@@ -49,7 +49,7 @@ native backup-other vzdump "$VM_SRC" --storage "$S2" --mode snapshot --fleecing 
 native backup-first vzdump "$VM_SRC" --storage "$S" --mode snapshot --fleecing enabled=1,storage=local-lvm
 native backup-last vzdump "$VM_SRC" --storage "$S" --mode snapshot --fleecing enabled=1,storage=local-lvm
 
-pve-restic list "$S" --json > "$ART/points.json"
+proxrest list "$S" --json > "$ART/points.json"
 read -r REMOVE KEEP DELETE DELETE_VOL < <(python3 - "$ART/points.json" "$NS" "$NS2" "$VM_SRC" <<'PY'
 import json, sys
 path, ns, ns2, vmid = sys.argv[1:]
@@ -80,7 +80,7 @@ printf '{}\n' | restic backup --stdin --stdin-filename manifest.json -q \
   --tag guest:fixture --tag "backup:$BAD" --tag component:commit --tag time:1 --tag parts:disk-ghost+config
 
 CASE=discovery-rejects-hostile
-pve-restic list "$S" --json > "$ART/discovery.json"
+proxrest list "$S" --json > "$ART/discovery.json"
 pvesm list "$S" --vmid "$VM_SRC" > "$ART/discovery-native.txt"
 python3 - "$ART/discovery.json" "$BAD" "$RUN" <<'PY'
 import json, sys
@@ -176,7 +176,7 @@ record "$CASE" PASS "append-only prune reports zero pruned backups and leaves ev
 # and the same set the real prune then removes. Read the two newest points from the live repository.
 CASE=retention-scoped
 # The plugin's own catalogue is the authoritative list of complete points (commits validated).
-pve-restic list "$S" --json > "$ART/live.json" \
+proxrest list "$S" --json > "$ART/live.json" \
   || { record "$CASE" FAIL "cannot read the current point catalogue"; exit 1; }
 read -r REMOVE KEEP < <(python3 -c '
 import json, sys

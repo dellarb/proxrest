@@ -57,8 +57,8 @@ fi
 BACKUP_PID=
 grep -q 'repository mount changed while running restic' "$RESULTS/$NAME.log"
 [ -z "$(find "$MOUNT" -mindepth 1 -print -quit)" ]
-expect_failure pve-restic status "$STORAGE"
-expect_failure pve-restic init "$STORAGE"
+expect_failure proxrest status "$STORAGE"
+expect_failure proxrest init "$STORAGE"
 expect_failure timeout 30 vzdump "$VM_SRC" --storage "$STORAGE" --mode snapshot \
   --fleecing enabled=1,storage=local-lvm
 [ -z "$(find "$MOUNT" -mindepth 1 -print -quit)" ]
@@ -67,9 +67,9 @@ expect_failure timeout 30 vzdump "$VM_SRC" --storage "$STORAGE" --mode snapshot 
 mount -t tmpfs -o size=32m tmpfs "$MOUNT"
 OVERMOUNT=1
 restic init -q
-if pve-restic status "$STORAGE" > "$RESULTS/$NAME.swap" 2>&1; then exit 1; fi
+if proxrest status "$STORAGE" > "$RESULTS/$NAME.swap" 2>&1; then exit 1; fi
 assert_grep 'does not match the expected repository' "$RESULTS/$NAME.swap"
-expect_failure pve-restic prune "$STORAGE" --apply --yes
+expect_failure proxrest prune "$STORAGE" --apply --yes
 expect_failure pvesm list "$STORAGE"
 if [ -n "$VOL" ]; then expect_failure pvesm extractconfig "$VOL"; fi
 [ "$(restic snapshots --no-lock --json)" = '[]' ]
@@ -77,7 +77,7 @@ umount "$MOUNT"
 OVERMOUNT=
 
 remount
-pve-restic status "$STORAGE" > "$RESULTS/$NAME.remounted"
+proxrest status "$STORAGE" > "$RESULTS/$NAME.remounted"
 commit_ids > "$RESULTS/$NAME.after"
 cmp "$RESULTS/$NAME.before" "$RESULTS/$NAME.after"
 pvesm remove "$STORAGE"
@@ -133,7 +133,7 @@ pvesm add restic "$NOTMOUNT_STORAGE" --restic-repo "$NOTMOUNT_DIR" \
   --restic-password "$(cat "$RESTIC_PASSWORD_FILE")" --content backup > "$RESULTS/notmount.add.log" 2>&1 \
   || { record "$AUTO_NAME" FAIL "a repository on a plain directory was refused at setup"; exit 1; }
 NOTMOUNT_ADDED=1
-if pve-restic status "$NOTMOUNT_STORAGE" > "$RESULTS/notmount.status.log" 2>&1; then
+if proxrest status "$NOTMOUNT_STORAGE" > "$RESULTS/notmount.status.log" 2>&1; then
   NOTMOUNT_OK=PASS
 else
   NOTMOUNT_OK=FAIL
@@ -172,7 +172,7 @@ remount
 commit_ids > "$RESULTS/$AUTO_NAME.after"
 cmp "$RESULTS/$AUTO_NAME.before" "$RESULTS/$AUTO_NAME.after" \
   || { record "$AUTO_NAME" FAIL "the failed backup published a commit"; exit 1; }
-pve-restic status "$STORAGE" > "$RESULTS/$AUTO_NAME.remounted" 2>&1 \
+proxrest status "$STORAGE" > "$RESULTS/$AUTO_NAME.remounted" 2>&1 \
   || { record "$AUTO_NAME" FAIL "the storage did not recover after the mount returned"; exit 1; }
 pvesm remove "$STORAGE"
 AUTO_ADDED=0

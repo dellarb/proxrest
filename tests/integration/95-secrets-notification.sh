@@ -54,17 +54,17 @@ pvesm add restic "$S" --restic-repo rest:http://127.0.0.1:18009/test --username 
 ADDED=1
 vzdump "$VM" --storage "$S" --mode stop --fleecing enabled=1,storage=local-lvm > "$RESULTS/$NAME.backup" 2>&1
 grep -q 'Backup job finished successfully' "$RESULTS/$NAME.backup"
-pve-restic status "$S" > "$RESULTS/$NAME.status" 2>&1
-pve-restic list "$S" > "$RESULTS/$NAME.list" 2>&1
+proxrest status "$S" > "$RESULTS/$NAME.status" 2>&1
+proxrest list "$S" > "$RESULTS/$NAME.list" 2>&1
 # failure paths: wrong REST password and wrong repository password
-printf 'wrong-rest-pw\n' | pve-restic set-secret "$S" rest > /dev/null
-pve-restic status "$S" > "$RESULTS/$NAME.wrong-rest" 2>&1 || true
+printf 'wrong-rest-pw\n' | proxrest set-secret "$S" rest > /dev/null
+proxrest status "$S" > "$RESULTS/$NAME.wrong-rest" 2>&1 || true
 vzdump "$VM" --storage "$S" --mode stop --fleecing enabled=1,storage=local-lvm > "$RESULTS/$NAME.failed-backup" 2>&1 || true
-printf '%s\n' "$RESTPW" | pve-restic set-secret "$S" rest > /dev/null
-printf 'wrong-repo-pw\n' | pve-restic set-secret "$S" repo > /dev/null
-pve-restic status "$S" > "$RESULTS/$NAME.wrong-repo" 2>&1 || true
+printf '%s\n' "$RESTPW" | proxrest set-secret "$S" rest > /dev/null
+printf 'wrong-repo-pw\n' | proxrest set-secret "$S" repo > /dev/null
+proxrest status "$S" > "$RESULTS/$NAME.wrong-repo" 2>&1 || true
 grep -qx 'state: wrong-password' "$RESULTS/$NAME.wrong-repo"
-printf '%s\n' "$REPOPW" | pve-restic set-secret "$S" repo > /dev/null
+printf '%s\n' "$REPOPW" | proxrest set-secret "$S" repo > /dev/null
 sleep 3
 # notification delivered, with no secrets
 [ -s "$W/hook.out" ]

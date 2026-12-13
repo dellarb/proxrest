@@ -1,6 +1,6 @@
 package PVE::Storage::Custom::ResticPlugin;
 
-# pve-restic storage plugin: exposes logical recovery points stored in an
+# proxrest storage plugin: exposes logical recovery points stored in an
 # ordinary restic repository (local or REST) as PVE backup volumes.
 
 use strict;
@@ -242,7 +242,7 @@ sub on_update_hook_full {
         die $refused if $refused =~ /must be a SHA-256 fingerprint|only to rest:https|does not match/;
         eval { apply_tls_trust($storeid, $effective, 0); 1 }
             or die $refused;
-        warn "pve-restic: $storeid: " . ($refused =~ s/\s+\z//r)
+        warn "proxrest: $storeid: " . ($refused =~ s/\s+\z//r)
             . " (saved; the certificate is re-verified on activation)\n";
     }
     RS::set_secret($storeid, 'restic-pw', $secrets->{'restic-password'})
@@ -518,7 +518,7 @@ sub host_config_backup {
 sub export_recovery {
     my ($class, $scfg, $storeid, $path, $secrets) = @_;
     die "output path must be absolute\n" if !defined($path) || $path !~ m!^/!;
-    my @lines = ("# pve-restic recovery export for storage '$storeid'",
+    my @lines = ("# proxrest recovery export for storage '$storeid'",
         "# Enter these values in Datacenter > Storage > Add > Restic on the replacement host.",
         "repository: " . RS::repo_display($scfg));
     # Trust material: the pinned certificate fingerprint is required to reattach a pinned HTTPS

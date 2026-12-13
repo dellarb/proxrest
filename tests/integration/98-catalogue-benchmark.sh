@@ -7,7 +7,7 @@
 # with its own tiny guest disk, so the inventory work is the real one (snapshot listing, grouping,
 # commit validation with a manifest read-back). For each size the script records:
 #   * total listing latency: `pvesm list` (what the native Backups view calls) end to end, and
-#     `pve-restic list --json` (same code path, without PVE's volume formatting)
+#     `proxrest list --json` (same code path, without PVE's volume formatting)
 #   * restic invocations during one listing (an `restic` wrapper counts calls), split by command
 #   * CPU time and peak RSS of the listing process tree
 #   * the same listing cold (cache emptied) and warm (immediately again)
@@ -160,7 +160,7 @@ drop_storage() {
 }
 
 count_points() {
-  pve-restic list "$BENCH_STORE" --json 2>/dev/null \
+  proxrest list "$BENCH_STORE" --json 2>/dev/null \
     | python3 -c 'import json,sys;print(len(json.load(sys.stdin)["points"]))' 2>/dev/null || echo 0
 }
 
@@ -177,7 +177,7 @@ qm status "$GUEST" | grep -qx 'status: stopped' || fail "guest $GUEST must be st
 # be reported as rejected - listed as neither usable nor as a crash.
 break_one_point() {
   local uuid tags
-  uuid=$(pve-restic list "$BENCH_STORE" --json | python3 -c 'import json,sys;print(json.load(sys.stdin)["points"][0]["uuid"])')
+  uuid=$(proxrest list "$BENCH_STORE" --json | python3 -c 'import json,sys;print(json.load(sys.stdin)["points"][0]["uuid"])')
   restic_env "$BENCH_STORE"
   local tags=() t
   while IFS= read -r t; do tags+=(--tag "$t"); done < <(restic snapshots --json --tag "backup:$uuid" \
@@ -208,22 +208,22 @@ run_series() {
       local line
       line=$(measure "$tag-r$rep-cold-native" pvesm list "$BENCH_STORE" --vmid "$GUEST")
       printf '%s\n' "$line" >> "$INDEX"
-      RESTIC_COUNT_FILE=$OUT/$tag-r$rep-cold-pve-restic.count; export RESTIC_COUNT_FILE
-      line=$(measure "$tag-r$rep-cold-pve-restic" pve-restic list "$BENCH_STORE" --json)
+      RESTIC_COUNT_FILE=$OUT/$tag-r$rep-cold-proxrest.count; export RESTIC_COUNT_FILE
+      line=$(measure "$tag-r$rep-cold-proxrest" proxrest list "$BENCH_STORE" --json)
       printf '%s\n' "$line" >> "$INDEX"
       # warm: same cache, immediately again
       RESTIC_COUNT_FILE=$OUT/$tag-r$rep-warm-native.count; export RESTIC_COUNT_FILE
       line=$(measure "$tag-r$rep-warm-native" pvesm list "$BENCH_STORE" --vmid "$GUEST")
       printf '%s\n' "$line" >> "$INDEX"
-      RESTIC_COUNT_FILE=$OUT/$tag-r$rep-warm-pve-restic.count; export RESTIC_COUNT_FILE
-      line=$(measure "$tag-r$rep-warm-pve-restic" pve-restic list "$BENCH_STORE" --json)
+      RESTIC_COUNT_FILE=$OUT/$tag-r$rep-warm-proxrest.count; export RESTIC_COUNT_FILE
+      line=$(measure "$tag-r$rep-warm-proxrest" proxrest list "$BENCH_STORE" --json)
       printf '%s\n' "$line" >> "$INDEX"
     done
     # an unvalidatable point must be reported, not silently dropped or fatal
     break_one_point
     RESTIC_COUNT_FILE=$OUT/$tag-broken.count; export RESTIC_COUNT_FILE
     local bline
-    bline=$(measure "$tag-broken" pve-restic list "$BENCH_STORE" --json)
+    bline=$(measure "$tag-broken" proxrest list "$BENCH_STORE" --json)
     printf '%s\n' "$bline" >> "$INDEX"
     local left rejected
     left=$(count_points)

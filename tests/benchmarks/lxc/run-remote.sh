@@ -15,7 +15,7 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 REPO_TESTS=$(cd "$HERE/../.." && pwd)
 HOST=${PVE_HOST:-192.0.2.10}
 KEY=${PVE_KEY:-$HOME/.ssh/pve-dev-bench}
-RDIR=/root/pve-restic-bench
+RDIR=/root/proxrest-bench
 SSHOPTS=(-i "$KEY" -o BatchMode=yes -o ConnectTimeout=8)
 
 rssh() { ssh "${SSHOPTS[@]}" "root@$HOST" "$@" </dev/null; }

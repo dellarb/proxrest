@@ -1,6 +1,6 @@
 #!/usr/bin/perl
 
-# pve-restic - maintenance and recovery helper for restic storages.
+# proxrest - maintenance and recovery helper for restic storages.
 # Native PVE workflows (vzdump, qmrestore, pct restore, GUI) are the primary
 # interface; this covers explicit/optional operations only.
 
@@ -18,7 +18,7 @@ BEGIN { *RS:: = \*PVE::Storage::Custom::ResticPlugin::Restic:: }
 
 sub usage {
     print STDERR <<'EOF';
-usage: pve-restic <command> ...
+usage: proxrest <command> ...
   status <storage>                  probe repository (never initializes)
   init <storage>                    explicitly initialize a NEW repository
   set-secret <storage> repo|rest    read secret from stdin and store it
@@ -145,7 +145,7 @@ if ($cmd eq 'status') {
 } elsif ($cmd eq 'fleecing') {
     # The helper owns eligibility rules and the /etc/vzdump.conf edit, so fleecing
     # is configured by exactly one implementation.
-    my $helper = '/usr/lib/pve-restic/fleecing';
+    my $helper = '/usr/lib/proxrest/fleecing';
     my $action = shift @ARGV // usage();
     my @call;
     if ($action eq 'list') {

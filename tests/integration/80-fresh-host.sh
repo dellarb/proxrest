@@ -65,12 +65,16 @@ CASE=fresh-host-attach
 [ "$(awk '/^restic:/ {print $2}' /etc/pve/storage.cfg)" = "$S" ] || fail "expected only $S attached"
 restic_env "$S"
 [ "$RESTIC_REPOSITORY" = "$REPO" ] || fail "unexpected recovery repository"
-pve-restic status "$S" > "$RESULTS/fresh-host-status.txt"
+proxrest status "$S" > "$RESULTS/fresh-host-status.txt"
 grep -qx 'state: ok' "$RESULTS/fresh-host-status.txt"
+# The pre-rename CLI name remains as a compatibility alias and must behave identically.
+[ "$(readlink /usr/sbin/pve-restic)" = proxrest ] || fail "pve-restic is not the compatibility symlink"
+pve-restic status "$S" > "$RESULTS/fresh-host-status-alias.txt"
+cmp "$RESULTS/fresh-host-status.txt" "$RESULTS/fresh-host-status-alias.txt"
 record "$CASE" PASS "existing spike repository attached successfully"
 
 CASE=fresh-host-discovery
-pve-restic list "$S" --json > "$RESULTS/fresh-host-points.json"
+proxrest list "$S" --json > "$RESULTS/fresh-host-points.json"
 pvesm list "$S" --vmid "$VM_SRC" > "$RESULTS/fresh-host-native-vm.txt"
 pvesm list "$S" --vmid "$CT_SRC" > "$RESULTS/fresh-host-native-ct.txt"
 python3 - "$RESULTS" "$S" "$SOURCE" "$VM_SRC" "$CT_SRC" "$VM_UUID" "$CT_UUID" <<'PY' > "$RESULTS/fresh-host-selection"

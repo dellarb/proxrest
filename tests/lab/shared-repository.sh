@@ -49,10 +49,10 @@ PEER_ADDED=1
 for part in repo rest; do
   FILE=restic-pw
   if [ "$part" = rest ]; then FILE=rest-pw; fi
-  src "pve-restic set-secret '$SID' '$part' < '/etc/pve/priv/storage/restic-rest.$FILE'" >/dev/null
-  src "cat '/etc/pve/priv/storage/$SID.$FILE'" | peer "pve-restic set-secret '$SID' '$part'" >/dev/null
+  src "proxrest set-secret '$SID' '$part' < '/etc/pve/priv/storage/restic-rest.$FILE'" >/dev/null
+  src "cat '/etc/pve/priv/storage/$SID.$FILE'" | peer "proxrest set-secret '$SID' '$part'" >/dev/null
 done
-src "pve-restic init '$SID'" > "$ART/init.log"
+src "proxrest init '$SID'" > "$ART/init.log"
 peer 'qm clone 9961 9901 --full 1 --name pve-dr-shared-test' > "$ART/clone.log"
 PEER_CLONED=1
 
@@ -68,8 +68,8 @@ PEER_WRITER=
 [ "$writer_status" = 0 ]
 
 peer "pvesm set '$SID' --namespace '$NS1' && qm set 9901 --name pve-dr-renamed && vzdump 9901 --storage '$SID' --mode stop --fleecing enabled=1,storage=local-lvm" > "$ART/peer-shared-namespace.log" 2>&1
-src "pve-restic list '$SID' --json" > "$ART/source.json"
-peer "pve-restic list '$SID' --json" > "$ART/peer.json"
+src "proxrest list '$SID' --json" > "$ART/source.json"
+peer "proxrest list '$SID' --json" > "$ART/peer.json"
 peer "pvesm list '$SID' --vmid 9901" > "$ART/peer-native.txt"
 python3 - "$ART" "$SID" "$NS1" "$NS2" <<'PY' > "$ART/selected"
 import json, sys
@@ -107,7 +107,7 @@ raw_snapshot_ids() {
 raw_snapshot_ids > "$ART/before-snapshots.txt"
 peer "pvesm free '$SRC_VOL'" > "$ART/blocked-delete.log" 2>&1 || true
 grep -Ei 'unable to create lock|failed to lock|already locked' "$ART/blocked-delete.log"
-peer "pve-restic list '$SID' --json" > "$ART/after-blocked-delete.json"
+peer "proxrest list '$SID' --json" > "$ART/after-blocked-delete.json"
 cmp "$ART/peer.json" "$ART/after-blocked-delete.json"
 raw_snapshot_ids > "$ART/after-snapshots.txt"
 cmp "$ART/before-snapshots.txt" "$ART/after-snapshots.txt"

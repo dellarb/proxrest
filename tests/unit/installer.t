@@ -34,7 +34,7 @@ sub release {
     };
 }
 
-my @assets = qw(pve-restic.deb SHA256SUMS);
+my @assets = qw(proxrest.deb SHA256SUMS);
 my $beta = release('v1.2.4-beta1', '2026-12-02T01:00:00Z', @assets);
 
 # A stub bin dir (curl/id/apt-get/dpkg-deb, optionally the fleecing helper)
@@ -43,8 +43,8 @@ sub stub_dir {
     my (%o) = @_;
     my $dir = tempdir(CLEANUP => 1);
     write_file("$dir/releases.json", encode_json($o{releases} // [$beta]));
-    write_file("$dir/pve-restic.deb", $o{tamper} ? 'damaged package' : 'test package');
-    write_file("$dir/SHA256SUMS", sha256_hex('test package') . "  pve-restic.deb\n");
+    write_file("$dir/proxrest.deb", $o{tamper} ? 'damaged package' : 'test package');
+    write_file("$dir/SHA256SUMS", sha256_hex('test package') . "  proxrest.deb\n");
     write_file("$dir/id", "#!/bin/sh\necho 0\n");
     if ($o{apt_fail}) {
         write_file("$dir/apt-get", "#!/bin/sh\necho 'E: Could not get lock /var/lib/dpkg/lock-frontend' >&2\nexit 100\n");
@@ -57,8 +57,8 @@ set -eu
 shift 2
 case "$*" in
     update) touch "$FIXTURE_DIR/apt-called" ;;
-    'install -y ./pve-restic.deb')
-        [ -f "$FIXTURE_DIR/apt-called" ] && [ -f ./pve-restic.deb ] || exit 1
+    'install -y ./proxrest.deb')
+        [ -f "$FIXTURE_DIR/apt-called" ] && [ -f ./proxrest.deb ] || exit 1
         { printf 'frontend=%s tty=' "${DEBIAN_FRONTEND:-}"; [ -t 0 ] && echo yes || echo no; } >> "$FIXTURE_DIR/apt-install" ;;
     *) exit 1 ;;
 esac
@@ -77,7 +77,7 @@ done
 case "$1" in
     'https://api.github.com/repos/dellarb/proxrest/releases?per_page=100&page=1')
         cat "$FIXTURE_DIR/releases.json" ;;
-    https://github.com/dellarb/proxrest/releases/download/v1.2.4-beta1/pve-restic.deb|\
+    https://github.com/dellarb/proxrest/releases/download/v1.2.4-beta1/proxrest.deb|\
     https://github.com/dellarb/proxrest/releases/download/v1.2.4-beta1/SHA256SUMS)
         cp "$FIXTURE_DIR/${1##*/}" "$output" ;;
     *) echo "Unexpected download: $1" >&2; exit 1 ;;
@@ -94,11 +94,11 @@ case "$1" in
     -I) [ "${FAKE_TEMPLATES:-0}" = 1 ] && exit 0 || exit 1 ;;
     -c)
         if [ "${FAKE_LONG_LISTING:-0}" = 1 ]; then
-            awk 'BEGIN { print "./usr/lib/pve-restic/fleecing"; for (i = 0; i < 5000; i++) print "./usr/share/doc/pve-restic/filler-" i }'
+            awk 'BEGIN { print "./usr/lib/proxrest/fleecing"; for (i = 0; i < 5000; i++) print "./usr/share/doc/proxrest/filler-" i }'
             rc=$?
             [ "$rc" -eq 0 ] || { printf '%s\n' 'dpkg-deb: error: tar subprocess was killed by signal (Broken pipe)' >&2; exit "$rc"; }
         else
-            printf './usr/lib/pve-restic/fleecing\n'
+            printf './usr/lib/proxrest/fleecing\n'
         fi ;;
     *) exit 1 ;;
 esac
@@ -186,7 +186,6 @@ sub install_in_terminal {
     my $dir = stub_dir(helper => 1);
     local $ENV{PATH} = "$dir:$ENV{PATH}";
     local $ENV{FIXTURE_DIR} = $dir;
-    local $ENV{PVE_RESTIC_FLEECING_HELPER} = "$dir/helper";
     local $ENV{DEBIAN_FRONTEND} = $o{frontend} // '';
     delete $ENV{DEBIAN_FRONTEND} if !defined $o{frontend};
     write_file("$dir/input", $o{input} // '');

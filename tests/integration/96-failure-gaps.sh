@@ -6,10 +6,10 @@
 . "$(dirname "$0")/lib.sh"
 
 # recovery-point counts: visible, incomplete
-counts() { pve-restic list "$1" --json | python3 -c 'import json,sys; d=json.load(sys.stdin); print(len(d["points"]), len(d["incomplete"]))'; }
-point_uuids() { pve-restic list "$1" --json | python3 -c 'import json,sys; d=json.load(sys.stdin); print("\n".join(sorted(p["uuid"] for p in d["points"])))'; }
+counts() { proxrest list "$1" --json | python3 -c 'import json,sys; d=json.load(sys.stdin); print(len(d["points"]), len(d["incomplete"]))'; }
+point_uuids() { proxrest list "$1" --json | python3 -c 'import json,sys; d=json.load(sys.stdin); print("\n".join(sorted(p["uuid"] for p in d["points"])))'; }
 # uuid of the newest visible container point of the test guest
-newest_ct_uuid() { pve-restic list "$1" --json | python3 -c 'import json,sys
+newest_ct_uuid() { proxrest list "$1" --json | python3 -c 'import json,sys
 d=json.load(sys.stdin)
 p=sorted((x for x in d["points"] if x["type"]=="lxc" and x["vmid"]==int(sys.argv[1])), key=lambda x: x["ctime"])
 print(p[-1]["uuid"])' "$CT_SRC"; }
@@ -119,7 +119,7 @@ case_full() {
 
   if vzdump $VM_SRC --storage "$S" --mode snapshot --fleecing enabled=1,storage=local-lvm > "$LOG.retry" 2>&1; then
     read -r P2 _ <<<"$(counts "$S")"
-    if pve-restic check "$S" > "$RESULTS/$NAME.check" 2>&1; then
+    if proxrest check "$S" > "$RESULTS/$NAME.check" 2>&1; then
       record "$NAME-retry" PASS "points $P1 -> $P2 after space freed; restic check clean"
     else
       record "$NAME-retry" FAIL "restic check failed after full-repository failure: $(tail -3 "$RESULTS/$NAME.check")"
@@ -284,7 +284,7 @@ case_delete() {
   trap finish EXIT
   qm status $VM_SRC >/dev/null
   pct status $CT_SRC | grep -qx 'status: running' || pct start $CT_SRC >/dev/null
-  pve-restic list "$S" >/dev/null
+  proxrest list "$S" >/dev/null
   # a fresh container point is the deletion target
   vzdump $CT_SRC --storage "$S" --mode snapshot > "$LOG.backup" 2>&1 || { record "$NAME" FAIL "setup backup failed"; exit 1; }
   read -r P0 I0 <<<"$(counts "$S")"
@@ -296,7 +296,7 @@ case_delete() {
     VOL=$(newest_volid "$S" $CT_SRC)
     read -r P0 I0 <<<"$(counts "$S")"
     point_uuids "$S" > "$RESULTS/$NAME.before"
-    pve-restic forget "$VOL" > "$LOG" 2>&1 &
+    proxrest forget "$VOL" > "$LOG" 2>&1 &
     BG=$!
     for _ in $(seq 1 3000); do
       pid=$(component_forget_pid || true)
@@ -315,11 +315,11 @@ case_delete() {
 
   # Expected: the point is no longer visible, its components are invisible orphans, others unchanged.
   local leftovers others_ok=0 cleanup_out
-  leftovers=$(pve-restic list "$S" --json | python3 -c 'import json,sys
+  leftovers=$(proxrest list "$S" --json | python3 -c 'import json,sys
 d=json.load(sys.stdin); print(sum(len(g["snapshots"]) for g in d["incomplete"]))')
   if [ "$P1" != "$((P0 - 1))" ]; then record "$NAME" FAIL "visible points $P0 -> $P1, expected one fewer"; exit 1; fi
   comm -13 "$RESULTS/$NAME.before" "$RESULTS/$NAME.after" | grep -q . && { record "$NAME" FAIL "unexpected point appeared"; exit 1; }
-  cleanup_out=$(pve-restic cleanup "$S" 2>&1 || true)
+  cleanup_out=$(proxrest cleanup "$S" 2>&1 || true)
   printf '%s\n' "$cleanup_out" > "$RESULTS/$NAME.cleanup-preview"
   record "$NAME" PASS "forget killed in component removal; visible points $P0 -> $P1; orphan snapshots left: $leftovers; incomplete groups $I0 -> $I1; preview keeps young orphans: $(printf '%s' "$cleanup_out" | grep -c 'kept' || true) kept line(s)"
 
@@ -336,7 +336,7 @@ d=json.load(sys.stdin); print(sum(len(g["snapshots"]) for g in d["incomplete"]))
   else
     record "$NAME-orphans-removed" PASS "manual removal of orphan components confirmed"
   fi
-  pve-restic check "$S" > "$RESULTS/$NAME.check" 2>&1 && record "$NAME-check" PASS "restic check clean" \
+  proxrest check "$S" > "$RESULTS/$NAME.check" 2>&1 && record "$NAME-check" PASS "restic check clean" \
     || record "$NAME-check" FAIL "restic check failed: $(tail -2 "$RESULTS/$NAME.check")"
   trap - EXIT
 }

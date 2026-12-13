@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.1.0~beta10
+
+- Rename the Debian package and CLI from `pve-restic` to `proxrest`, matching the ProxRest product name.
+  The package is now `proxrest` (documents under `/usr/share/doc/proxrest`), the CLI is `/usr/sbin/proxrest`
+  with its fleecing helper at `/usr/lib/proxrest/fleecing`, and release assets are `proxrest.deb` plus
+  `SHA256SUMS`. Installer, CLI help and operator-facing messages use the new name throughout.
+- Upgrading from a `pve-restic` package (up to `0.1.0~beta9`) replaces it rather than sitting beside it:
+  `proxrest` declares `Replaces: pve-restic` and `Breaks: pve-restic (<< <version>)`, so APT/dpkg remove the
+  old package cleanly — including its `/usr/share/doc/pve-restic` files and former CLI file — while files the
+  new package also ships (the Perl plugin, the compatibility symlink) are overwritten in place. A lightweight
+  `/usr/sbin/pve-restic` symlink to `proxrest` remains, so existing scripts and automation keep working.
+  Storage definitions, credentials, fleecing settings, repositories and recovery points are untouched.
+- Deliberately unchanged: the Perl namespaces (`PVE::Storage::Custom::ResticPlugin`), the Proxmox storage
+  type (`restic`), credential locations, and the runtime paths (`/var/cache/pve-restic`, `/run/pve-restic`).
+  The on-repository format is unchanged too — recovery points keep their `pve-restic` snapshot tags and the
+  manifest `application` value, so backups made by earlier releases remain discoverable and restorable with
+  no migration. The beta10 release assets must be published together with this installer change, so the
+  quick-install command keeps finding a `proxrest.deb` release.
+
 ## 0.1.0~beta9
 
 - Simplify fleecing by relying on Proxmox's native enforcement instead of duplicating it in the provider.

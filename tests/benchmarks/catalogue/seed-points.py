@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Create N synthetic-but-format-exact pve-restic recovery points in a restic repository.
+"""Create N synthetic-but-format-exact ProxRest recovery points in a restic repository.
 
 Each point is three tiny snapshots (config, one disk, commit with manifest) carrying exactly the tags
 the provider publishes, so the plugin's catalogue validation does the same work as for real backups

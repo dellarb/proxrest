@@ -3,6 +3,10 @@
 An ordinary Restic repository. ProxRest adds only standard snapshots and tags, so a stock `restic` binary can list,
 copy, check and extract everything it writes. Unrelated snapshots can live in the same repository and are ignored.
 
+The snapshot tag prefix and manifest `application` value remain `pve-restic` (the pre-rename package name):
+repositories written by earlier releases use it to recognise their recovery points, so the rename to `proxrest`
+does not change the on-repository format and no migration is needed.
+
 ## Recovery point layout
 
 One backup = N **component** snapshots + 1 **commit** snapshot, all sharing `backup:<uuid>`.

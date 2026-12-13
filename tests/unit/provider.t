@@ -306,7 +306,7 @@ case 'backup-init-only-warns-about-the-node-fleecing-default' => sub {
                 "$name: the warning names the node-wide default");
             like($logs, qr/per-job fleecing override is supported/,
                 "$name: the warning acknowledges per-job fleecing overrides");
-            like($logs, qr/pve-restic fleecing configure <storage>/,
+            like($logs, qr/proxrest fleecing configure <storage>/,
                 "$name: the warning shows the configure command");
             like($logs, qr/Proxmox will refuse this backup before any data is streamed/,
                 "$name: the warning leaves refusal to Proxmox");

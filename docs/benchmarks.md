@@ -94,7 +94,7 @@ A score is only as meaningful as the data that produced it.
 Inventory listing is measured at **10, 50 and 100** recovery points, and that is the full extent of what is claimed.
 No measurement above 100 points exists for any candidate and none is planned or gated; the harness defaults do not
 include a larger size. Listing has two costs that must not be conflated: `pvesm list` (the call the native Backups
-view makes) reuses a previous validation of the same snapshots, while `pve-restic list` without `--cached` re-reads
+view makes) reuses a previous validation of the same snapshots, while `proxrest list` without `--cached` re-reads
 every point's manifest, so it grows by roughly a second per point.
 
 A figure published in the README or this document is always a median of repeats taken from those outputs, so it can

@@ -63,7 +63,7 @@ export RESTIC_REPOSITORY=rest:http://127.0.0.1:$PORT/r RESTIC_PASSWORD_FILE=$W/p
 printf 'batchmount-pw' > "$W/pw"
 restic init -q > "$W/init.log" 2>&1
 pvesm add restic "$S" --restic-repo "$RESTIC_REPOSITORY" --content backup --namespace pve-dev > "$W/add.log" 2>&1 || { cat "$W/add.log" >&2; exit 1; }
-pve-restic set-secret "$S" repo < "$W/pw" >/dev/null
+proxrest set-secret "$S" repo < "$W/pw" >/dev/null
 python3 "$HERE/seed-points.py" 30 --jobs 3 --bad 7 > "$W/seed.log" 2>&1 || { cat "$W/seed.log" >&2; exit 1; }
 # one more point whose config component is later removed (a missing component)
 python3 "$HERE/seed-points.py" 1 --first 31 --jobs 1 >> "$W/seed.log" 2>&1
@@ -75,11 +75,11 @@ import sys; print(last[0])')
 restic forget "$V" > "$W/forget-config.log" 2>&1
 
 # ---- 1. equivalence: serial (authoritative, no cache, no mount) vs batch ----
-pve-restic list "$S" --json > "$W/serial.json" 2>"$W/serial.err" || bad "serial listing failed"
+proxrest list "$S" --json > "$W/serial.json" 2>"$W/serial.err" || bad "serial listing failed"
 check "serial run reports rejected points (malformed manifests, missing component)" \
   python3 -c 'import json,sys;d=json.load(open(sys.argv[1]));sys.exit(0 if len(d["rejected"])>=5 and len(d["points"])>=20 else 1)' "$W/serial.json"
 drop_cache
-traced "$W/batch" pve-restic list "$S" --json --cached
+traced "$W/batch" proxrest list "$S" --json --cached
 cp "$W/batch.out" "$W/batch.json"
 check "batch listing is identical to serial validation (points and rejection reasons)" diff <(norm "$W/serial.json") <(norm "$W/batch.json")
 check "exactly one restic mount" [ "$(calls_of "$W/batch" mount)" = 1 ]
@@ -90,7 +90,7 @@ check "valid points were cached, rejected ones were not" \
 
 # ---- 2. cancellation: SIGTERM while the mount is up ----
 drop_cache
-pve-restic list "$S" --cached > "$W/term.out" 2>&1 &
+proxrest list "$S" --cached > "$W/term.out" 2>&1 &
 LP=$!
 if wait_mount; then kill -TERM "$LP"; else bad "the mount never appeared"; fi
 wait "$LP" 2>/dev/null || true
@@ -98,7 +98,7 @@ check "SIGTERM leaves no mount, directory or process" clean_now
 
 # A second worker's stale sweep must leave a live worker's mount alone.
 drop_cache
-pve-restic list "$S" --json --cached > "$W/held.json" 2> "$W/held.err" &
+proxrest list "$S" --json --cached > "$W/held.json" 2> "$W/held.err" &
 HELD=$!
 ACTIVE=
 for _ in $(seq 1 600); do
@@ -109,7 +109,7 @@ done
 if [ -n "$ACTIVE" ] && mountpoint -q "$ACTIVE/m"; then
   kill -STOP "$HELD"
   check "live worker has a mounted catalogue" mountpoint -q "$ACTIVE/m"
-  pve-restic list "$S" --json --cached > "$W/concurrent.json" 2> "$W/concurrent.err" || bad "concurrent listing failed"
+  proxrest list "$S" --json --cached > "$W/concurrent.json" 2> "$W/concurrent.err" || bad "concurrent listing failed"
   check "another worker preserved the active mount" mountpoint -q "$ACTIVE/m"
   kill -CONT "$HELD"
   wait "$HELD" || bad "held listing failed"
@@ -123,19 +123,19 @@ fi
 
 # ---- 3. SIGKILL of the worker: the leftovers are swept by the next listing ----
 drop_cache
-pve-restic list "$S" --cached > "$W/kill9.out" 2>&1 &
+proxrest list "$S" --cached > "$W/kill9.out" 2>&1 &
 LP=$!
 if wait_mount; then kill -KILL "$LP"; else bad "the mount never appeared (SIGKILL case)"; fi
 wait "$LP" 2>/dev/null || true
 sleep 0.3
 log "after SIGKILL leftovers (procs dirs mounts): $(leftovers)"
-traced "$W/sweep" pve-restic list "$S" --json --cached
+traced "$W/sweep" proxrest list "$S" --json --cached
 check "the next listing completes" diff <(norm "$W/serial.json") <(norm "$W/sweep.out")
 check "and the stale mount, directory and process were swept" clean_now
 
 # ---- 4. the mount itself is killed mid-listing: files fall back to dump, result unchanged ----
 drop_cache
-pve-restic list "$S" --json --cached > "$W/mountkill.json" 2> "$W/mountkill.err" &
+proxrest list "$S" --json --cached > "$W/mountkill.json" 2> "$W/mountkill.err" &
 LP=$!
 if wait_mount; then pkill -KILL -f '^/usr/bin/restic mount' || true; else bad "the mount never appeared (mount-kill case)"; fi
 wait "$LP" 2>/dev/null && RC=0 || RC=$?
@@ -146,7 +146,7 @@ check "and no leftovers" clean_now
 # ---- 5. backend disappears mid-listing: an error, never a rejection, never cached ----
 drop_cache
 # restic retries a vanished backend for many minutes; the timeout (SIGTERM) is the worker being cancelled
-timeout 45 pve-restic list "$S" --json --cached > "$W/backend.json" 2> "$W/backend.err" &
+timeout 45 proxrest list "$S" --json --cached > "$W/backend.json" 2> "$W/backend.err" &
 LP=$!
 if wait_mount; then stop_server; else bad "the mount never appeared (backend case)"; fi
 wait "$LP" 2>/dev/null && RC=0 || RC=$?
@@ -161,7 +161,7 @@ fi
 check "no leftovers after a backend outage" clean_now
 start_server || bad "cannot restart the REST server"
 drop_cache
-pve-restic list "$S" --json --cached > "$W/recovered.json" 2>"$W/recovered.err" || bad "listing after the outage failed"
+proxrest list "$S" --json --cached > "$W/recovered.json" 2>"$W/recovered.err" || bad "listing after the outage failed"
 check "listing recovers once the backend returns, identical to serial" diff <(norm "$W/serial.json") <(norm "$W/recovered.json")
 
 if (( FAILS )); then exit 1; fi

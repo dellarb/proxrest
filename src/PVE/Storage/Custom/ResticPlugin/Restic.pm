@@ -658,7 +658,7 @@ sub setup_local_repository {
     my ($code, $out) = run($scfg, $storeid, ['cat', 'config', '--no-lock'], %run_opts, noerr => 1);
     die "The Restic repository password is incorrect.\n" if $code == 12;
     if ($code == 10 && !defined($fingerprint) && !$attach_only) {
-        warn "pve-restic: $storeid: backups on the root filesystem share space with the host system\n"
+        warn "proxrest: $storeid: backups on the root filesystem share space with the host system\n"
             if $session->{mount} eq '/';
         eval { run($scfg, $storeid, ['init', '--no-cache'], %run_opts, require_empty_local => 1) };
         if (my $error = $@) {
@@ -1473,7 +1473,7 @@ sub recovery_points {
     if ($opts{use_cache} && (@todo >= $BATCH_MIN || @annotated >= $BATCH_MIN)) {
         my $first = $todo[0] // $annotated[0];
         $session = eval { catalogue_mount_open($scfg, $storeid, $snaps, $first->{commit}->{id}) };
-        warn "pve-restic: batch validation unavailable for '$storeid' (" . ($@ =~ s/\s+\z//r)
+        warn "proxrest: batch validation unavailable for '$storeid' (" . ($@ =~ s/\s+\z//r)
             . "); validating one recovery point at a time\n" if !$session;
     }
     if ($session) {
@@ -1521,10 +1521,10 @@ sub recovery_points {
     my $fallbacks = $session ? ($session->{fallbacks} // 0) : 0;
     my $last_error = $session ? ($session->{last_error} // '') : '';
     $session->close() if $session;   # always, before any error is rethrown
-    warn "pve-restic: $fallbacks file read(s) from the batch mount fell back to restic dump for '$storeid' ($last_error)\n"
+    warn "proxrest: $fallbacks file read(s) from the batch mount fell back to restic dump for '$storeid' ($last_error)\n"
         if $fallbacks;
     die $fatal if $failed;
-    warn "pve-restic: could not read backup metadata for '$storeid' (including $metadata_error)\n"
+    warn "proxrest: could not read backup metadata for '$storeid' (including $metadata_error)\n"
         if defined($metadata_error);
 
     my @valid;
@@ -1535,7 +1535,7 @@ sub recovery_points {
         else { $p->{manifest} = $r->[1]; push @valid, $p; }
     }
     # a cache that cannot be written only costs speed; say so once per listing, never fail
-    warn "pve-restic: validation cache not written for '$storeid' ($store_failure); listing is unaffected\n"
+    warn "proxrest: validation cache not written for '$storeid' ($store_failure); listing is unaffected\n"
         if defined($store_failure);
     if (length($dir // '')) {
         $current{ cache_key($repo, $_) } = 1 for @$points;

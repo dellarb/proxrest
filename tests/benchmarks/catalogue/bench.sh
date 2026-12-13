@@ -37,7 +37,7 @@ esac
 export RESTIC_REPOSITORY=$REPO RESTIC_PASSWORD_FILE=$W/pw
 restic init -q || exit 1
 pvesm add restic $STORE --restic-repo "$REPO" --content backup --namespace pve-dev "${ARGS[@]}" 2>&1 | grep -v 'older storage API'
-pve-restic set-secret $STORE repo < pw >/dev/null
+proxrest set-secret $STORE repo < pw >/dev/null
 [ "$KIND" = rest-wan ] || true
 t() { # t CMD...: wall seconds
   local a b; a=$(date +%s.%N); "$@" >/dev/null 2>&1; local rc=$?; b=$(date +%s.%N)

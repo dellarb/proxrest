@@ -28,8 +28,8 @@ restic init -q
 pvesm add restic "$S" --restic-repo "$RESTIC_REPOSITORY" --username "$RESTIC_REST_USERNAME" \
   --namespace "fleecing-$RUN" --content backup > "$ART/add.log" 2>&1
 ADDED=1
-pve-restic set-secret "$S" repo < "$RESTIC_PASSWORD_FILE" >/dev/null
-pve-restic set-secret "$S" rest < /etc/pve/priv/storage/restic-rest.rest-pw >/dev/null
+proxrest set-secret "$S" repo < "$RESTIC_PASSWORD_FILE" >/dev/null
+proxrest set-secret "$S" rest < /etc/pve/priv/storage/restic-rest.rest-pw >/dev/null
 
 qm status "$VM_SRC" | grep -q running || qm start "$VM_SRC"
 # The fixture has two disks; the case only makes sense with both.

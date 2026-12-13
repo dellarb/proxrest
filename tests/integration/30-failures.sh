@@ -5,7 +5,7 @@ STORAGE=${1:-restic-rest}
 [ "$STORAGE" = restic-rest ]
 (restic_env "$STORAGE"; require_repo "$LOCALREST_REPO")
 
-points() { pve-restic list "$1" --json | python3 -c 'import json,sys; d=json.load(sys.stdin); print(len(d["points"]), len(d["incomplete"]), len(d["rejected"]))'; }
+points() { proxrest list "$1" --json | python3 -c 'import json,sys; d=json.load(sys.stdin); print(len(d["points"]), len(d["incomplete"]), len(d["rejected"]))'; }
 
 # --- 1. restic killed while streaming the second VM disk ---
 qm status $VM_SRC | grep -q running || qm start $VM_SRC
@@ -65,8 +65,8 @@ trap - EXIT
 cp /etc/pve/priv/storage/$STORAGE.restic-pw /root/pw.bak
 trap 'cp /root/pw.bak /etc/pve/priv/storage/$STORAGE.restic-pw' EXIT
 echo "definitely-wrong" > /etc/pve/priv/storage/$STORAGE.restic-pw
-S=$(pve-restic status "$STORAGE" | awk '/^state/{print $2}' || true)
-I=$(pve-restic init "$STORAGE" 2>&1 || true)
+S=$(proxrest status "$STORAGE" | awk '/^state/{print $2}' || true)
+I=$(proxrest init "$STORAGE" 2>&1 || true)
 vzdump $VM_SRC --storage "$STORAGE" --mode snapshot --fleecing enabled=1,storage=local-lvm > "$RESULTS/fail-wrongpw.log" 2>&1 && WP=success || WP=failed
 cp /root/pw.bak /etc/pve/priv/storage/$STORAGE.restic-pw; trap - EXIT; rm -f /root/pw.bak
 LEAK=$(grep -c 'definitely-wrong' "$RESULTS/fail-wrongpw.log" || true)
@@ -77,7 +77,7 @@ LEAK=$(grep -c 'definitely-wrong' "$RESULTS/fail-wrongpw.log" || true)
 # --- 5. endpoint becomes unreachable (rest-server stopped) ---
 systemctl stop rest-spike
 trap 'systemctl start rest-spike' EXIT
-S=$(timeout 120 pve-restic status restic-rest | awk '/^state/{print $2}' || true)
+S=$(timeout 120 proxrest status restic-rest | awk '/^state/{print $2}' || true)
 PS=$(pvesm status --storage restic-rest 2>/dev/null | awk 'NR>1{print $3}' || true)
 vzdump $VM_SRC --storage restic-rest --mode snapshot --fleecing enabled=1,storage=local-lvm > "$RESULTS/fail-unreach.log" 2>&1 && UR=success || UR=failed
 systemctl start rest-spike; trap - EXIT; sleep 1
@@ -92,8 +92,8 @@ systemctl start rest-spike; trap - EXIT; sleep 1
   pvesm add restic "$S" --restic-repo "$RESTIC_REPOSITORY" --username "$RESTIC_REST_USERNAME" \
     --namespace pve-dev --content backup --restic-append-only 1
   trap 'pvesm remove "$S"' EXIT
-  pve-restic set-secret "$S" repo < "$RESTIC_PASSWORD_FILE" >/dev/null
-  pve-restic set-secret "$S" rest < /etc/pve/priv/storage/restic-rest.rest-pw >/dev/null
+  proxrest set-secret "$S" repo < "$RESTIC_PASSWORD_FILE" >/dev/null
+  proxrest set-secret "$S" rest < /etc/pve/priv/storage/restic-rest.rest-pw >/dev/null
   V=$(newest_volid "$S" "$VM_SRC")
   [ -n "$V" ]
   snapshot_ids() {

@@ -127,7 +127,7 @@ sub run_helper {
     if (!$pid) {
         open STDOUT, '>', $out or exit 127;
         open STDERR, '>&', \*STDOUT;
-        $ENV{PVE_RESTIC_VZDUMP_CONF} = $conf_path;
+        $ENV{PROXREST_VZDUMP_CONF} = $conf_path;
         $ENV{PERL5LIB} = $dir;
         exec('perl', "-I$dir", $HELPER, @args);
         exit 127;

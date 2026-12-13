@@ -42,8 +42,8 @@ done
 kill -0 "$SERVER"
 pvesm add restic "$S" --restic-repo rest:http://127.0.0.1:18005/test --content backup
 ADDED=1
-pve-restic set-secret "$S" repo < "$W/password" >/dev/null
-pve-restic init "$S" > "$RESULTS/$NAME.init" 2>&1
+proxrest set-secret "$S" repo < "$W/password" >/dev/null
+proxrest init "$S" > "$RESULTS/$NAME.init" 2>&1
 for mode in basic enhanced; do
   pvesm set "$S" --restic-verify "$mode" >/dev/null
   vzdump "$VM" --storage "$S" --mode stop "${FLEECE[@]}" > "$RESULTS/$NAME.$mode" 2>&1
@@ -53,7 +53,7 @@ done
 if grep -q 'enhanced verification of' "$RESULTS/$NAME.basic"; then exit 1; fi
 grep -q 'enhanced verification of' "$RESULTS/$NAME.enhanced"
 grep -q 'committed and discoverable' "$RESULTS/$NAME.enhanced"
-pve-restic list "$S" --json > "$RESULTS/$NAME.points"
+proxrest list "$S" --json > "$RESULTS/$NAME.points"
 python3 - "$RESULTS/$NAME.points" "$VM" <<'PY'
 import json, sys
 data = json.load(open(sys.argv[1]))

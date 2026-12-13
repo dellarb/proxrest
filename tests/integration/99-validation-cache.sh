@@ -140,7 +140,7 @@ find "$CACHE" -name '*.bak' -delete
 # ---- 5: repository changes behind the plugin's back are visible at once ----
 restic_env "$S"
 export RESTIC_CACHE_DIR=$WORK/restic-cache
-VMUUID=$(pve-restic list "$S" --json | python3 -c 'import json,sys
+VMUUID=$(proxrest list "$S" --json | python3 -c 'import json,sys
 d=json.load(sys.stdin)
 print([p["uuid"] for p in d["points"] if p["type"]=="qemu"][0])')
 CFGSNAP=$(restic snapshots --json --no-lock --tag "pve-restic,backup:$VMUUID,component:config" | python3 -c 'import json,sys;print(json.load(sys.stdin)[0]["id"])')

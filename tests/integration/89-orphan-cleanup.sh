@@ -22,8 +22,8 @@ for _ in $(seq 1 30); do curl -s --max-time 1 -o /dev/null http://127.0.0.1:1800
 export RESTIC_REPOSITORY=rest:http://127.0.0.1:18005/test RESTIC_PASSWORD_FILE="$W/password"
 pvesm add restic "$S" --restic-repo "$RESTIC_REPOSITORY" --content backup
 ADDED=1
-pve-restic set-secret "$S" repo < "$W/password" >/dev/null
-pve-restic init "$S" > "$RESULTS/$NAME.init" 2>&1
+proxrest set-secret "$S" repo < "$W/password" >/dev/null
+proxrest init "$S" > "$RESULTS/$NAME.init" 2>&1
 printf 'orphan fixture\n' > "$W/f"
 OLD=11111111-1111-4111-8111-111111111111
 NEW=22222222-2222-4222-8222-222222222222
@@ -34,18 +34,18 @@ restic backup "$W/f" --tag foreign-unknown >/dev/null 2>&1
 count() { restic snapshots --json | python3 -c 'import json,sys;print(len(json.load(sys.stdin)))'; }
 [ "$(count)" = 3 ]
 
-pve-restic cleanup "$S" > "$RESULTS/$NAME.preview" 2>&1
+proxrest cleanup "$S" > "$RESULTS/$NAME.preview" 2>&1
 grep -q "$OLD.*eligible" "$RESULTS/$NAME.preview"
 grep -q "$NEW.*kept" "$RESULTS/$NAME.preview"
 [ "$(count)" = 3 ]                                   # preview deletes nothing
-if pve-restic cleanup "$S" --apply > "$RESULTS/$NAME.noconfirm" 2>&1; then exit 1; fi   # needs --yes
+if proxrest cleanup "$S" --apply > "$RESULTS/$NAME.noconfirm" 2>&1; then exit 1; fi   # needs --yes
 [ "$(count)" = 3 ]
 
 # append-only definition refuses
 pvesm set "$S" --restic-append-only 1
-if pve-restic cleanup "$S" --apply --yes > "$RESULTS/$NAME.appendonly" 2>&1; then exit 1; fi
+if proxrest cleanup "$S" --apply --yes > "$RESULTS/$NAME.appendonly" 2>&1; then exit 1; fi
 grep -q 'append-only' "$RESULTS/$NAME.appendonly"
-if pve-restic prune "$S" --apply --yes > "$RESULTS/$NAME.appendonly-prune" 2>&1; then exit 1; fi
+if proxrest prune "$S" --apply --yes > "$RESULTS/$NAME.appendonly-prune" 2>&1; then exit 1; fi
 [ "$(count)" = 3 ]
 pvesm set "$S" --delete restic-append-only
 
@@ -54,18 +54,18 @@ pvesm set "$S" --delete restic-append-only
 HOLDER=$!
 for _ in $(seq 1 40); do [ -n "$(restic list locks 2>/dev/null)" ] && break; sleep 0.5; done
 [ -n "$(restic list locks)" ]
-if pve-restic cleanup "$S" --apply --yes > "$RESULTS/$NAME.active-writer" 2>&1; then exit 1; fi
+if proxrest cleanup "$S" --apply --yes > "$RESULTS/$NAME.active-writer" 2>&1; then exit 1; fi
 grep -q 'lock holder' "$RESULTS/$NAME.active-writer"
 [ "$(count)" = 3 ]
 wait "$HOLDER" || true
 [ "$(count)" = 4 ]
 
-pve-restic cleanup "$S" --apply --yes > "$RESULTS/$NAME.apply" 2>&1
+proxrest cleanup "$S" --apply --yes > "$RESULTS/$NAME.apply" 2>&1
 [ "$(count)" = 3 ]
 restic snapshots --json | grep -q "backup:$NEW"      # young orphan kept
 restic snapshots --json | grep -q foreign-unknown    # foreign snapshot untouched
 restic snapshots --json > "$W/after.json" 2> "$W/after.err"
 assert_no_match "$W/after.json" "backup:$OLD"   # the aged orphan is gone; a failed listing is an error
-pve-restic prune "$S" > "$RESULTS/$NAME.prune-preview" 2>&1
-pve-restic prune "$S" --apply --yes > "$RESULTS/$NAME.prune" 2>&1
+proxrest prune "$S" > "$RESULTS/$NAME.prune-preview" 2>&1
+proxrest prune "$S" --apply --yes > "$RESULTS/$NAME.prune" 2>&1
 record "$NAME" PASS "preview, age check, confirmation, append-only and active-writer refusal, scoped removal and prune"

@@ -17,10 +17,10 @@ The **active** indicator reports TCP reachability for REST storage. For local st
 
 Local storage added before automatic protection keeps its explicit **Is Mountpoint** guard. To record its repository identity, confirm the intended filesystem is mounted, then edit the storage in Proxmox and re-enter its repository password. To use a deliberately different repository, remove the storage definition and add it again with the intended filesystem mounted.
 
-- `pve-restic status <storage>` authenticates to the repository and reports `ok`, `absent`, `wrong-password`, `locked`, or `unavailable`.
-- `pve-restic check <storage>` checks the whole repository. Add `--read-data-subset=N%` to verify a sample of the stored data. Use a restore drill to verify that a guest boots.
-- `pve-restic list <storage> [--json] [--cached]` lists recovery points and reports rejected or incomplete groups. Use `--cached` to browse the same way as the **Backups** view.
-- `pve-restic unlock <storage>` removes stale locks only.
+- `proxrest status <storage>` authenticates to the repository and reports `ok`, `absent`, `wrong-password`, `locked`, or `unavailable`.
+- `proxrest check <storage>` checks the whole repository. Add `--read-data-subset=N%` to verify a sample of the stored data. Use a restore drill to verify that a guest boots.
+- `proxrest list <storage> [--json] [--cached]` lists recovery points and reports rejected or incomplete groups. Use `--cached` to browse the same way as the **Backups** view.
+- `proxrest unlock <storage>` removes stale locks only.
 
 Run maintenance commands as root on a node with the storage configured.
 
@@ -28,10 +28,10 @@ Run maintenance commands as root on a node with the storage configured.
 
 | Operation | When it deletes | Scope |
 |---|---|---|
-| **Remove** in **Backups** or `pve-restic forget <volid>` | Immediately on execution | One recovery point |
+| **Remove** in **Backups** or `proxrest forget <volid>` | Immediately on execution | One recovery point |
 | Native retention | When the policy runs. Use the PVE prune dry run first. | Recovery points for the guest, according to the keep policy |
-| `pve-restic cleanup <storage> [--min-age-hours N]` | Preview by default. Use `--apply --yes` to delete. | Uncommitted groups whose snapshots all meet the age threshold. Default 24 hours, minimum 1. |
-| `pve-restic prune <storage>` | Preview by default. Use `--apply --yes` to prune. | The whole repository, including unrelated snapshots and namespaces |
+| `proxrest cleanup <storage> [--min-age-hours N]` | Preview by default. Use `--apply --yes` to delete. | Uncommitted groups whose snapshots all meet the age threshold. Default 24 hours, minimum 1. |
+| `proxrest prune <storage>` | Preview by default. Use `--apply --yes` to prune. | The whole repository, including unrelated snapshots and namespaces |
 
 Append-only storage disables deletion and destructive maintenance through the plugin. The REST server must enforce append-only access. Keep privileged maintenance credentials off backup clients.
 
@@ -48,9 +48,9 @@ Use an exclusive access window for orphan cleanup, repository-wide prune, and ex
 
 ## Host configuration and connection details
 
-- `pve-restic host-config <storage> --preview` shows the selected host files. Omit `--preview` to capture them in a separate `type:host-config` snapshot. The capture reads live files and excludes PVE secrets and key material. Recover selected files with `restic restore --include <path> --target <dir>`. Review the export before applying networking, cluster, or security settings.
-- `pve-restic export <storage> <new-file>` exports connection details, including a configured certificate fingerprint, to a new file with mode 0600. Add `--include-secrets --yes` only when you need passwords in the export, and protect the resulting file.
+- `proxrest host-config <storage> --preview` shows the selected host files. Omit `--preview` to capture them in a separate `type:host-config` snapshot. The capture reads live files and excludes PVE secrets and key material. Recover selected files with `restic restore --include <path> --target <dir>`. Review the export before applying networking, cluster, or security settings.
+- `proxrest export <storage> <new-file>` exports connection details, including a configured certificate fingerprint, to a new file with mode 0600. Add `--include-secrets --yes` only when you need passwords in the export, and protect the resulting file.
 
 ## Uninstall
 
-Remove the storage in **Datacenter → Storage**, then run `apt remove pve-restic` on each node. Package removal leaves repository data, storage definitions, and secret files in place.
+Remove the storage in **Datacenter → Storage**, then run `apt remove proxrest` on each node. Package removal leaves repository data, storage definitions, and secret files in place. (On a node still carrying the pre-rename package, `apt remove pve-restic` removes that instead; the `pve-restic` command name also remains as a compatibility alias for the `proxrest` commands above.)

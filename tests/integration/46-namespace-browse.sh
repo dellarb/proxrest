@@ -35,8 +35,8 @@ for pair in "$S_A $NS_A" "$S_B $NS_B"; do
   pvesm add restic "$1" --restic-repo "$RESTIC_REPOSITORY" --username "$RESTIC_REST_USERNAME" \
     --namespace "$2" --content backup > "$ART/add-$1.log" 2>&1
   ADDED+=("$1")
-  pve-restic set-secret "$1" repo < "$RESTIC_PASSWORD_FILE" >/dev/null
-  pve-restic set-secret "$1" rest < "/etc/pve/priv/storage/$BASE.rest-pw" >/dev/null
+  proxrest set-secret "$1" repo < "$RESTIC_PASSWORD_FILE" >/dev/null
+  proxrest set-secret "$1" rest < "/etc/pve/priv/storage/$BASE.rest-pw" >/dev/null
 done
 
 # Two points in the write namespace, one in the sibling namespace. Each is one real native backup of a
@@ -57,7 +57,7 @@ volids() { pvesm list "$S_A" > "$ART/$1.native"; awk -v p="$S_A:" 'index($1, p) 
 
 inventory before
 volids before
-pve-restic list "$S_A" --json > "$ART/before.catalogue"
+proxrest list "$S_A" --json > "$ART/before.catalogue"
 # The two namespaces legitimately hold the same guest IDs (that is what namespaces are for), so points are
 # told apart by their volume names, not by VMID.
 python3 - "$ART" "$NS_A" "$NS_B" <<'PY'

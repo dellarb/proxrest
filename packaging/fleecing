@@ -7,7 +7,7 @@ use PVE::Storage;
 use PVE::Tools;
 
 # Test seam: unit tests point this at a fixture instead of the node's real config.
-my $path = $ENV{PVE_RESTIC_VZDUMP_CONF} // '/etc/vzdump.conf';
+my $path = $ENV{PROXREST_VZDUMP_CONF} // '/etc/vzdump.conf';
 my $action = shift @ARGV // '';
 die "Expected list, configure or status\n"
     unless $action eq 'list' || $action eq 'configure' || $action eq 'status';
@@ -86,7 +86,7 @@ if (@existing && !$yes) {
     $current =~ s/^\s+//;
     $current =~ s/\s+$//;
     die "A fleecing setting already exists in $path: $current\n"
-        . "Re-run with --yes to replace it: pve-restic fleecing configure $id --yes\n";
+        . "Re-run with --yes to replace it: proxrest fleecing configure $id --yes\n";
 }
 
 my $newline = "fleecing: enabled=1,storage=$id";
