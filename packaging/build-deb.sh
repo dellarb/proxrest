@@ -24,6 +24,9 @@ printf '%s\n' "$VERSION" | grep -qE '^[0-9]+(\.[0-9]+)*(-[0-9A-Za-z.+-]+)?(~[0-9
   || { echo "build-deb.sh: version '$VERSION' does not start with a number" >&2; exit 64; }
 SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-946684800}"
 export SOURCE_DATE_EPOCH
+# The caller's umask would otherwise leak into every directory and file mode in the package, so the same
+# source would produce different bytes depending on who builds it. Pin it to the Debian default.
+umask 022
 OUT="${OUT:-build}"
 ROOT="$OUT/pkgroot"
 rm -rf "$ROOT"; mkdir -p "$ROOT/DEBIAN" "$ROOT/usr/share/perl5/PVE/Storage/Custom/ResticPlugin" \

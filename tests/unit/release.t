@@ -21,10 +21,17 @@ sub write_file {
 # run <script> [args...] -> (exit status, stdout and stderr merged); the output explains any failure
 sub run {
     my (@cmd) = @_;
+    return run_umask(undef, @cmd);
+}
+
+# run_umask <umask> <script> [args...] -> as run(), with the child's umask set first
+sub run_umask {
+    my ($umask, @cmd) = @_;
     my $dir = tempdir(CLEANUP => 1);
     my ($out, $err) = ("$dir/out", "$dir/err");
     my $pid = fork // die "fork: $!";
     if (!$pid) {
+        umask $umask if defined $umask;
         open STDOUT, '>', $out or die "$out: $!";
         open STDERR, '>', $err or die "$err: $!";
         exec @cmd;
@@ -174,6 +181,25 @@ case 'build-deb-stamps-the-release-version' => sub {
         isnt($rejected, 0, "'$bad' is refused as a version");
         like($why, qr/version/, "'$bad' failure names the version");
     }
+};
+
+case 'build-is-independent-of-the-builders-umask' => sub {
+    skip_unless_ok(has_dpkg_deb(), 'build-deb needs dpkg-deb (Debian/Ubuntu), absent here') or return;
+
+    # A looser umask used to leak group-writable modes into the package, so two builders of the same source
+    # produced different bytes (and therefore different release checksums).
+    my $dir = tempdir(CLEANUP => 1);
+    my @sums;
+    for my $umask (0022, 0002) {
+        local $ENV{OUT} = "$dir/out$umask";
+        my ($status, $out) = run_umask($umask, "$ROOT/packaging/build-deb.sh", '1.2.3~beta1');
+        is($status, 0, "the package builds under umask $umask") or note_t("build output: $out");
+        my ($sum) = $out =~ /^([0-9a-f]{64})  /m;
+        ok($sum, 'its checksum is printed') and push @sums, $sum;
+    }
+    is(scalar @sums, 2, 'both builds produced a package');
+    is($sums[0], $sums[1], 'the same source produces identical bytes whatever the umask')
+        if @sums == 2;
 };
 
 # Debian version order as APT applies it: -1 before, 0 equal, 1 after.
