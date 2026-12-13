@@ -136,7 +136,7 @@ sub read_answer {
 # absent from it), so the installer can refuse a package whose plugin Proxmox
 # did not take up. Read-only: no storage is defined, changed or contacted.
 if ($action eq 'storage-types') {
-    print "$_\n" for sort keys %{ PVE::Storage::Plugin::types() };
+    print "$_\n" for sort keys %{ PVE::Storage::Plugin->private()->{plugins} };
     exit;
 }
 

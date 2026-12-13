@@ -60,7 +60,7 @@ package PVE::Storage::Plugin;
 use strict;
 use warnings;
 our %TYPES = (restic => 1);
-sub types { return { %TYPES } }
+sub private { return { plugins => { %TYPES } } }
 1;
 PM
     write_file("$dir/PVE/Storage.pm", <<'PM');
