@@ -32,7 +32,8 @@ usage: pve-restic <command> ...
   export <storage> <new-file> [--include-secrets --yes]   recovery connection details (0600)
   unlock <storage>                  remove STALE restic locks only (never --remove-all)
   fleecing list                     local storages eligible as the VM fleecing area
-  fleecing configure <storage>      set the node-wide fleecing storage in /etc/vzdump.conf
+  fleecing configure <storage> [--yes]  set the node-wide fleecing storage in /etc/vzdump.conf
+                                    (changing an existing setting requires --yes)
 EOF
     exit 2;
 }
@@ -151,10 +152,15 @@ if ($cmd eq 'status') {
         usage() if @ARGV;
         @call = ($helper, 'list');
     } elsif ($action eq 'configure') {
-        my $target = shift @ARGV // usage();
-        usage() if @ARGV;
+        my ($target, $yes);
+        while (defined(my $a = shift @ARGV)) {
+            if ($a eq '--yes') { $yes = 1 }
+            elsif (!defined $target) { $target = $a }
+            else { usage() }
+        }
+        usage() if !defined $target;
         die "storage name '$target' is not a safe identifier\n" unless $target =~ m/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
-        @call = ($helper, 'configure', $target);
+        @call = ($helper, 'configure', $target, $yes ? '--yes' : ());
     } else {
         usage();
     }

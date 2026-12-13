@@ -8,11 +8,20 @@ use JSON::PP;
 use lib "$FindBin::Bin/../support";
 use ProxTest;
 
+my $ROOT = "$FindBin::Bin/../..";
+
 sub write_file {
     my ($path, $content) = @_;
     open my $file, '>', $path or die "$path: $!";
     print {$file} $content;
     close $file or die "$path: $!";
+}
+
+sub slurp {
+    my ($path) = @_;
+    open my $file, '<', $path or return '';
+    local $/;
+    return <$file> // '';
 }
 
 sub release {
@@ -25,16 +34,22 @@ sub release {
     };
 }
 
-sub install_with {
-    my ($tamper, @releases) = @_;
+my @assets = qw(pve-restic.deb SHA256SUMS);
+my $beta = release('v1.2.4-beta1', '2026-12-02T01:00:00Z', @assets);
+
+# A stub bin dir (curl/id/apt-get/dpkg-deb, optionally the fleecing helper)
+# plus the downloadable package/checksum fixtures the stub curl serves.
+sub stub_dir {
+    my (%o) = @_;
     my $dir = tempdir(CLEANUP => 1);
-    local $ENV{PATH} = "$dir:$ENV{PATH}";
-    local $ENV{FIXTURE_DIR} = $dir;
-    write_file("$dir/releases.json", encode_json(\@releases));
-    write_file("$dir/pve-restic.deb", $tamper ? 'damaged package' : 'test package');
+    write_file("$dir/releases.json", encode_json($o{releases} // [$beta]));
+    write_file("$dir/pve-restic.deb", $o{tamper} ? 'damaged package' : 'test package');
     write_file("$dir/SHA256SUMS", sha256_hex('test package') . "  pve-restic.deb\n");
     write_file("$dir/id", "#!/bin/sh\necho 0\n");
-    write_file("$dir/apt-get", <<'SH');
+    if ($o{apt_fail}) {
+        write_file("$dir/apt-get", "#!/bin/sh\necho 'E: Could not get lock /var/lib/dpkg/lock-frontend' >&2\nexit 100\n");
+    } else {
+        write_file("$dir/apt-get", <<'SH');
 #!/bin/sh
 set -eu
 # Every call must wait for a held lock instead of failing on it.
@@ -43,10 +58,12 @@ shift 2
 case "$*" in
     update) touch "$FIXTURE_DIR/apt-called" ;;
     'install -y ./pve-restic.deb')
-        [ -f "$FIXTURE_DIR/apt-called" ] && [ -f ./pve-restic.deb ] ;;
+        [ -f "$FIXTURE_DIR/apt-called" ] && [ -f ./pve-restic.deb ] || exit 1
+        { printf 'frontend=%s tty=' "${DEBIAN_FRONTEND:-}"; [ -t 0 ] && echo yes || echo no; } >> "$FIXTURE_DIR/apt-install" ;;
     *) exit 1 ;;
 esac
 SH
+    }
     write_file("$dir/curl", <<'SH');
 #!/bin/sh
 set -eu
@@ -66,43 +83,140 @@ case "$1" in
     *) echo "Unexpected download: $1" >&2; exit 1 ;;
 esac
 SH
-    chmod 0755, map { "$dir/$_" } qw(curl id apt-get);
-
-    my $status = system('sh', '-c', 'cat "$1" | sh', 'sh', "$FindBin::Bin/../../install.sh");
-    return ($status, -e "$dir/apt-called" ? 1 : 0);
+    # The matching-package check: by default no debconf template member and a
+    # payload carrying the fleecing helper; FAKE_TEMPLATES=1 flips the first.
+    write_file("$dir/dpkg-deb", <<'SH');
+#!/bin/sh
+case "$1" in
+    -I) [ "${FAKE_TEMPLATES:-0}" = 1 ] && exit 0 || exit 1 ;;
+    -c) printf './usr/lib/pve-restic/fleecing\n'; exit 0 ;;
+    *) exit 1 ;;
+esac
+SH
+    if ($o{helper}) {
+        write_file("$dir/helper", <<'SH');
+#!/bin/sh
+printf '%s\n' "$*" >> "$FIXTURE_DIR/helper-calls"
+case "$1" in
+    status)
+        [ -n "${FAKE_FLEECE_LINE:-}" ] && printf '%s\n' "$FAKE_FLEECE_LINE"
+        exit "${FAKE_FLEECE_RC:-2}" ;;
+    list) printf 'local-lvm (10.0 GiB free)\ntank (5.0 GiB free)\n'; exit 0 ;;
+    configure) exit 0 ;;
+    *) exit 1 ;;
+esac
+SH
+    }
+    chmod 0755, map { "$dir/$_" } grep { -e "$dir/$_" } qw(curl id apt-get dpkg-deb helper);
+    return $dir;
 }
 
-my @assets = qw(pve-restic.deb SHA256SUMS);
-my $beta = release('v1.2.4-beta1', '2026-12-02T01:00:00Z', @assets);
+sub install_with {
+    my ($o, @releases) = @_;
+    my $dir = stub_dir(%$o, releases => \@releases);
+    local $ENV{PATH} = "$dir:$ENV{PATH}";
+    local $ENV{FIXTURE_DIR} = $dir;
+    local $ENV{FAKE_TEMPLATES} = $o->{templates} ? 1 : 0;
+    local $ENV{PVE_RESTIC_FLEECING_HELPER} = "$dir/no-helper";
+    my $status = system('sh', '-c', 'cat "$1" | sh', 'sh', "$ROOT/install.sh");
+    return ($status, -e "$dir/apt-called" ? 1 : 0);
+}
 
 case 'highest-published-installable-release' => sub {
     my $stable = release('v1.2.3', '2026-12-01T01:00:00Z', @assets);
     my $incomplete = release('v1.2.4-beta2', '2026-12-03T01:00:00Z', $assets[0]);
     my $draft = release('v1.2.4-beta3', '2026-12-04T01:00:00Z', @assets);
     $draft->{draft} = JSON::PP::true;
-    is_deeply([install_with(0, $stable, $incomplete, $draft, $beta)], [0, 1],
+    is_deeply([install_with({}, $stable, $incomplete, $draft, $beta)], [0, 1],
         'selects the newest complete published release, refreshes APT and installs its package');
 };
 
 case 'rejects-bad-checksum-and-missing-release' => sub {
     for my $releases ([$beta], []) {
-        my ($status, $apt_called) = install_with(1, @$releases);
+        my ($status, $apt_called) = install_with({ tamper => 1 }, @$releases);
         isnt($status, 0, 'installer exits with an error');
         is($apt_called, 0, 'APT was never called');
     }
 };
 
+# The installer on main and the latest published package can differ during the
+# window before a matching release is published; the installer must refuse the
+# mismatched (pre-dating) package instead of installing it.
+case 'rejects-package-that-predates-the-installer' => sub {
+    my ($status, $apt_called) = install_with({ templates => 1 }, $beta);
+    isnt($status, 0, 'installer exits with an error for a package still shipping a debconf template');
+    is($apt_called, 0, 'APT was never called');
+};
+
 case 'held-apt-lock-explains-rerun-is-safe' => sub {
-    my $dir = tempdir(CLEANUP => 1);
+    my $dir = stub_dir(apt_fail => 1);
     local $ENV{PATH} = "$dir:$ENV{PATH}";
     local $ENV{FIXTURE_DIR} = $dir;
-    write_file("$dir/id", "#!/bin/sh\necho 0\n");
-    write_file("$dir/apt-get", "#!/bin/sh\necho 'E: Could not get lock /var/lib/dpkg/lock-frontend' >&2\nexit 100\n");
-    chmod 0755, map { "$dir/$_" } qw(id apt-get);
+    local $ENV{PVE_RESTIC_FLEECING_HELPER} = "$dir/no-helper";
 
-    my $output = `sh "$FindBin::Bin/../../install.sh" 2>&1`;
+    my $output = `sh "$ROOT/install.sh" 2>&1`;
     my $status = $? >> 8;
     isnt($status, 0, 'installer exits with an error when APT cannot run');
     like($output, qr/re-running this installer is safe/i,
         'the failure tells the operator that re-running is safe');
+};
+
+# Run the installer attached to a pseudo-terminal (script(1)), so /dev/tty
+# exists, with stubbed downloads/APT/helper. Returns what the run produced.
+sub install_in_terminal {
+    my (%o) = @_;
+    my $dir = stub_dir(helper => 1);
+    local $ENV{PATH} = "$dir:$ENV{PATH}";
+    local $ENV{FIXTURE_DIR} = $dir;
+    local $ENV{PVE_RESTIC_FLEECING_HELPER} = "$dir/helper";
+    local $ENV{FAKE_FLEECE_RC} = $o{fleece_rc} // 2;
+    local $ENV{FAKE_FLEECE_LINE} = $o{fleece_line} // '';
+    local $ENV{DEBIAN_FRONTEND} = $o{frontend} // '';
+    delete $ENV{DEBIAN_FRONTEND} if !defined $o{frontend};
+    write_file("$dir/input", $o{input} // '');
+    my $status = system("script -qec '/bin/sh $ROOT/install.sh' /dev/null < '$dir/input' > '$dir/output' 2>&1");
+    return ($status >> 8, slurp("$dir/output"), slurp("$dir/helper-calls"), slurp("$dir/apt-install"));
+}
+
+sub have_script {
+    return system('/bin/sh', '-c', 'command -v script >/dev/null 2>&1') == 0;
+}
+
+# DEBIAN_FRONTEND=noninteractive must be honoured even though a terminal
+# exists: neither the package install nor the fleecing setup may prompt.
+case 'noninteractive-frontend-honoured-with-a-terminal' => sub {
+    have_script() or do { pass('skipped: script(1) unavailable, no pseudo-terminal'); return };
+    my ($status, $out, $calls, $apt) = install_in_terminal(
+        frontend => 'noninteractive', input => "tank\n");
+    is($status, 0, 'the unattended install succeeds');
+    like($apt, qr/frontend=noninteractive tty=no/,
+        'the package install runs noninteractively with stdin away from the terminal');
+    is($calls, "status\n", 'the fleecing setup asks the helper status but never prompts or configures');
+    like($out, qr/fleecing is not configured/, 'the fleecing setup says how to configure it later');
+};
+
+case 'already-configured-fleecing-reported-not-offered' => sub {
+    have_script() or do { pass('skipped: script(1) unavailable, no pseudo-terminal'); return };
+    my ($status, $out, $calls, $apt) = install_in_terminal(
+        fleece_rc => 0, fleece_line => 'fleecing: enabled=1,storage=local-lvm', input => "tank\n");
+    is($status, 0, 'the install succeeds');
+    like($out, qr/already configured: fleecing: enabled=1,storage=local-lvm/,
+        'an existing effective fleecing setting is reported as such');
+    is($calls, "status\n", 'no storage is offered and nothing is reconfigured');
+    like($apt, qr/tty=yes/, 'an interactive install still gives APT the terminal');
+};
+
+case 'ineffective-fleecing-replaced-only-after-prompt' => sub {
+    have_script() or do { pass('skipped: script(1) unavailable, no pseudo-terminal'); return };
+    my ($status, $out, $calls) = install_in_terminal(
+        fleece_rc => 1, fleece_line => 'fleecing: enabled=0,storage=local-lvm', input => "tank\n");
+    is($status, 0, 'the install succeeds');
+    like($out, qr/does not enable a storage/, 'the ineffective setting is named before choosing');
+    like($calls, qr/^configure tank --yes$/m,
+        'answering the prompt confirms the replacement with --yes');
+
+    ($status, $out, $calls) = install_in_terminal(input => "tank\n");
+    is($status, 0, 'the install succeeds with no existing setting');
+    like($calls, qr/^configure tank$/m, 'a first-time choice needs no --yes');
+    unlike($calls, qr/--yes/, 'no confirmation flag on a first-time choice');
 };

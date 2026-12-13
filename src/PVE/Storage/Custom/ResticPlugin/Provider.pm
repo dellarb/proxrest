@@ -21,30 +21,88 @@ use PVE::Storage::Custom::ResticPlugin::Restic;
 
 BEGIN { *RS:: = \*PVE::Storage::Custom::ResticPlugin::Restic:: }
 
-our $VERSION_STRING = '0.1.0~beta7';
+our $VERSION_STRING = '0.1.0~beta8';
 my $RUNDIR = '/run/pve-restic';
 my $ID_MARKER = 'pve-restic-guest-id';
 our $VZDUMP_CONF = '/etc/vzdump.conf';
 
-# Fleecing is a QEMU feature and this provider relies on it for VM backups. The
-# condition is "is fleecing configured on this node", not "did our postinst run":
-# an operator or the Proxmox UI may have set it, so decide by reading the file the
-# same way the fleecing helper does. Containers never use fleecing and are unaffected.
-sub fleecing_configured {
-    return 0 if !-e $VZDUMP_CONF;
-    open my $fh, '<', $VZDUMP_CONF or return 0;
+# Fleecing is a QEMU feature and this provider relies on it for VM backups, so what
+# matters is the *effective* setting: a fleecing storage that is enabled. A
+# `fleecing:` line alone proves nothing - `enabled=0` or a missing storage is not a
+# fleecing configuration. PVE's own format (backup-fleecing) defaults enabled to 0
+# and takes a bare first value as the enabled flag, so parse it the same way.
+# Containers never use fleecing and are unaffected.
+sub _fleecing_flag_on {
+    my ($value) = @_;
+    return 0 if !defined $value;
+    return $value ? 1 : 0 if ref $value;
+    return 1 if $value eq '1' || lc($value) eq 'true';
+    return 0 if $value eq '0' || lc($value) eq 'false';
+    return $value ? 1 : 0;
+}
+
+sub parse_fleecing_value {
+    my ($value) = @_;
+    my %settings;
+    return \%settings if !defined $value;
+    for my $token (split(/,/, $value)) {
+        $token =~ s/^\s+//;
+        $token =~ s/\s+$//;
+        next if $token eq '';
+        if ($token =~ /^([A-Za-z0-9_-]+)\s*=\s*(.*)$/) {
+            my ($key, $val) = ($1, $2);
+            $val =~ s/\s+$//;
+            $settings{$key} = $val;
+        } else {
+            $settings{enabled} = $token; # bare value: enabled is the default key
+        }
+    }
+    return \%settings;
+}
+
+sub fleecing_settings_ok {
+    my ($settings) = @_;
+    return 0 if ref($settings) ne 'HASH';
+    return 0 if !_fleecing_flag_on($settings->{enabled});
+    return 0 if ($settings->{storage} // '') !~ /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+    return 1;
+}
+
+# The node-wide default parsed from the file an operator or the Proxmox UI may have
+# set - deciding by the file, not by whether an installer ran. If a line appears
+# more than once the last one is the effective one, as in a config file.
+sub fleecing_default_settings {
+    return undef if !-e $VZDUMP_CONF;
+    open my $fh, '<', $VZDUMP_CONF or return undef;
     my $content = do { local $/; <$fh> };
     close $fh;
-    return 0 if !defined $content;
-    return $content =~ /^[ \t]*fleecing[ \t]*:/m ? 1 : 0;
+    return undef if !defined $content;
+    my $value;
+    $value = $1 while $content =~ /^[ \t]*fleecing[ \t]*:(.*)$/mg;
+    return defined $value ? parse_fleecing_value($value) : undef;
+}
+
+# Effective fleecing: a job/CLI override (`--fleecing ...`, the job's Fleecing
+# Storage) replaces the node default wholesale, exactly as PVE merges vzdump
+# defaults - it is not merged key by key. The backup_init API carries no job
+# options, so an override is only seen when a caller supplies one.
+sub fleecing_configured {
+    my ($self, $override) = @_;
+    if (defined $override) {
+        my $settings = ref($override) eq 'HASH' ? $override : parse_fleecing_value($override);
+        return fleecing_settings_ok($settings) ? 1 : 0;
+    }
+    return fleecing_settings_ok(fleecing_default_settings()) ? 1 : 0;
 }
 
 sub require_fleecing {
-    return if fleecing_configured();
-    die "VM backup fleecing is not configured on this node.\n"
-        . "Run in a terminal:\n"
+    my ($self, $override) = @_;
+    return if $self->fleecing_configured($override);
+    die "VM backup fleecing is not effectively configured.\n"
+        . "Set the node-wide default in a terminal:\n"
         . "  pve-restic fleecing list\n"
         . "  pve-restic fleecing configure <storage>\n"
+        . "or enable it for this job or run: --fleecing enabled=1,storage=<storage>\n"
         . "Fleecing needs a local, thin-provisioned or sparse storage with free space.\n";
 }
 
@@ -122,7 +180,7 @@ sub ensure_ct_identity {
 }
 
 sub backup_init {
-    my ($self, $vmid, $vmtype, $start_time) = @_;
+    my ($self, $vmid, $vmtype, $start_time, $info) = @_; # $info is not passed by current PVE
 
     my $uuid = RS::new_uuid();
     my $node = PVE::INotify::nodename();
@@ -149,8 +207,25 @@ sub backup_init {
     }
     my $conf = $config_class->load_config($vmid);
     RS::require_unprivileged_ct($vmid, $conf) if $vmtype eq 'lxc';
-    # Fail before any data moves, and only for the guest type that uses fleecing.
-    require_fleecing() if $vmtype eq 'qemu';
+    # Fleecing, for QEMU only. The backup_init API carries no job options, so a
+    # per-job fleecing override cannot be seen here and must not be rejected for
+    # lacking a node-wide default: PVE itself holds the effective settings and
+    # refuses the backup in archive_external, before backup_vm streams anything,
+    # when they do not enable fleecing. So: enforce strictly only when a caller
+    # supplied the override, otherwise warn early with the fix when the node
+    # default alone would not enable fleecing.
+    if ($vmtype eq 'qemu') {
+        if (ref($info) eq 'HASH' && exists $info->{fleecing}) {
+            $self->require_fleecing($info->{fleecing});
+        } elsif (!$self->fleecing_configured()) {
+            $self->log('warn', 'VM backup fleecing is not effectively configured on this node: '
+                . "no enabled fleecing storage in $VZDUMP_CONF. Set the node-wide default with "
+                . "'pve-restic fleecing list' and 'pve-restic fleecing configure <storage>', or "
+                . 'enable fleecing on this job or run (--fleecing enabled=1,storage=<storage>). '
+                . 'If the effective settings do not enable it, Proxmox will refuse this backup '
+                . 'before any data is streamed.');
+        }
+    }
     $b->{name} = $conf->{ $vmtype eq 'qemu' ? 'name' : 'hostname' };
     my $identity = $config_class->can('get_identity') && $config_class->get_identity($conf);
     if ($identity) {

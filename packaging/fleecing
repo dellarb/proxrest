@@ -5,15 +5,60 @@ use warnings;
 use PVE::Storage;
 use PVE::Tools;
 
-my $path = '/etc/vzdump.conf';
-my $action = shift // '';
-die "Expected list or configure\n" unless $action eq 'list' || $action eq 'configure';
+# Test seam: unit tests point this at a fixture instead of the node's real config.
+my $path = $ENV{PVE_RESTIC_VZDUMP_CONF} // '/etc/vzdump.conf';
+my $action = shift @ARGV // '';
+die "Expected list, configure or status\n"
+    unless $action eq 'list' || $action eq 'configure' || $action eq 'status';
 
 sub read_config {
     return -e $path ? PVE::Tools::file_get_contents($path) : '';
 }
 
-exit if read_config() =~ /^[ \t]*fleecing[ \t]*:/m;
+# Mirrors Provider::parse_fleecing_value/fleecing_settings_ok (keep in step): a
+# fleecing line only counts when it effectively enables a named storage.
+sub parse_fleecing_value {
+    my ($value) = @_;
+    my %settings;
+    for my $token (split(/,/, $value)) {
+        $token =~ s/^\s+//;
+        $token =~ s/\s+$//;
+        next if $token eq '';
+        if ($token =~ /^([A-Za-z0-9_-]+)\s*=\s*(.*)$/) {
+            my ($key, $val) = ($1, $2);
+            $val =~ s/\s+$//;
+            $settings{$key} = $val;
+        } else {
+            $settings{enabled} = $token # bare value: enabled is the default key
+        }
+    }
+    return \%settings;
+}
+
+sub fleecing_effective {
+    my ($value) = @_;
+    my $s = parse_fleecing_value($value);
+    my $on = defined $s->{enabled} && ($s->{enabled} eq '1' || lc($s->{enabled}) eq 'true');
+    return $on && ($s->{storage} // '') =~ /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/ ? 1 : 0;
+}
+
+# All fleecing lines (a hand-edited file may have several; the last is effective
+# for readers, and configure replaces them with a single line).
+sub fleecing_lines {
+    my ($config) = @_;
+    return grep { /^[ \t]*fleecing[ \t]*:/ } split(/\n/, $config, -1);
+}
+
+if ($action eq 'status') {
+    my @lines = fleecing_lines(read_config());
+    exit 2 if !@lines;   # no fleecing setting at all
+    my $line = $lines[-1];
+    $line =~ s/^\s+//;
+    $line =~ s/\s+$//;
+    print "$line\n";
+    my ($value) = $line =~ /^[ \t]*fleecing[ \t]*:(.*)$/;
+    exit(fleecing_effective($value) ? 0 : 1); # 0 effective, 1 present but not effective
+}
 
 my $cfg = PVE::Storage::config();
 my $status = PVE::Storage::storage_info($cfg, 'images');
@@ -29,17 +74,49 @@ for my $id (sort keys %$status) {
 }
 
 if ($action eq 'list') {
+    # Always list the choices, configured or not: this is the shortlist for
+    # setting or changing the default, and callers report an existing
+    # configuration from `status`, not from an empty list.
     for my $id (@eligible) {
         printf "%s (%.1f GiB free)\n", $id, $status->{$id}->{avail} / (1024 ** 3);
     }
     exit;
 }
 
-my $id = shift // '';
+my ($id, $yes);
+for my $arg (@ARGV) {
+    if ($arg eq '--yes') { $yes = 1 }
+    elsif (!defined $id) { $id = $arg }
+    else { die "Expected configure <storage> [--yes]\n" }
+}
+die "Expected a storage id\n" if !defined $id;
 die "Storage '$id' is no longer eligible for fleecing\n" unless grep { $_ eq $id } @eligible;
 
 my $config = read_config();
-exit if $config =~ /^[ \t]*fleecing[ \t]*:/m;
-$config .= "\n" if length($config) && $config !~ /\n\z/;
+my @existing = fleecing_lines($config);
+if (@existing && !$yes) {
+    my $current = $existing[-1];
+    $current =~ s/^\s+//;
+    $current =~ s/\s+$//;
+    die "A fleecing setting already exists in $path: $current\n"
+        . "Re-run with --yes to replace it: pve-restic fleecing configure $id --yes\n";
+}
+
+my $newline = "fleecing: enabled=1,storage=$id";
+my @lines = split(/\n/, $config, -1);
+my $replaced = 0;
+my @out;
+for my $line (@lines) {
+    if ($line =~ /^[ \t]*fleecing[ \t]*:/) {
+        if (!$replaced) { push @out, $newline; $replaced = 1 }
+        next; # drop duplicates / the line being replaced
+    }
+    push @out, $line;
+}
+if (!$replaced) {
+    pop @out if @out && $out[-1] eq '';  # the artifact of a trailing newline
+    push @out, $newline, '';
+}
 my $mode = -e $path ? ((stat($path))[2] & 0777) : 0644;
-PVE::Tools::file_set_contents($path, $config . "fleecing: enabled=1,storage=$id\n", $mode);
+PVE::Tools::file_set_contents($path, join("\n", @out), $mode);
+print "VM backup fleecing is now configured node-wide: $newline\n";

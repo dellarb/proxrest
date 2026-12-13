@@ -29,9 +29,11 @@ Run as root on each Proxmox node that will use the storage. Tested on Proxmox VE
 curl -fsSL https://raw.githubusercontent.com/dellarb/proxrest/main/install.sh | sh
 ```
 
-The installer verifies the latest published package (including betas) and installs it with its dependencies through APT.
-The package install never asks a question; if you run the installer from a terminal, it offers the fleecing storage
-once the install has finished (see [Fleecing](#fleecing)).
+The installer verifies the latest published package (including betas), refuses a published package that does not
+match the installer, and installs it with its dependencies through APT. The package install never asks a question;
+if you run the installer from a terminal, it offers the fleecing storage once the install has finished — unless
+`DEBIAN_FRONTEND=noninteractive` is set, which the installer honours throughout and leaves fleecing unset
+(see [Fleecing](#fleecing)).
 
 ## Set up storage
 
@@ -106,19 +108,23 @@ containers.
 See [Limitations](#limitations) for the fleecing storage requirement and sizing.
 
 During installation ProxRest offers suitable storages (for example `local-lvm`) and saves the chosen one as the
-node-wide default in `/etc/vzdump.conf` as `fleecing: enabled=1,storage=local-lvm`. An existing fleecing setting is
-never overwritten, and an unattended install leaves it unset. You can choose the storage at any later time, or change
-it, from a terminal on the node:
+node-wide default in `/etc/vzdump.conf` as `fleecing: enabled=1,storage=local-lvm`. An existing effective fleecing
+setting is reported and left alone, and an unattended install (`DEBIAN_FRONTEND=noninteractive`, or no terminal)
+never prompts and leaves fleecing unset. You can choose the storage at any later time, or change it, from a
+terminal on the node — changing an existing default takes an explicit `--yes`:
 
 ```sh
 pve-restic fleecing list
-pve-restic fleecing configure <storage>
+pve-restic fleecing configure <storage1>          # first time
+pve-restic fleecing configure <storage2> --yes    # change it later
 ```
 
-A VM backup on a node that has no fleecing setting refuses to start and prints those two commands. The check reads
-`/etc/vzdump.conf` rather than remembering that the installer ran, so a default set by hand or through Proxmox is
-accepted, and container backups are unaffected. Individual jobs can pick their own **Fleecing Storage** under
-**Advanced**.
+What counts is the *effective* fleecing setting: fleecing enabled with a storage named, whether from the node
+default in `/etc/vzdump.conf` (set by hand or through Proxmox just as well as by these commands) or from the job
+itself. A VM backup whose effective settings do not enable fleecing — no setting, or `enabled=0` — fails before
+any data is streamed, and the log names the two commands above. Container backups are unaffected. Individual jobs
+can pick their own **Fleecing Storage** under **Advanced**, and that per-job choice is honoured when the node has
+no default.
 
 ### Other installation methods
 
