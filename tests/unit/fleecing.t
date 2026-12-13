@@ -27,6 +27,11 @@ sub slurp {
     return <$file> // '';
 }
 
+# The helper judges effectiveness with PVE's own backup-fleecing parser
+# (PVE::JSONSchema::parse_property_string, including its verification that an
+# enabled fleecing names a storage), so the fixture stands that in for the
+# values under test. The helper itself holds no second parser.
+#
 # A minimal PVE::Storage/PVE::Tools stand-in: two eligible storages
 # (local-lvm, and a sparse zpool) and one ineligible (a thick dir).
 sub fixture {
@@ -51,6 +56,35 @@ sub storage_info {
         'tank'      => { enabled => 1, active => 1, shared => 0, avail => 5 * 1024**3,  type => 'zfspool' },
         'thick'     => { enabled => 1, active => 1, shared => 0, avail => 9 * 1024**3,  type => 'dir' },
     };
+}
+1;
+PM
+    write_file("$dir/PVE/JSONSchema.pm", <<'PM');
+package PVE::JSONSchema;
+use strict;
+use warnings;
+sub parse_property_string {
+    my ($format, $value) = @_;
+    die "unknown format '$format'\n" if $format ne 'backup-fleecing';
+    my %settings;
+    for my $token (split(/,/, $value // '')) {
+        $token =~ s/^\s+//;
+        $token =~ s/\s+$//;
+        next if $token eq '';
+        if ($token =~ /^([A-Za-z0-9_-]+)\s*=\s*(.*)$/) {
+            $settings{$1} = $2;
+        } else {
+            $settings{enabled} = $token;
+        }
+    }
+    if (defined $settings{enabled}) {
+        $settings{enabled} = lc($settings{enabled}) eq 'true' ? 1
+            : lc($settings{enabled}) eq 'false' ? 0
+            : $settings{enabled} ? 1 : 0;
+    }
+    die "'storage' parameter is required when 'enabled' is set\n"
+        if $settings{enabled} && !length($settings{storage} // '');
+    return \%settings;
 }
 1;
 PM

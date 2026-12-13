@@ -2,7 +2,6 @@
 use strict;
 use warnings;
 use FindBin;
-use File::Temp ();
 use lib "$FindBin::Bin/../support";
 use ProxTest;
 
@@ -10,6 +9,9 @@ BEGIN {
     $PVE::BackupProvider::Plugin::Base::VERSION = 1;
     $INC{'PVE/BackupProvider/Plugin/Base.pm'} = 1;
     $INC{'PVE/INotify.pm'} = 1;
+    # The provider's fleecing hint reads the node default through PVE's own
+    # parser; stubbed per-case below, absent (eval-caught) elsewhere.
+    $INC{'PVE/VZDump.pm'} = 1;
 }
 use PVE::Storage::Custom::ResticPlugin::Provider;
 
@@ -162,12 +164,11 @@ case 'backup-state-is-complete-for-every-storage-type' => sub {
     };
     my $session = { mount => '/' };
     local *PVE::Storage::Custom::ResticPlugin::Restic::local_session = sub { $session };
-    # The node default enables fleecing here, so backup_init stays silent (the
-    # ineffective/missing cases are checked separately below).
-    my $conftmp = File::Temp->new;
-    print {$conftmp} "fleecing: enabled=1,storage=local-lvm\n";
-    close $conftmp;
-    local $PVE::Storage::Custom::ResticPlugin::Provider::VZDUMP_CONF = "$conftmp";
+    # The node default enables fleecing here (via PVE's parser), so backup_init
+    # stays silent (the missing/disabled cases are checked separately below).
+    local *PVE::VZDump::read_vzdump_defaults = sub {
+        return { fleecing => { enabled => 1, storage => 'local-lvm' } };
+    };
     for my $case ([rest => 'rest:http://example.invalid:8000/repo', undef],
                   [local => '/srv/restic', $session]) {
         my ($kind, $repo, $expected) = @$case;
@@ -256,99 +257,14 @@ case 'restore-config-keeps-container-rootfs-map' => sub {
         'a container archive keeps its rootfs map');
 };
 
-# Fleecing is required for VM backups and is configured after installation, never
-# during it, so the guard turns a missing configuration into an actionable error
-# instead of a wedged install.
-sub with_vzdump_conf {
-    my ($content, $body) = @_;
-    my $dir = File::Temp::tempdir(CLEANUP => 1);
-    my $path = "$dir/vzdump.conf";
-    if (defined $content) {
-        open my $fh, '>', $path or die "$path: $!";
-        print {$fh} $content;
-        close $fh;
-    }
-    no warnings 'redefine';
-    local $PVE::Storage::Custom::ResticPlugin::Provider::VZDUMP_CONF = $path;
-    return $body->();
-}
-
-# A fleecing line only counts when it effectively enables a named storage:
-# enabled=0, a missing storage, or a missing enabled flag (PVE defaults it to
-# 0) all leave VM backups without fleecing, however the line got there.
-case 'fleecing-configured-follows-the-effective-settings' => sub {
-    my %cases = (
-        'no file' => [undef, 0],
-        'empty file' => ['', 0],
-        'other vzdump keys only' => ["bwlimit: 10240\nscript: /usr/local/bin/hook\n", 0],
-        'enabled with storage' => ["fleecing: enabled=1,storage=local-lvm\n", 1],
-        'enabled true' => ["fleecing: enabled=true,storage=local-lvm\n", 1],
-        'bare enabled flag' => ["fleecing: 1,storage=local-lvm\n", 1],
-        'storage before enabled' => ["fleecing: storage=local-lvm,enabled=1\n", 1],
-        'indented' => ["\tfleecing: enabled=1,storage=local-lvm\n", 1],
-        'spaces around separator' => ["fleecing: enabled = 1, storage = local-lvm\n", 1],
-        'after other keys' => ["bwlimit: 10240\nfleecing: enabled=1,storage=local-lvm\n", 1],
-        'disabled' => ["fleecing: enabled=0,storage=local-lvm\n", 0],
-        'disabled false' => ["fleecing: enabled=false,storage=local-lvm\n", 0],
-        'enabled without storage' => ["fleecing: enabled=1\n", 0],
-        'enabled with empty storage' => ["fleecing: enabled=1,storage=\n", 0],
-        'storage without enabled' => ["bwlimit: 10240\nfleecing: storage=local\n", 0],
-        'commented out' => ["#fleecing: enabled=1,storage=local-lvm\n", 0],
-        'wrong key' => ["fleecingx: enabled=1,storage=local-lvm\n", 0],
-        'last line disabled wins' => ["fleecing: enabled=1,storage=local-lvm\nfleecing: enabled=0,storage=local-lvm\n", 0],
-        'last line enabled wins' => ["fleecing: enabled=0,storage=local-lvm\nfleecing: enabled=1,storage=local-lvm\n", 1],
-    );
-    for my $name (sort keys %cases) {
-        my ($content, $want) = @{ $cases{$name} };
-        my $got = with_vzdump_conf($content, sub { $P->fleecing_configured() });
-        is($got, $want, "fleecing_configured: $name");
-    }
-};
-
-case 'vm-backup-refuses-without-effective-fleecing' => sub {
-    with_vzdump_conf(undef, sub {
-        my $ok = eval { $P->require_fleecing(); 1 };
-        ok(!$ok, 'a VM backup refuses when fleecing is not configured');
-        like($@, qr/fleecing is not effectively configured/, 'the refusal names the problem');
-        like($@, qr/pve-restic fleecing list/, 'the refusal shows the discovery command');
-        like($@, qr/pve-restic fleecing configure <storage>/, 'the refusal shows the configure command');
-        like($@, qr/--fleecing enabled=1,storage=<storage>/, 'the refusal shows the per-job option');
-    });
-    with_vzdump_conf("fleecing: enabled=0,storage=local-lvm\n", sub {
-        ok(!eval { $P->require_fleecing(); 1 }, 'a disabled node default does not satisfy the guard');
-    });
-    with_vzdump_conf("fleecing: enabled=1,storage=local-lvm\n", sub {
-        ok(eval { $P->require_fleecing(); 1 }, 'a VM backup proceeds when fleecing is effectively enabled');
-    });
-};
-
-# A per-job/CLI fleecing override replaces the node default wholesale (as PVE
-# merges vzdump defaults), so a valid job setting satisfies the guard with no
-# node default at all, and a disabled job setting overrides an enabled default.
-case 'job-fleecing-override-replaces-node-default' => sub {
-    with_vzdump_conf(undef, sub {
-        is($P->fleecing_configured({ enabled => 1, storage => 'jobstore' }), 1,
-            'a parsed job override with a storage is configured');
-        is($P->fleecing_configured('enabled=1,storage=jobstore'), 1,
-            'a job override string with a storage is configured');
-        is($P->fleecing_configured({ enabled => 1 }), 0,
-            'a job override without a storage is not configured');
-        ok(eval { $P->require_fleecing('enabled=1,storage=jobstore'); 1 },
-            'the guard accepts a valid job override with no node default');
-        ok(!eval { $P->require_fleecing('enabled=0,storage=jobstore'); 1 },
-            'the guard refuses a disabled job override');
-    });
-    with_vzdump_conf("fleecing: enabled=1,storage=local-lvm\n", sub {
-        is($P->fleecing_configured({ enabled => 0, storage => 'local-lvm' }), 0,
-            'a disabled job override replaces an enabled node default');
-    });
-};
-
-# backup_init sees no job options from current PVE, so with no node default it
-# must warn (naming the fix) rather than reject a backup whose job may enable
-# fleecing itself; Proxmox refuses later, before streaming, if it does not. A
-# supplied override is enforced strictly.
-case 'backup-init-warns-about-node-default-but-honours-job-override' => sub {
+# Fleecing enforcement is Proxmox's, not the provider's: PVE merges the node
+# default with any per-job override and refuses an external VM backup before
+# streaming when the effective settings enable no fleecing storage.
+# backup_init sees no job options, so it must never reject for a missing
+# node-wide default - a per-job override may still apply - it only warns,
+# naming the fix and acknowledging per-job overrides, when the node-wide
+# default alone (read through PVE's own parser) does not enable fleecing.
+case 'backup-init-only-warns-about-the-node-fleecing-default' => sub {
     no warnings qw(once redefine);
     local $INC{'PVE/QemuConfig.pm'} = 1;
     local *PVE::INotify::nodename = sub { 'node' };
@@ -356,29 +272,47 @@ case 'backup-init-warns-about-node-default-but-honours-job-override' => sub {
         return { name => 'guest', smbios1 => 'uuid=11111111-1111-4111-8111-111111111111' };
     };
     local *PVE::Storage::Custom::ResticPlugin::Restic::local_session = sub { { mount => '/' } };
-    with_vzdump_conf(undef, sub {
+    ok(!$P->can('require_fleecing'), 'the provider has no require_fleecing enforcement');
+    ok(!$P->can('fleecing_configured'), 'the provider has no effective-settings validation');
+
+    my $native_fleecing;
+    local *PVE::VZDump::read_vzdump_defaults = sub {
+        die "defaults unavailable\n" if !defined $native_fleecing;
+        return { fleecing => $native_fleecing };
+    };
+    my $run_init = sub {
         my @logs;
         my $p = $P->new(undef, { 'restic-repo' => '/srv/restic' }, 'test',
             sub { push @logs, $_[1] });
-        ok(eval { $p->backup_init(100, 'qemu', 1); 1 },
-            'backup_init does not reject a VM that may carry a job fleecing override');
-        like(join(' ', @logs), qr/not effectively configured/,
-            'the warning names the missing effective fleecing');
-        like(join(' ', @logs), qr/pve-restic fleecing configure <storage>/,
-            'the warning shows the configure command');
-        like(join(' ', @logs), qr/--fleecing enabled=1,storage=<storage>/,
-            'the warning shows the per-job option');
+        my $ok = eval { $p->backup_init(100, 'qemu', 1); 1 };
+        return ($ok, $@, join(' ', @logs));
+    };
 
-        @logs = ();
-        $p = $P->new(undef, { 'restic-repo' => '/srv/restic' }, 'test',
-            sub { push @logs, $_[1] });
-        ok(eval { $p->backup_init(100, 'qemu', 1, { fleecing => 'enabled=1,storage=jobstore' }); 1 },
-            'backup_init accepts a supplied effective job override');
-        unlike(join(' ', @logs), qr/not effectively configured/,
-            'no warning when the job override enables fleecing');
-
-        $p = $P->new(undef, { 'restic-repo' => '/srv/restic' }, 'test', sub {});
-        ok(!eval { $p->backup_init(100, 'qemu', 1, { fleecing => 'enabled=0,storage=jobstore' }); 1 },
-            'backup_init refuses a supplied disabled job override');
-    });
+    my %scenarios = (
+        'no node-wide fleecing' => [{ enabled => 0 }, 1],
+        'disabled node-wide fleecing' => [{ enabled => 0, storage => 'local-lvm' }, 1],
+        'enabled without a storage' => [{ enabled => 1 }, 1],
+        'enabled node-wide fleecing' => [{ enabled => 1, storage => 'local-lvm' }, 0],
+        'native defaults unavailable' => [undef, 0],
+    );
+    for my $name (sort keys %scenarios) {
+        my ($fleecing, $want_warn) = @{ $scenarios{$name} };
+        $native_fleecing = $fleecing;
+        my ($ok, $err, $logs) = $run_init->();
+        ok($ok, "$name: backup_init does not reject (native PVE enforcement decides)")
+            or note_t("backup_init died: $err");
+        if ($want_warn) {
+            like($logs, qr/node-wide fleecing default does not enable/,
+                "$name: the warning names the node-wide default");
+            like($logs, qr/per-job fleecing override is supported/,
+                "$name: the warning acknowledges per-job fleecing overrides");
+            like($logs, qr/pve-restic fleecing configure <storage>/,
+                "$name: the warning shows the configure command");
+            like($logs, qr/Proxmox will refuse this backup before any data is streamed/,
+                "$name: the warning leaves refusal to Proxmox");
+        } else {
+            unlike($logs, qr/node-wide fleecing default does not enable/,
+                "$name: no fleecing warning");
+        }
+    }
 };

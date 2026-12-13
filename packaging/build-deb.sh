@@ -85,8 +85,9 @@ cat > "$ROOT/DEBIAN/postinst" <<'PI'
 set -e
 # Never prompt here: a dialog inside the dpkg transaction holds lock-frontend and
 # can wedge every later apt run on the node if its terminal disappears. Fleecing is
-# chosen afterwards in a terminal (pve-restic fleecing), and VM backups refuse to
-# run until it is configured.
+# chosen afterwards in a terminal (pve-restic fleecing). That node-wide default
+# is optional - per-job fleecing overrides work too - and Proxmox itself refuses
+# a VM backup whose effective fleecing settings enable no storage.
 if [ "$1" = configure ]; then
   for s in pvedaemon pveproxy pvestatd pvescheduler; do
     systemctl try-reload-or-restart "$s.service" >/dev/null 2>&1 || true

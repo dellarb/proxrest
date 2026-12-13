@@ -119,12 +119,14 @@ pve-restic fleecing configure <storage1>          # first time
 pve-restic fleecing configure <storage2> --yes    # change it later
 ```
 
-What counts is the *effective* fleecing setting: fleecing enabled with a storage named, whether from the node
-default in `/etc/vzdump.conf` (set by hand or through Proxmox just as well as by these commands) or from the job
-itself. A VM backup whose effective settings do not enable fleecing — no setting, or `enabled=0` — fails before
-any data is streamed, and the log names the two commands above. Container backups are unaffected. Individual jobs
-can pick their own **Fleecing Storage** under **Advanced**, and that per-job choice is honoured when the node has
-no default.
+Enforcement is Proxmox's, not ProxRest's. What counts is the *effective* fleecing setting: fleecing enabled with a
+storage named, whether from the node-wide default in `/etc/vzdump.conf` (set by hand or through Proxmox just as
+well as by these commands) or from the job itself. Proxmox merges the two and, when the effective settings do not
+enable fleecing — no setting, or `enabled=0` — refuses the VM backup before any data is streamed. ProxRest does
+not re-check this: it only logs a warning, naming the two commands above, when the node-wide default alone does
+not enable fleecing, and that warning never blocks a backup. The node-wide default is a convenience, not a
+requirement — individual jobs can pick their own **Fleecing Storage** under **Advanced** (or `--fleecing` on the
+CLI), and a per-job choice works with no node-wide default at all. Container backups are unaffected.
 
 ### Other installation methods
 

@@ -2,6 +2,7 @@
 use strict;
 use warnings;
 
+use PVE::JSONSchema;
 use PVE::Storage;
 use PVE::Tools;
 
@@ -15,31 +16,17 @@ sub read_config {
     return -e $path ? PVE::Tools::file_get_contents($path) : '';
 }
 
-# Mirrors Provider::parse_fleecing_value/fleecing_settings_ok (keep in step): a
-# fleecing line only counts when it effectively enables a named storage.
-sub parse_fleecing_value {
-    my ($value) = @_;
-    my %settings;
-    for my $token (split(/,/, $value)) {
-        $token =~ s/^\s+//;
-        $token =~ s/\s+$//;
-        next if $token eq '';
-        if ($token =~ /^([A-Za-z0-9_-]+)\s*=\s*(.*)$/) {
-            my ($key, $val) = ($1, $2);
-            $val =~ s/\s+$//;
-            $settings{$key} = $val;
-        } else {
-            $settings{enabled} = $token # bare value: enabled is the default key
-        }
-    }
-    return \%settings;
-}
-
+# Effectiveness is judged with PVE's own backup-fleecing parser, not a second
+# one here: it applies the format's defaults and verification (enabled needs a
+# storage), so a line it rejects - or one that does not enable a named
+# storage - is present-but-ineffective. This only reports the node-wide
+# default for the installer; backup enforcement is Proxmox's (a per-job
+# fleecing override is equally effective at backup time).
 sub fleecing_effective {
     my ($value) = @_;
-    my $s = parse_fleecing_value($value);
-    my $on = defined $s->{enabled} && ($s->{enabled} eq '1' || lc($s->{enabled}) eq 'true');
-    return $on && ($s->{storage} // '') =~ /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/ ? 1 : 0;
+    my $s = eval { PVE::JSONSchema::parse_property_string('backup-fleecing', $value) };
+    return 0 if $@ || ref($s) ne 'HASH';
+    return ($s->{enabled} && defined $s->{storage} && length $s->{storage}) ? 1 : 0;
 }
 
 # All fleecing lines (a hand-edited file may have several; the last is effective

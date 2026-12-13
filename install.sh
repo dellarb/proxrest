@@ -116,17 +116,21 @@ fleecing_setup() {
         unattended=1
     fi
     if [ "$unattended" = 1 ]; then
+        # The node-wide default is a convenience, not a requirement: a per-job
+        # fleecing override makes a backup effective on its own, and Proxmox
+        # refuses only backups whose effective settings enable no storage.
         if [ "$rc" = 1 ]; then
-            printf 'pve-restic: the fleecing setting in /etc/vzdump.conf is not effective (%s); VM backups will refuse to run.\n' "$existing" >&2
+            printf 'pve-restic: the fleecing setting in /etc/vzdump.conf is not effective (%s); a VM backup with no per-job fleecing override will be refused by Proxmox.\n' "$existing" >&2
         else
-            printf 'pve-restic: VM backup fleecing is not configured.\n' >&2
+            printf 'pve-restic: VM backup fleecing is not configured node-wide.\n' >&2
         fi
         printf '  Run in a terminal: pve-restic fleecing list; pve-restic fleecing configure <storage>\n' >&2
+        printf '  or enable fleecing per job instead: --fleecing enabled=1,storage=<storage>\n' >&2
         return 0
     fi
     choices=$("$helper" list 2>/dev/null) || return 0
     [ -n "$choices" ] || {
-        printf 'pve-restic: no local storage is eligible for fleecing; VM backups will refuse to run.\n' >&2
+        printf 'pve-restic: no local storage is eligible for fleecing, so no fleecing setting (node-wide or per-job) can be made effective until one is.\n' >&2
         return 0
     }
     if [ "$rc" = 1 ]; then
@@ -139,7 +143,7 @@ fleecing_setup() {
     printf '\nStorage id (or - to skip): ' >&2
     read -r answer </dev/tty || return 0
     case "$answer" in
-        ''|-) printf 'pve-restic: fleecing left unset; set it later with: pve-restic fleecing configure <storage>\n' >&2 ;;
+        ''|-) printf 'pve-restic: fleecing left unset node-wide (per-job fleecing overrides still work); set the node-wide default later with: pve-restic fleecing configure <storage>\n' >&2 ;;
         # Answering this prompt is the confirmation to replace an existing
         # (but ineffective) setting, which the helper otherwise requires --yes for.
         *) if [ "$rc" = 1 ]; then

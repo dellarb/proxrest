@@ -7,10 +7,13 @@
 #   * the install itself never prompts: no debconf question exists and an unattended
 #     reinstall leaves /etc/vzdump.conf exactly as it was
 #   * a VM backup whose effective fleecing settings (node default, or a per-job
-#     override when given) do not enable a storage fails - missing default and
-#     enabled=0 alike - with the instruction to run 'pve-restic fleecing', before
-#     any data is streamed
-#   * a per-job '--fleecing enabled=1,storage=...' succeeds with no node default
+#     override when given) do not enable a storage is refused by Proxmox itself -
+#     missing default and enabled=0 alike, running and stopped VMs - before any
+#     data is streamed; the provider only warns, naming the 'pve-restic fleecing'
+#     instruction and acknowledging per-job overrides, and never rejects
+#   * a per-job '--fleecing enabled=1,storage=...' succeeds with no node default,
+#     for running and stopped VMs; a per-job storage that does not exist is
+#     refused by Proxmox before streaming; a container backup needs no fleecing
 #   * 'pve-restic fleecing configure <storage>' writes the node-wide default;
 #     changing it requires an explicit '--yes', which replaces the line
 # /etc/vzdump.conf is saved first and put back at the end, including on failure.
@@ -92,21 +95,37 @@ pve-restic set-secret "$S" repo < "$RESTIC_PASSWORD_FILE" >/dev/null
 pve-restic set-secret "$S" rest < /etc/pve/priv/storage/restic-rest.rest-pw >/dev/null
 qm status "$VM_SRC" | grep -q running || qm start "$VM_SRC"
 
-# Without effective fleecing a VM backup must refuse, naming the fix, before any data is streamed.
-# Two shapes of the same defect: no fleecing line at all, and a line that does not enable fleecing.
+# Without effective fleecing Proxmox itself must refuse the backup before any data is
+# streamed, while the provider only warns. Two shapes of the same defect: no fleecing
+# line at all, and a line that does not enable fleecing (running VM).
 for shape in absent disabled; do
   if [ "$shape" = disabled ]; then
     printf 'fleecing: enabled=0,storage=%s\n' "$CHOICE" > "$VZDUMP_CONF"
   fi
   vzdump "$VM_SRC" --storage "$S" --mode snapshot > "$ART/backup-refused-$shape.log" 2>&1 \
     && { record "$NAME" FAIL "a VM backup ran with the fleecing setting $shape"; exit 1; }
-  assert_grep 'fleecing is not effectively configured' "$ART/backup-refused-$shape.log" \
-    || { record "$NAME" FAIL "the $shape refusal does not name the missing effective fleecing: $(tail -3 "$ART/backup-refused-$shape.log")"; exit 1; }
+  assert_grep 'cannot setup backup access without fleecing' "$ART/backup-refused-$shape.log" \
+    || { record "$NAME" FAIL "the $shape refusal is not Proxmox's native fleecing refusal: $(tail -5 "$ART/backup-refused-$shape.log")"; exit 1; }
+  assert_grep 'node-wide fleecing default does not enable' "$ART/backup-refused-$shape.log" \
+    || { record "$NAME" FAIL "the $shape log lacks the provider guidance warning: $(tail -5 "$ART/backup-refused-$shape.log")"; exit 1; }
+  assert_grep 'per-job fleecing override is supported' "$ART/backup-refused-$shape.log" \
+    || { record "$NAME" FAIL "the $shape guidance does not acknowledge per-job fleecing overrides"; exit 1; }
   assert_grep 'pve-restic fleecing configure <storage>' "$ART/backup-refused-$shape.log" \
-    || { record "$NAME" FAIL "the $shape refusal does not tell the operator which command to run"; exit 1; }
+    || { record "$NAME" FAIL "the $shape guidance does not tell the operator which command to run"; exit 1; }
   [ -z "$(newest_volid "$S" $VM_SRC)" ] \
     || { record "$NAME" FAIL "the refused ($shape) backup published a recovery point"; exit 1; }
 done
+
+# A per-job fleecing storage that does not exist is likewise refused by Proxmox before
+# anything is streamed (the provider warning is non-blocking and must not mask this).
+: > "$VZDUMP_CONF"
+NOSUCH="nosuch-fleecing-$$"
+vzdump "$VM_SRC" --storage "$S" --mode snapshot --fleecing "enabled=1,storage=$NOSUCH" > "$ART/backup-unavailable.log" 2>&1 \
+  && { record "$NAME" FAIL "a VM backup ran with unavailable fleecing storage $NOSUCH"; exit 1; }
+assert_grep "$NOSUCH" "$ART/backup-unavailable.log" \
+  || { record "$NAME" FAIL "the unavailable-storage refusal does not name $NOSUCH: $(tail -5 "$ART/backup-unavailable.log")"; exit 1; }
+[ -z "$(newest_volid "$S" $VM_SRC)" ] \
+  || { record "$NAME" FAIL "the unavailable-storage backup published a recovery point"; exit 1; }
 
 # A per-job fleecing setting is effective on its own: with no node-wide default a backup naming
 # fleecing storage for this run succeeds (the native Proxmox job-level override).
@@ -115,6 +134,32 @@ vzdump "$VM_SRC" --storage "$S" --mode snapshot --fleecing "enabled=1,storage=$C
   || { record "$NAME" FAIL "a backup with a per-job fleecing setting and no node default failed: $(tail -2 "$ART/backup-job-fleecing.log")"; exit 1; }
 JOB_VOLID=$(newest_volid "$S" $VM_SRC)
 [ -n "$JOB_VOLID" ] || { record "$NAME" FAIL "the per-job fleecing backup published no recovery point"; exit 1; }
+
+# The same native enforcement holds for a stopped VM: refused (publishing nothing) with
+# no effective fleecing, and successful with a valid per-job override.
+qm stop "$VM_SRC" > "$ART/qm-stop.log" 2>&1 \
+  || { record "$NAME" FAIL "could not stop the VM for the stopped-VM cases"; exit 1; }
+BEFORE_STOPPED=$(newest_volid "$S" $VM_SRC)
+vzdump "$VM_SRC" --storage "$S" --mode stop > "$ART/backup-stopped-refused.log" 2>&1 \
+  && { record "$NAME" FAIL "a stopped-VM backup ran without effective fleecing"; exit 1; }
+assert_grep 'cannot setup backup access without fleecing' "$ART/backup-stopped-refused.log" \
+  || { record "$NAME" FAIL "the stopped-VM refusal is not Proxmox's native fleecing refusal: $(tail -5 "$ART/backup-stopped-refused.log")"; exit 1; }
+[ "$(newest_volid "$S" $VM_SRC)" = "$BEFORE_STOPPED" ] \
+  || { record "$NAME" FAIL "the refused stopped-VM backup published a recovery point"; exit 1; }
+vzdump "$VM_SRC" --storage "$S" --mode stop --fleecing "enabled=1,storage=$CHOICE" > "$ART/backup-stopped-job-fleecing.log" 2>&1 \
+  || { record "$NAME" FAIL "a stopped-VM backup with a per-job fleecing setting failed: $(tail -2 "$ART/backup-stopped-job-fleecing.log")"; exit 1; }
+STOPPED_VOLID=$(newest_volid "$S" $VM_SRC)
+[ -n "$STOPPED_VOLID" ] && [ "$STOPPED_VOLID" != "$BEFORE_STOPPED" ] \
+  || { record "$NAME" FAIL "the stopped-VM per-job fleecing backup published no new recovery point"; exit 1; }
+qm start "$VM_SRC" > "$ART/qm-start.log" 2>&1 \
+  || { record "$NAME" FAIL "could not restart the VM after the stopped-VM cases"; exit 1; }
+
+# Containers never use fleecing: with still no node-wide default a container backup succeeds.
+pct status "$CT_SRC" | grep -q running || pct start "$CT_SRC" > "$ART/pct-start.log" 2>&1
+vzdump "$CT_SRC" --storage "$S" --mode snapshot > "$ART/backup-container.log" 2>&1 \
+  || { record "$NAME" FAIL "a container backup with no fleecing setting failed: $(tail -2 "$ART/backup-container.log")"; exit 1; }
+CT_VOLID=$(newest_volid "$S" $CT_SRC)
+[ -n "$CT_VOLID" ] || { record "$NAME" FAIL "the container backup published no recovery point"; exit 1; }
 
 # The CLI writes the node-wide default, and the same backup now succeeds using it.
 pve-restic fleecing configure "$CHOICE" > "$ART/fleecing-configure.log" 2>&1 \
@@ -158,4 +203,4 @@ VOLID=$(newest_volid "$S" $VM_SRC)
 
 restore_config
 CONF_CHANGED=0
-record "$NAME" PASS "the install never prompts and leaves $VZDUMP_CONF untouched; VM backups with no effective fleecing (absent or enabled=0) refuse with the 'pve-restic fleecing configure' instruction and publish nothing; a per-job --fleecing succeeds with no node default; 'pve-restic fleecing configure $CHOICE' writes the default and backups use it; reconfiguring needs --yes and replaces the line with storage=$OTHER ($VOLID)"
+record "$NAME" PASS "the install never prompts and leaves $VZDUMP_CONF untouched; Proxmox natively refuses VM backups with no effective fleecing (absent or enabled=0, running or stopped) and with an unavailable per-job fleecing storage, publishing nothing, while the provider only warns naming 'pve-restic fleecing configure' and per-job overrides; per-job --fleecing succeeds with no node default for running and stopped VMs and a container backup is unaffected; 'pve-restic fleecing configure $CHOICE' writes the default and backups use it; reconfiguring needs --yes and replaces the line with storage=$OTHER ($VOLID, $CT_VOLID)"

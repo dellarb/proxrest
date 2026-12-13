@@ -192,7 +192,9 @@ case 'noninteractive-frontend-honoured-with-a-terminal' => sub {
     like($apt, qr/frontend=noninteractive tty=no/,
         'the package install runs noninteractively with stdin away from the terminal');
     is($calls, "status\n", 'the fleecing setup asks the helper status but never prompts or configures');
-    like($out, qr/fleecing is not configured/, 'the fleecing setup says how to configure it later');
+    like($out, qr/fleecing is not configured node-wide/, 'the fleecing setup says how to configure it later');
+    like($out, qr/per job.*--fleecing enabled=1,storage=/s,
+        'the fleecing setup acknowledges per-job fleecing instead of implying a node-wide default is mandatory');
 };
 
 case 'already-configured-fleecing-reported-not-offered' => sub {

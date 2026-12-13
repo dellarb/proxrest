@@ -32,8 +32,9 @@ usage: pve-restic <command> ...
   export <storage> <new-file> [--include-secrets --yes]   recovery connection details (0600)
   unlock <storage>                  remove STALE restic locks only (never --remove-all)
   fleecing list                     local storages eligible as the VM fleecing area
-  fleecing configure <storage> [--yes]  set the node-wide fleecing storage in /etc/vzdump.conf
-                                    (changing an existing setting requires --yes)
+  fleecing configure <storage> [--yes]  set the node-wide fleecing default in /etc/vzdump.conf
+                                    (optional: per-job fleecing overrides are also supported;
+                                    changing an existing setting requires --yes)
 EOF
     exit 2;
 }

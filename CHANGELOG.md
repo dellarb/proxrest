@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.1.0~beta9
+
+- Simplify fleecing by relying on Proxmox's native enforcement instead of duplicating it in the provider.
+  Proxmox already merges the node-wide default in `/etc/vzdump.conf` with any per-job override (the job's
+  **Fleecing Storage**, or `--fleecing`) and refuses an external VM backup before any data is streamed when
+  the effective settings do not enable a fleecing storage, so the provider's `require_fleecing()` guard, its
+  effective-settings parser and the speculative fourth `backup_init` argument are gone and `backup_init` is
+  back to its native signature. What remains is a non-blocking warning when the node-wide default alone does
+  not enable fleecing — read with PVE's own parser (`PVE::VZDump::read_vzdump_defaults`) — which acknowledges
+  that per-job overrides are supported and may still apply. Installer and CLI messages no longer imply a
+  node-wide default is mandatory. The improved installer, its unattended behaviour and APT lock handling,
+  and the `pve-restic fleecing list|configure` commands are unchanged. `0.1.0~beta9` supersedes the
+  unpublished `0.1.0~beta8` candidate, whose provider guard this removes.
+
 ## 0.1.0~beta8
 
 - Stop asking the fleecing question inside the package installation. The `postinst` asked it as a debconf
@@ -12,17 +26,16 @@
   any later time. `install.sh` honours `DEBIAN_FRONTEND=noninteractive` throughout — package install and
   fleecing question alike, even when a terminal exists — reports an already-effective fleecing setting
   instead of mistaking it for "no eligible storage", and refuses a latest-published package that predates
-  the installer rather than installing a mismatched pair (the matching `0.1.0~beta8` package must be
+  the installer rather than installing a mismatched pair (the matching `0.1.0~beta9` package must be
   published before the updated quick-install flow is exposed).
-- A VM backup whose effective fleecing settings do not enable a storage now fails before any data is
-  streamed and names the commands that fix it, instead of running without the staging area this provider
-  relies on. The check validates the effective settings — fleecing enabled with a storage named — rather
-  than the mere existence of a `fleecing:` line, so `enabled=0` no longer passes; it reads the configured
-  file rather than recording that the installer ran, so a default set by hand or through Proxmox satisfies
-  it; and a per-job fleecing setting (the job's **Fleecing Storage**, or `--fleecing` on the CLI) is
-  honoured with no node-wide default, since Proxmox enforces the effective settings itself and the
-  provider, which `backup_init` does not inform about job options, warns early instead of rejecting.
-  Container backups are unaffected, since fleecing is a QEMU feature.
+- A VM backup whose effective fleecing settings do not enable a storage fails before any data is streamed:
+  Proxmox enforces the effective settings itself (the node-wide default in `/etc/vzdump.conf`, set by hand
+  or through Proxmox just as well as by `pve-restic fleecing configure`, replaced wholesale by a per-job
+  fleecing setting — the job's **Fleecing Storage**, or `--fleecing` on the CLI — when one is given), and
+  the provider, which `backup_init` does not inform about job options, warns early with the commands that
+  set a node-wide default and never rejects. Container backups are unaffected, since fleecing is a QEMU
+  feature. (The provider-side guard this section described for `0.1.0~beta8` was removed again in
+  `0.1.0~beta9` above, before `beta8` was published.)
 - `pve-restic fleecing configure` can now change an existing node-wide default: without `--yes` it refuses
   and leaves `/etc/vzdump.conf` untouched, with `--yes` it replaces the fleecing line. `fleecing list`
   always shows the eligible storages, configured or not.
