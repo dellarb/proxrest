@@ -68,12 +68,16 @@ PERL
     # reads the whole listing.
     dpkg-deb -c "$package" | grep 'usr/lib/proxrest/fleecing' >/dev/null ||
         die 'The latest published package does not match this installer (it has no fleecing helper). The matching release has not been published yet; try again later.'
-    # The interactive setup action is part of the pair too: a package whose
-    # helper cannot run the picker below must not be installed under this
-    # installer, or the offer after APT would fail on the node's terminal.
+    # The fleecing setup action is part of the pair too: a package whose helper
+    # cannot run it would leave the node with no node-wide default.
     dpkg-deb -x "$package" extracted
     grep "action eq 'setup'" extracted/usr/lib/proxrest/fleecing >/dev/null ||
-        die 'The latest published package does not match this installer (its fleecing helper has no interactive setup). The matching release has not been published yet; try again later.'
+        die 'The latest published package does not match this installer (its fleecing helper has no setup action). The matching release has not been published yet; try again later.'
+    # The job repair is part of the pair too: a package whose helper cannot audit
+    # backup jobs would leave every job saved in the Proxmox UI with fleecing
+    # disabled, which Proxmox refuses for its VMs.
+    grep "action eq 'jobs'" extracted/usr/lib/proxrest/fleecing >/dev/null ||
+        die 'The latest published package does not match this installer (its fleecing helper cannot repair backup jobs). The matching release has not been published yet; try again later.'
     # The post-APT check on Proxmox's storage registry is part of the pair too: a
     # helper that cannot answer it would leave the install unverified.
     grep 'storage-types' extracted/usr/lib/proxrest/fleecing >/dev/null ||
@@ -85,7 +89,7 @@ PERL
     apt_get update </dev/null
     # The package install itself never prompts: it always runs noninteractively
     # with stdin away from any terminal, so no dialog can hold the frontend
-    # lock. Fleecing is offered only afterwards, in fleecing_setup below.
+    # lock. Fleecing is configured only afterwards, in fleecing_setup below.
     DEBIAN_FRONTEND=noninteractive apt_get install -y "./$package" </dev/null
 
     verify_plugin
@@ -123,47 +127,33 @@ fleecing_setup() {
     # Test seam (unit tests stub the helper); installed path by default.
     helper=${PROXREST_FLEECING_HELPER:-/usr/lib/proxrest/fleecing}
     configured=
-    ineffective=
+    jobs_report=
     if [ -x "$helper" ]; then
+        # Never a question, and never skipped when there is no terminal: Proxmox's own
+        # backup-job dialog writes its own fleecing override on every save, so the
+        # node-wide default is the only setting that reaches a manual backup - and the
+        # one a job inherits once its own override is cleared below. An effective setting
+        # is kept unchanged; an ineffective or missing one is set to the eligible local
+        # storage with the most free space.
+        "$helper" setup || true
         rc=0
-        existing=$("$helper" status 2>/dev/null) || rc=$?
-        case "$rc" in
-            0) configured=$existing ;;
-            1) ineffective=$existing ;;
-        esac
-        # Offer the fleecing choice only now, after the APT transaction has
-        # completed and no dpkg lock is held (the package's maintainer scripts
-        # never prompt), and only interactively: an unattended install
-        # (DEBIAN_FRONTEND=noninteractive) or one with no terminal never
-        # prompts. An existing effective setting is preserved without a
-        # prompt. The helper owns the picker itself (the same one
-        # `proxrest fleecing setup` replays in a terminal); stdin is put on
-        # the terminal because when this installer is piped to sh, its own
-        # stdin is the script, not the operator.
-        if [ -z "$configured" ] && [ "${DEBIAN_FRONTEND:-}" != noninteractive ] && ( : </dev/tty ) 2>/dev/null; then
-            "$helper" setup </dev/tty || true
-            rc=0
-            existing=$("$helper" status 2>/dev/null) || rc=$?
-            case "$rc" in
-                0) configured=$existing; ineffective= ;;
-                1) ineffective=$existing ;;
-            esac
-        fi
+        configured=$("$helper" status 2>/dev/null) || rc=$?
+        [ "$rc" = 0 ] || configured=
+        # A job saved in the Proxmox UI pins fleecing off ('fleecing: 0'), which Proxmox
+        # refuses for every VM in it. Clear that override so the node-wide default applies.
+        # A systemd timer in the package re-runs this same repair, so a later save heals
+        # itself instead of silently breaking the job.
+        jobs_report=$("$helper" jobs --fix 2>&1) || true
     fi
 
     printf '\nproxrest installed successfully.\n'
     if [ -n "$configured" ]; then
         printf 'Node-wide fleecing is configured: %s\n' "$configured"
     else
-        if [ -n "$ineffective" ]; then
-            printf 'The existing fleecing setting is not effective (%s).\n' "$ineffective"
-        fi
-        printf 'Node-wide fleecing is not configured, so manual VM backups will fail without it.\n'
-        printf 'Run in a terminal to choose interactively: proxrest fleecing setup\n'
-        configure_cmd='proxrest fleecing configure <storage>'
-        [ -z "$ineffective" ] || configure_cmd="$configure_cmd --yes"
-        printf 'Or configure a storage directly: %s\n' "$configure_cmd"
+        printf 'Node-wide fleecing is not configured, so VM backups fail until it is.\n'
+        printf 'List the eligible local storages with: proxrest fleecing list\n'
     fi
+    [ -z "$jobs_report" ] || printf '%s\n' "$jobs_report"
     printf 'Fleecing is temporary local storage required for VM backups; a node-wide default also affects other VM backup destinations unless a job overrides it.\n'
     printf 'Next step: Datacenter → Storage → Add → Restic to add a repository.\n'
 }

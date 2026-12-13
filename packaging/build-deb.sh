@@ -30,11 +30,18 @@ umask 022
 OUT="${OUT:-build}"
 ROOT="$OUT/pkgroot"
 rm -rf "$ROOT"; mkdir -p "$ROOT/DEBIAN" "$ROOT/usr/share/perl5/PVE/Storage/Custom/ResticPlugin" \
-  "$ROOT/usr/sbin" "$ROOT/usr/lib/proxrest" "$ROOT/usr/share/doc/proxrest/docs" "$ROOT/var/cache/proxrest"
+  "$ROOT/usr/sbin" "$ROOT/usr/lib/proxrest" "$ROOT/usr/share/doc/proxrest/docs" "$ROOT/var/cache/proxrest" \
+  "$ROOT/lib/systemd/system"
 install -m 0644 src/PVE/Storage/Custom/ResticPlugin.pm "$ROOT/usr/share/perl5/PVE/Storage/Custom/"
 install -m 0644 src/PVE/Storage/Custom/ResticPlugin/*.pm "$ROOT/usr/share/perl5/PVE/Storage/Custom/ResticPlugin/"
 install -m 0755 src/bin/proxrest "$ROOT/usr/sbin/proxrest"
 install -m 0755 packaging/fleecing "$ROOT/usr/lib/proxrest/fleecing"
+# The periodic job repair: Proxmox's own backup-job dialog writes a per-job
+# fleecing override on every save, and a restic job with fleecing disabled can
+# never back up a VM, so the setting is repaired after the fact instead of
+# asking the operator to tick a checkbox they are never told about.
+install -m 0644 packaging/proxrest-jobs-repair.service packaging/proxrest-jobs-repair.timer \
+  "$ROOT/lib/systemd/system/"
 # DEP-5 copyright: our licence plus a pointer to the runtime dependencies, which are not bundled here.
 COPYRIGHT="$ROOT/usr/share/doc/proxrest/copyright"
 cat > "$COPYRIGHT" <<'COPY'
@@ -85,23 +92,40 @@ cat > "$ROOT/DEBIAN/postinst" <<'PI'
 set -e
 # Never prompt here: a dialog inside the dpkg transaction holds lock-frontend and
 # can wedge every later apt run on the node if its terminal disappears. Fleecing is
-# chosen afterwards in a terminal (proxrest fleecing). That node-wide default
-# is optional - per-job fleecing overrides work too - and Proxmox itself refuses
-# a VM backup whose effective fleecing settings enable no storage.
+# decided afterwards, by install.sh or `proxrest fleecing setup`, neither of which
+# asks a question; Proxmox itself refuses a VM backup whose effective fleecing
+# settings enable no storage.
 if [ "$1" = configure ]; then
   for s in pvedaemon pveproxy pvestatd pvescheduler; do
     systemctl try-reload-or-restart "$s.service" >/dev/null 2>&1 || true
   done
+  # A backup job saved in the Proxmox UI pins fleecing off, which Proxmox refuses for
+  # its VMs; this timer re-runs the repair, so such a job heals itself instead of
+  # failing its next schedule. Best effort: no systemd is not an install failure.
+  systemctl daemon-reload >/dev/null 2>&1 || true
+  systemctl enable proxrest-jobs-repair.timer >/dev/null 2>&1 || true
+  systemctl start proxrest-jobs-repair.timer >/dev/null 2>&1 || true
 fi
 PI
+cat > "$ROOT/DEBIAN/prerm" <<'PR'
+#!/bin/sh
+set -e
+if [ "$1" = remove ]; then
+  systemctl stop proxrest-jobs-repair.timer >/dev/null 2>&1 || true
+  systemctl disable proxrest-jobs-repair.timer >/dev/null 2>&1 || true
+fi
+PR
 cat > "$ROOT/DEBIAN/postrm" <<'PR'
 #!/bin/sh
 set -e
 # Repository data and /etc/pve storage definitions/secrets are never touched.
+if [ "$1" = purge ]; then
+  systemctl daemon-reload >/dev/null 2>&1 || true
+fi
 for s in pvedaemon pveproxy pvestatd pvescheduler; do
   systemctl try-reload-or-restart "$s.service" >/dev/null 2>&1 || true
 done
 PR
-chmod 0755 "$ROOT/DEBIAN/postinst" "$ROOT/DEBIAN/postrm"
+chmod 0755 "$ROOT/DEBIAN/postinst" "$ROOT/DEBIAN/prerm" "$ROOT/DEBIAN/postrm"
 dpkg-deb --root-owner-group -Zxz --build "$ROOT" "$OUT/proxrest_${VERSION}_all.deb" >/dev/null
 sha256sum "$OUT/proxrest_${VERSION}_all.deb"

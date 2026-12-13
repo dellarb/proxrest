@@ -1,13 +1,38 @@
 # Changelog
 
-## Unreleased
+## 0.1.0~beta15
 
+- Configure the node-wide fleecing default during installation without asking, and in unattended installs
+  too. `install.sh` used to offer a picker only on a terminal, so a noninteractive install ended with no
+  fleecing setting at all, and every manual VM **Backup now** was then refused by Proxmox. The helper's
+  `setup` action (what the installer runs, and what `proxrest fleecing setup` replays) now decides instead of
+  asking: it keeps an existing effective setting and otherwise sets the eligible local storage with the most
+  free space, stating its free space and that a node-wide default also affects other destinations unless a
+  job overrides it. The interactive menu and its skip option are gone; an explicit choice is still available
+  as `proxrest fleecing configure <storage> [--yes]`.
+- Repair backup jobs that disable fleecing, and keep repairing them. Proxmox's own backup-job dialog shows a
+  **Fleecing** checkbox that starts unticked and is submitted on every save (pve-manager's
+  `BackupAdvancedOptions.js`, `value: 0`), so a job created *or edited* in the UI carries `fleecing: 0`.
+  `PVE::VZDump` merges `/etc/vzdump.conf` only for keys the job leaves undefined, so that override beats the
+  node-wide default, and Proxmox's `archive_external` then dies with `cannot setup backup access without
+  fleecing` before the provider is asked for anything: such a job can never back up a VM, which is why
+  scheduled VM backups failed while manual ones worked. New `proxrest fleecing jobs [--fix]` reads
+  `/etc/pve/jobs.cfg`, reports (exit 1) every vzdump job on a restic storage whose fleecing override is
+  ineffective, and with `--fix` **clears that override** so the job inherits the node-wide default
+  (clearing, not pinning, so a later change to the default still reaches it). The installer runs the repair
+  after APT, and the package now ships `proxrest-jobs-repair.timer` (enabled on install, every five minutes) so
+  a later save in the UI heals itself instead of silently breaking the schedule. The edit deletes one property
+  line inside a vzdump stanza under Proxmox's own `cfs_lock_file('jobs.cfg')` and never reserialises a stanza,
+  so unknown job types and properties pass through byte for byte; jobs on other storages (PBS, dir) keep their
+  own fleecing choice, since there disabling it is legitimate. No repository, storage or credential changes.
+- Bump to `0.1.0~beta15`; the package now also refuses to be paired with an installer that cannot repair jobs,
+  and vice versa: `install.sh` requires the helper's `jobs` action before it installs a published package.
 - Trim the README back to a one-line install again, dropping the fleecing Limitation and the
   Advanced → Fleecing section that crept back in with the restored installer picker. The installer
-  still verifies the plugin registered and offers fleecing at runtime, printing the commands to replay
-  or set it, and the provider's warning still names them; the README no longer restates Proxmox's own
-  fleecing enforcement. The unprivileged-container limitation stays, since ProxRest itself refuses
-  those. Documentation only.
+  verifies the plugin registered and now decides fleecing at runtime, printing the commands to list or set it,
+  and the provider's warning still names them; the README no longer restates Proxmox's own fleecing
+  enforcement. The unprivileged-container limitation stays, since ProxRest itself refuses those.
+  Documentation only.
 
 ## 0.1.0~beta14
 

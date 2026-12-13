@@ -1,8 +1,10 @@
 #!/usr/bin/perl
 # The fleecing helper (packaging/fleecing): status reports the existing setting
-# distinctly, list always shows the choices, and configure sets or - only with
-# an explicit --yes - replaces the node-wide default in /etc/vzdump.conf.
-# Runs off-host against stub PVE modules and a fixture config file.
+# distinctly, list always shows the choices, configure sets or - only with an
+# explicit --yes - replaces the node-wide default in /etc/vzdump.conf, setup
+# decides that default without asking, and jobs reports or clears the per-job
+# fleecing overrides Proxmox can only refuse. Runs off-host against stub PVE
+# modules and fixture config files.
 use strict;
 use warnings;
 use File::Temp qw(tempdir);
@@ -35,7 +37,7 @@ sub slurp {
 # A minimal PVE::Storage/PVE::Tools stand-in: two eligible storages
 # (local-lvm, and a sparse zpool) and one ineligible (a thick dir).
 sub fixture {
-    my ($conf) = @_;
+    my ($conf, $jobs) = @_;
     my $dir = tempdir(CLEANUP => 1);
     mkdir "$dir/PVE" or die $!;
     mkdir "$dir/PVE/Storage" or die $!;
@@ -72,6 +74,8 @@ sub config {
         'local-lvm' => { type => 'lvmthin' },
         'tank'      => { type => 'zfspool', sparse => 1 },
         'thick'     => { type => 'dir', preallocation => 'full' },
+        'resticrepo' => { type => 'restic' },
+        'pbs'        => { type => 'pbs' },
     } };
 }
 sub storage_info {
@@ -148,18 +152,15 @@ sub file_set_contents {
 PM
     my $conf_path = "$dir/vzdump.conf";
     write_file($conf_path, $conf) if defined $conf;
-    return ($dir, $conf_path);
+    # /etc/pve/jobs.cfg stands in for the node's backup jobs (PROXREST_JOBS_CONF).
+    my $jobs_path = "$dir/jobs.cfg";
+    write_file($jobs_path, $jobs) if defined $jobs;
+    return ($dir, $conf_path, $jobs_path);
 }
 
 sub run_helper {
     my ($dir, $conf_path, @args) = @_;
     return run_helper_stdin($dir, $conf_path, undef, @args);
-}
-
-# As run_helper, with the child's stdin fed $input (the setup picker's answer).
-sub run_helper_input {
-    my ($dir, $conf_path, $input, @args) = @_;
-    return run_helper_stdin($dir, $conf_path, $input, @args);
 }
 
 sub run_helper_stdin {
@@ -174,6 +175,7 @@ sub run_helper_stdin {
         open STDERR, '>&', \*STDOUT;
         open STDIN, '<', "$dir/input" or exit 127 if defined $input;
         $ENV{PROXREST_VZDUMP_CONF} = $conf_path;
+        $ENV{PROXREST_JOBS_CONF} = "$dir/jobs.cfg";
         $ENV{PERL5LIB} = $dir;
         exec('perl', "-I$dir", $HELPER, @args);
         exit 127;
@@ -279,96 +281,158 @@ case 'configure-rejects-ineligible-storage' => sub {
     isnt($rc, 0, 'an unknown storage is refused');
 };
 
-# `setup` is the interactive picker shared by the installer (after APT) and
-# `proxrest fleecing setup`: it reads one answer from stdin, prompts on
-# stderr, and writes through the same configure path.
-case 'setup-lists-eligible-storages-with-free-space-and-writes-the-pick' => sub {
+# `setup` decides the node-wide default from what the node actually offers and never
+# asks a question. It must not: Proxmox's own backup-job dialog writes a per-job
+# fleecing override on every save, so this is the only setting that reaches a manual
+# backup, and a prompt would leave unattended installs with no default at all.
+case 'setup-chooses-the-largest-free-eligible-storage-without-asking' => sub {
     my ($dir, $conf) = fixture("bwlimit: 10240\n");
-    my ($rc, $out) = run_helper_input($dir, $conf, "2\n", 'setup');
-    is($rc, 0, 'setup succeeds') or note_t($out);
+    my ($rc, $out) = run_helper($dir, $conf, 'setup');
+    is($rc, 0, 'setup succeeds without any input') or note_t($out);
     like($out, qr/temporary local storage Proxmox requires for VM backups/, 'setup explains what fleecing is');
     like($out, qr/also applies to other VM backup destinations unless a job overrides it/,
         'setup explains that a node-wide default affects other destinations unless overridden');
-    like($out, qr{^   \(1\)  local-lvm \(20\.0 GiB free\)$}m, "setup lists local-lvm as option 1 with its free space");
-    like($out, qr{^   \(2\)  tank \(5\.0 GiB free\)$}m, "setup lists tank as option 2 with its free space");
-    like($out, qr{^   \(0\)  skip for now$}m, 'setup offers 0 to skip');
-    unlike($out, qr/thick/, 'setup does not offer the ineligible storage');
-    like($out, qr/now configured node-wide: fleecing: enabled=1,storage=tank/, 'setup reports the chosen storage');
-    is(slurp($conf), "bwlimit: 10240\nfleecing: enabled=1,storage=tank\n", 'the pick is written as the node-wide default');
+    like($out, qr/node-wide: fleecing: enabled=1,storage=local-lvm/, 'the largest free eligible storage is configured');
+    like($out, qr/local-lvm \(20\.0 GiB free\): the eligible local storage with the most free space/,
+        'the choice states the free space it was made on');
+    unlike($out, qr/Choose the storage|Storage id|\[Y\/n\]|skip for now/, 'nothing is asked');
+    is(slurp($conf), "bwlimit: 10240\nfleecing: enabled=1,storage=local-lvm\n",
+        'the default is appended after the existing keys');
 };
 
-case 'setup-skipping-leaves-the-config-and-names-the-interactive-command' => sub {
-    my $before = "bwlimit: 10240\n";
+case 'setup-leaves-an-effective-setting-alone' => sub {
+    my $before = "fleecing: enabled=1,storage=tank\n";
     my ($dir, $conf) = fixture($before);
-    my ($rc, $out) = run_helper_input($dir, $conf, "-\n", 'setup');
-    is($rc, 0, 'skipping with - succeeds');
-    is(slurp($conf), $before, 'the config is untouched when skipped');
-    like($out, qr/manual VM backups will fail without a node-wide fleecing default/,
-        'skipping warns that manual VM backups will fail without a node-wide default');
-    like($out, qr/Run in a terminal to choose interactively: proxrest fleecing setup/,
-        'skipping names the command that brings the picker back in a terminal');
-
-    ($rc, $out) = run_helper_input($dir, $conf, "\n", 'setup');
-    is($rc, 0, 'skipping with an empty answer succeeds when several storages are eligible');
-    is(slurp($conf), $before, 'the config is still untouched');
-};
-
-case 'setup-preserves-an-effective-setting-without-prompting' => sub {
-    my $before = "fleecing: enabled=1,storage=local-lvm\n";
-    my ($dir, $conf) = fixture($before);
-    my ($rc, $out) = run_helper_input($dir, $conf, "tank\n", 'setup');
+    my ($rc, $out) = run_helper($dir, $conf, 'setup');
     is($rc, 0, 'setup succeeds on an already configured node');
-    like($out, qr/already configured node-wide: fleecing: enabled=1,storage=local-lvm/,
-        'the existing effective setting is reported');
-    unlike($out, qr/Choose the storage|Storage id/, 'no prompt is shown');
-    is(slurp($conf), $before, 'the existing setting is preserved, never silently modified');
+    like($out, qr/already configured: fleecing: enabled=1,storage=tank/, 'the existing effective setting is reported');
+    unlike($out, qr/Choose the storage|Storage id|most free space/, 'nothing is asked and nothing is re-chosen');
+    is(slurp($conf), $before, 'an effective setting is never silently modified');
 };
 
-case 'setup-replaces-an-ineffective-setting-only-after-a-pick' => sub {
-    my $before = "fleecing: enabled=0,storage=local-lvm\n";
-    my ($dir, $conf) = fixture($before);
-    my ($rc, $out) = run_helper_input($dir, $conf, "-\n", 'setup');
-    is($rc, 0, 'skipping succeeds');
-    like($out, qr/existing fleecing setting does not enable a storage/, 'the ineffective setting is named');
-    is(slurp($conf), $before, 'skipping leaves the ineffective setting untouched');
-
-    ($dir, $conf) = fixture($before);
-    ($rc, $out) = run_helper_input($dir, $conf, "tank\n", 'setup');
-    is($rc, 0, 'picking a storage succeeds') or note_t($out);
-    is(slurp($conf), "fleecing: enabled=1,storage=tank\n",
-        'answering the prompt replaces the ineffective line (the pick is the confirmation)');
+case 'setup-replaces-an-ineffective-setting' => sub {
+    my ($dir, $conf) = fixture("fleecing: enabled=0,storage=tank\n");
+    my ($rc, $out) = run_helper($dir, $conf, 'setup');
+    is($rc, 0, 'setup succeeds') or note_t($out);
+    like($out, qr/does not enable a storage \(fleecing: enabled=0,storage=tank\)/, 'the ineffective setting is named');
+    is(slurp($conf), "fleecing: enabled=1,storage=local-lvm\n",
+        'it is replaced with the eligible local storage with the most free space');
 };
 
-case 'setup-single-eligible-storage-is-the-recommended-default-needing-confirmation' => sub {
+case 'setup-single-eligible-storage-is-chosen-without-confirmation' => sub {
     local $ENV{FAKE_SINGLE_STORAGE} = 1;
     my ($dir, $conf) = fixture('');
-    my ($rc, $out) = run_helper_input($dir, $conf, "\n", 'setup');
-    is($rc, 0, 'confirming the single storage succeeds') or note_t($out);
-    like($out, qr/Only one local storage is eligible for fleecing: local-lvm \(20\.0 GiB free\)/,
-        'the single eligible storage is named with its free space');
-    like($out, qr/recommended default/, 'it is offered as the recommended default');
-    like($out, qr/Use local-lvm as the node-wide fleecing default\? \[Y\/n\]/,
-        'using it takes an explicit confirmation');
-    is(slurp($conf), "fleecing: enabled=1,storage=local-lvm\n", 'confirming writes it as the default');
-
-    ($dir, $conf) = fixture('');
-    ($rc, $out) = run_helper_input($dir, $conf, "n\n", 'setup');
-    is($rc, 0, 'declining succeeds');
-    is(slurp($conf), '', 'declining leaves the config untouched');
-    like($out, qr/proxrest fleecing setup/, 'declining names the command that brings the picker back');
-
-    ($dir, $conf) = fixture('');
-    ($rc, $out) = run_helper_input($dir, $conf, "y\n", 'setup');
-    is($rc, 0, 'answering y confirms too') or note_t($out);
-    is(slurp($conf), "fleecing: enabled=1,storage=local-lvm\n", 'y writes the single storage as the default');
+    my ($rc, $out) = run_helper($dir, $conf, 'setup');
+    is($rc, 0, 'setup succeeds') or note_t($out);
+    like($out, qr/node-wide: fleecing: enabled=1,storage=local-lvm/, 'the single eligible storage is configured');
+    unlike($out, qr/\[Y\/n\]|confirm/i, 'no confirmation is asked for');
+    is(slurp($conf), "fleecing: enabled=1,storage=local-lvm\n", 'the single storage is written as the default');
 };
 
 case 'setup-with-no-eligible-storage-says-so' => sub {
     local $ENV{FAKE_NO_ELIGIBLE} = 1;
     my ($dir, $conf) = fixture('');
-    my ($rc, $out) = run_helper_input($dir, $conf, "\n", 'setup');
+    my ($rc, $out) = run_helper($dir, $conf, 'setup');
     isnt($rc, 0, 'setup fails when nothing is eligible');
     like($out, qr/No local storage is eligible for fleecing/, 'the reason is stated');
-    like($out, qr/proxrest fleecing setup/, 'the interactive command is named for when one exists');
+    like($out, qr/proxrest fleecing list/, 'the command that lists the choices is named');
     is(slurp($conf), '', 'the config is untouched');
+};
+
+# Proxmox's backup-job dialog submits its Fleecing checkbox on every save, so a job
+# created or edited there carries 'fleecing: 0'. Proxmox refuses such a job's VM
+# backups in archive_external before the provider is asked for anything, which means
+# the job can never work - the audit reports exactly those, on restic storages only
+# (a PBS or dir job may disable fleecing deliberately).
+my $JOBS_FIXTURE = <<'CFG';
+vzdump: backup-blocked
+	schedule sun 03:00
+	storage resticrepo
+	mode snapshot
+	fleecing 0
+
+vzdump: backup-inherits
+	schedule mon 03:00
+	storage resticrepo
+	mode snapshot
+
+vzdump: backup-effective
+	schedule tue 03:00
+	storage resticrepo
+	fleecing enabled=1,storage=local-lvm
+
+vzdump: backup-pbs-disabled
+	schedule wed 03:00
+	storage pbs
+	fleecing 0
+
+run: some-other-job
+	schedule thu 03:00
+CFG
+
+# The fixture's only repair: the first 'fleecing 0' belongs to the blocked restic job.
+sub after_repair {
+    my ($raw) = @_;
+    $raw =~ s/\tfleecing 0\n//;
+    return $raw;
+}
+
+case 'jobs-reports-only-the-restic-jobs-that-disable-fleecing' => sub {
+    my ($dir, $conf, $jobs) = fixture("fleecing: enabled=1,storage=local-lvm\n", $JOBS_FIXTURE);
+    my ($rc, $out) = run_helper($dir, $conf, 'jobs');
+    is($rc, 1, 'a job that can never back up a VM makes the audit exit 1');
+    like($out, qr/^backup-blocked \(storage resticrepo\): fleecing 0/m,
+        'the blocked job is named with its storage and its setting');
+    unlike($out, qr/backup-inherits|backup-effective|backup-pbs-disabled|some-other-job/,
+        'inheriting jobs, jobs with an effective override and non-restic jobs are not reported');
+    like($out, qr/proxrest fleecing jobs --fix/, 'the repair command is named');
+    is(slurp($jobs), $JOBS_FIXTURE, 'the report changes nothing');
+};
+
+case 'jobs-fix-clears-only-the-blocked-restic-override' => sub {
+    my ($dir, $conf, $jobs) = fixture("fleecing: enabled=1,storage=local-lvm\n", $JOBS_FIXTURE);
+    my ($rc, $out) = run_helper($dir, $conf, 'jobs', '--fix');
+    is($rc, 0, 'the repair succeeds') or note_t($out);
+    like($out, qr/Cleared the fleecing override on 1 backup job\(s\): backup-blocked/, 'the repaired job is named');
+    my $after = slurp($jobs);
+    is($after, after_repair($JOBS_FIXTURE),
+        'only the blocked job loses its override; every other stanza stays byte for byte');
+    like($after, qr/^\s*fleecing 0$/m, 'the non-restic job keeps its own fleecing choice');
+
+    my ($rc2, $out2) = run_helper($dir, $conf, 'jobs', '--fix');
+    is($rc2, 0, 'a second repair succeeds');
+    like($out2, qr/No backup job disables fleecing/, 'a second repair has nothing left to do');
+    is(slurp($jobs), $after, 'the second repair writes nothing');
+};
+
+case 'jobs-fix-establishes-the-node-default-first-when-there-is-none' => sub {
+    my ($dir, $conf, $jobs) = fixture("bwlimit: 10240\n", $JOBS_FIXTURE);
+    my ($rc, $out) = run_helper($dir, $conf, 'jobs', '--fix');
+    is($rc, 0, 'the repair succeeds') or note_t($out);
+    is(slurp($conf), "bwlimit: 10240\nfleecing: enabled=1,storage=local-lvm\n",
+        'clearing an override is only done once there is a default for the job to inherit');
+    is(slurp($jobs), after_repair($JOBS_FIXTURE), 'and the blocked override is cleared');
+};
+
+case 'jobs-fix-with-no-eligible-storage-changes-nothing' => sub {
+    local $ENV{FAKE_NO_ELIGIBLE} = 1;
+    my ($dir, $conf, $jobs) = fixture('', $JOBS_FIXTURE);
+    my ($rc, $out) = run_helper($dir, $conf, 'jobs', '--fix');
+    isnt($rc, 0, 'the repair fails when no storage is eligible for fleecing');
+    like($out, qr/No local storage is eligible for fleecing/, 'the reason is stated');
+    is(slurp($jobs), $JOBS_FIXTURE, 'no job is touched: there would be nothing for it to inherit');
+    is(slurp($conf), '', 'no default is invented');
+};
+
+case 'jobs-is-quiet-on-a-node-without-blocked-jobs' => sub {
+    my ($dir, $conf) = fixture("fleecing: enabled=1,storage=local-lvm\n");
+    my ($rc, $out) = run_helper($dir, $conf, 'jobs');
+    is($rc, 0, 'no jobs file at all: nothing to report');
+    like($out, qr/No backup job disables fleecing/, 'the audit says so');
+
+    my ($dir2, $conf2, $jobs2) = fixture("fleecing: enabled=1,storage=local-lvm\n",
+        "vzdump: backup-ok\n\tschedule mon 03:00\n\tstorage resticrepo\n\tfleecing enabled=1,storage=local-lvm\n");
+    ($rc, $out) = run_helper($dir2, $conf2, 'jobs');
+    is($rc, 0, 'jobs that already enable fleecing are not a finding');
+    is(slurp($jobs2), slurp($jobs2), 'the audit changes nothing');
 };

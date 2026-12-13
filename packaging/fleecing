@@ -11,12 +11,14 @@ use PVE::Tools;
 # would silently make every setting look ineffective.
 use PVE::VZDump::Common;
 
-# Test seam: unit tests point this at a fixture instead of the node's real config.
+# Test seams: unit tests point these at fixtures instead of the node's real files.
 my $path = $ENV{PROXREST_VZDUMP_CONF} // '/etc/vzdump.conf';
+my $jobs_path = $ENV{PROXREST_JOBS_CONF} // '/etc/pve/jobs.cfg';
+my $real_jobs_path = '/etc/pve/jobs.cfg';
 my $action = shift @ARGV // '';
-die "Expected list, configure, setup, status or storage-types\n"
+die "Expected list, configure, setup, status, jobs or storage-types\n"
     unless $action eq 'list' || $action eq 'configure' || $action eq 'setup' || $action eq 'status'
-        || $action eq 'storage-types';
+        || $action eq 'jobs' || $action eq 'storage-types';
 
 sub read_config {
     return -e $path ? PVE::Tools::file_get_contents($path) : '';
@@ -25,9 +27,7 @@ sub read_config {
 # Effectiveness is judged with PVE's own backup-fleecing parser, not a second
 # one here: it applies the format's defaults and verification (enabled needs a
 # storage), so a line it rejects - or one that does not enable a named
-# storage - is present-but-ineffective. This only reports the node-wide
-# default for the installer; backup enforcement is Proxmox's (a per-job
-# fleecing override is equally effective at backup time).
+# storage - is present-but-ineffective.
 sub fleecing_effective {
     my ($value) = @_;
     my $s = eval { PVE::JSONSchema::parse_property_string('backup-fleecing', $value) };
@@ -79,6 +79,19 @@ sub eligible_storages {
     return (\@eligible, $status);
 }
 
+# The restic storages this node has defined. Only those matter for the job audit:
+# fleecing is mandatory for Proxmox's external-provider VM backup path, so a
+# restic job with fleecing disabled can never back up a VM, while the same
+# setting on a PBS or dir job is a legitimate operator choice.
+sub restic_storages {
+    my $cfg = PVE::Storage::config();
+    return {
+        map { $_ => 1 }
+            grep { defined $cfg->{ids}->{$_} && ($cfg->{ids}->{$_}->{type} // '') eq 'restic' }
+            keys %{ $cfg->{ids} // {} },
+    };
+}
+
 sub write_configure {
     my ($id, $yes, $eligible) = @_;
     die "Storage '$id' is no longer eligible for fleecing\n" unless grep { $_ eq $id } @$eligible;
@@ -113,22 +126,164 @@ sub write_configure {
     print "VM backup fleecing is now configured node-wide: $newline\n";
 }
 
-# Skipping leaves the node-wide default unset: Proxmox then refuses a manual VM
-# backup ("cannot setup backup access without fleecing") unless the job itself
-# carries a per-job fleecing override. Name the interactive command that
-# brings this picker back in a terminal (SSH) at any later time.
-sub skip_setup {
-    print STDERR "Skipped: node-wide fleecing left unset, so manual VM backups will fail without a node-wide fleecing default"
-        . " (a per-job fleecing override can still make a backup effective).\n";
-    print STDERR "Run in a terminal to choose interactively: proxrest fleecing setup\n";
+# Fleecing exists to absorb a guest's writes while its disks are being read, so
+# free space is what makes a storage a good fleecing area: the largest free
+# eligible local storage wins, and the storage id breaks ties deterministically.
+sub best_eligible {
+    my ($eligible, $status) = @_;
+    my @sorted = sort {
+        ($status->{$b}->{avail} <=> $status->{$a}->{avail}) || ($a cmp $b)
+    } @$eligible;
+    return $sorted[0];
 }
 
-sub read_answer {
-    my $answer = <STDIN>;
-    return '-' if !defined $answer;
-    $answer =~ s/^\s+//;
-    $answer =~ s/\s+$//;
-    return $answer;
+# The node-wide default is chosen, never asked for. Proxmox's own backup-job
+# dialog writes its own fleecing override on every save, so this setting is the
+# only one that reaches manual backups and the one a job inherits once its own
+# override is cleared - it must exist without an operator answering a question.
+# An existing effective setting is reported and left alone; an ineffective one is
+# replaced, which is the same confirmation `configure --yes` gives explicitly.
+sub configure_default {
+    my ($quiet) = @_;
+    my ($line, $value) = fleecing_setting();
+    if (defined $line && fleecing_effective($value)) {
+        print "Node-wide fleecing is already configured: $line\n" unless $quiet;
+        return 1;
+    }
+    if (defined $line && !$quiet) {
+        print "The existing fleecing setting does not enable a storage ($line); replacing it.\n";
+    }
+    my ($eligible, $status) = eligible_storages();
+    if (!@$eligible) {
+        print STDERR "No local storage is eligible for fleecing, so VM backups cannot run until one exists.\n"
+            unless $quiet;
+        print STDERR "Run in a terminal once one exists to list the choices: proxrest fleecing list\n"
+            unless $quiet;
+        return 0;
+    }
+    my $id = best_eligible($eligible, $status);
+    print "Fleecing is temporary local storage Proxmox requires for VM backups; a node-wide default"
+        . " also applies to other VM backup destinations unless a job overrides it.\n" unless $quiet;
+    write_configure($id, defined $line ? 1 : 0, $eligible);
+    printf "Selected %s (%.1f GiB free): the eligible local storage with the most free space.\n",
+        $id, $status->{$id}->{avail} / (1024 ** 3) unless $quiet;
+    return 1;
+}
+
+# jobs.cfg is Proxmox's own file. A stanza header is an unindented '<type>: <id>'
+# line and every property inside is indented, one per line (Proxmox encodes
+# multi-line values, e.g. comment text), so a line-oriented read is enough. This
+# helper only ever *deletes* the 'fleecing' line of a vzdump stanza: no stanza is
+# reserialised, so a job type or property it does not model passes through byte
+# for byte, exactly as it was written by Proxmox.
+sub job_stanzas {
+    my ($raw) = @_;
+    my @lines = split(/\n/, $raw, -1);
+    my @jobs;
+    my $current;
+    for my $i (0 .. $#lines) {
+        my $line = $lines[$i];
+        if ($line =~ /^([A-Za-z][A-Za-z0-9_]*)[ \t]*:[ \t]*(\S+)[ \t]*$/) {
+            $current = { type => $1, id => $2, props => {} };
+            push @jobs, $current;
+        } elsif ($current && $line =~ /^[ \t]+([A-Za-z][A-Za-z0-9_-]*)[ \t]+(.*)$/) {
+            my ($key, $value) = ($1, $2);
+            $value =~ s/[ \t]+$//;
+            push @{ $current->{props}->{$key} }, { line => $i, value => $value };
+        }
+    }
+    return (\@lines, \@jobs);
+}
+
+# The last value of a property (as /etc/vzdump.conf, a later line is the
+# effective one for a reader that takes them in order).
+sub job_prop {
+    my ($job, $key) = @_;
+    my $list = $job->{props}->{$key} or return;
+    return $list->[-1]->{value};
+}
+
+# 'inherits' - no override, Proxmox applies the node-wide default; 'effective' -
+# the job's own override enables fleecing; 'blocked' - the job pins fleecing off
+# (the GUI's unticked Fleecing checkbox writes exactly '0'), which Proxmox refuses
+# before the provider is asked for anything. Jobs on other storages are not ours.
+sub job_fleecing {
+    my ($job, $restic) = @_;
+    return if $job->{type} ne 'vzdump';
+    my $storage = job_prop($job, 'storage');
+    return if !defined $storage || !$restic->{$storage};
+    my $value = job_prop($job, 'fleecing');
+    return 'inherits' if !defined $value;
+    return fleecing_effective($value) ? 'effective' : 'blocked';
+}
+
+sub blocked_jobs {
+    my $raw = -e $jobs_path ? PVE::Tools::file_get_contents($jobs_path) : '';
+    my ($lines, $jobs) = job_stanzas($raw);
+    my $restic = restic_storages();
+    my @blocked = grep { (job_fleecing($_, $restic) // '') eq 'blocked' } @$jobs;
+    return ($lines, \@blocked);
+}
+
+sub write_jobs {
+    my ($raw) = @_;
+    # Proxmox edits jobs.cfg under its own lock (PVE::VZDump::Plugin does the same
+    # for vzdump stanzas), so a repair cannot interleave with a save from the UI.
+    if ($jobs_path eq $real_jobs_path && eval { require PVE::Cluster; 1 }) {
+        my $err;
+        eval {
+            PVE::Cluster::cfs_lock_file('jobs.cfg', undef, sub {
+                PVE::Tools::file_set_contents($jobs_path, $raw);
+            });
+            1;
+        } or $err = $@;
+        die $err if $err;
+        return;
+    }
+    PVE::Tools::file_set_contents($jobs_path, $raw);
+}
+
+# jobs [--fix] [--quiet]: report (exit 1) or clear the fleecing override of every
+# restic backup job that disables it. Clearing - not pinning the node-wide default
+# into the job - keeps the job inheriting, so a later change to the default still
+# reaches it. This is safe for every job it touches: a restic job with fleecing
+# off can never back up a VM, and containers never consult the setting.
+if ($action eq 'jobs') {
+    my ($fix, $quiet);
+    for my $arg (@ARGV) {
+        if ($arg eq '--fix') { $fix = 1 }
+        elsif ($arg eq '--quiet') { $quiet = 1 }
+        else { die "Expected jobs [--fix] [--quiet]\n" }
+    }
+
+    my ($lines, $blocked) = blocked_jobs();
+    if (!@$blocked) {
+        print "No backup job disables fleecing.\n" unless $quiet;
+        exit 0;
+    }
+    if (!$fix) {
+        for my $job (@$blocked) {
+            printf "%s (storage %s): fleecing %s - Proxmox refuses VM backups for this job\n",
+                $job->{id}, job_prop($job, 'storage'), job_prop($job, 'fleecing');
+        }
+        print "Clear the override, so the node-wide default applies: proxrest fleecing jobs --fix\n";
+        exit 1;
+    }
+
+    # Clearing an override is pointless with nothing to inherit, so make sure the
+    # node-wide default is effective first; without an eligible storage there is
+    # nothing this helper can do and the jobs are left exactly as they are.
+    exit 1 if !configure_default($quiet);
+
+    my %drop;
+    for my $job (@$blocked) {
+        $drop{ $_->{line} } = 1 for @{ $job->{props}->{fleecing} // [] };
+    }
+    my $updated = join("\n", map { $lines->[$_] } grep { !$drop{$_} } 0 .. $#$lines);
+    write_jobs($updated);
+    printf "Cleared the fleecing override on %d backup job(s): %s\n",
+        scalar(@$blocked), join(', ', map { $_->{id} } @$blocked);
+    exit 0;
 }
 
 # The storage types Proxmox itself registered, read from its own registry (a
@@ -152,64 +307,12 @@ if ($action eq 'list') {
 }
 
 if ($action eq 'setup') {
-    # The interactive picker, shared by the installer (after the APT
-    # transaction, with stdin on the terminal) and by
-    # `proxrest fleecing setup` in a terminal at any later time. An existing
-    # effective setting is reported and left alone; an ineffective one is
-    # replaced only when the user picks a storage here, which is the
-    # confirmation write_configure otherwise asks --yes for.
-    my ($line, $value) = fleecing_setting();
-    my $ineffective;
-    if (defined $line) {
-        if (fleecing_effective($value)) {
-            print STDERR "VM backup fleecing is already configured node-wide: $line\n";
-            exit 0;
-        }
-        $ineffective = $line;
-    }
-    my ($eligible, $status) = eligible_storages();
-    if (!@$eligible) {
-        print STDERR "No local storage is eligible for fleecing, so no fleecing setting (node-wide or per-job) can be made effective until one is.\n";
-        print STDERR "Run in a terminal to choose interactively once one exists: proxrest fleecing setup\n";
-        exit 1;
-    }
-    print STDERR "\nFleecing is temporary local storage Proxmox requires for VM backups: it preserves disk blocks a VM overwrites before they are backed up.\n";
-    print STDERR "A node-wide default also applies to other VM backup destinations unless a job overrides it.\n";
-    if (defined $ineffective) {
-        print STDERR "The existing fleecing setting does not enable a storage ($ineffective); choosing a storage below replaces it.\n";
-    }
-    if (@$eligible == 1) {
-        my $id = $eligible->[0];
-        printf STDERR "\nOnly one local storage is eligible for fleecing: %s (%.1f GiB free) - the recommended default.\n",
-            $id, $status->{$id}->{avail} / (1024 ** 3);
-        print STDERR "Use $id as the node-wide fleecing default? [Y/n] ";
-        my $answer = read_answer();
-        if ($answer eq '' || $answer =~ /^y(es)?\z/i || $answer eq $id) {
-            write_configure($id, defined $ineffective ? 1 : 0, $eligible);
-        } else {
-            skip_setup();
-        }
-    } else {
-        print STDERR "\nChoose the storage Proxmox uses as the temporary fleecing area for VM backups:\n\n";
-        my $n = 0;
-        for my $id (@$eligible) {
-            $n++;
-            printf STDERR "   (%d)  %s (%.1f GiB free)\n", $n, $id, $status->{$id}->{avail} / (1024 ** 3);
-        }
-        print STDERR "   (0)  skip for now\n";
-        print STDERR "\nType a number (0-$n) and press Enter: ";
-        my $answer = read_answer();
-        my $pick = $answer;
-        if ($answer =~ /^[1-9][0-9]*\z/ && $answer <= @$eligible) {
-            $pick = $eligible->[$answer - 1];
-        }
-        if ($answer eq '' || $answer eq '-' || $answer eq '0') {
-            skip_setup();
-        } else {
-            write_configure($pick, defined $ineffective ? 1 : 0, $eligible);
-        }
-    }
-    exit 0;
+    # What install.sh runs after APT, and `proxrest fleecing setup` replays: it
+    # decides the node-wide default from the storages the node has, and never
+    # waits for input, so an unattended install ends up in the same state as an
+    # interactive one.
+    die "Expected setup\n" if @ARGV;
+    exit(configure_default(0) ? 0 : 1);
 }
 
 my ($id, $yes);

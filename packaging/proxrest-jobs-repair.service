@@ -1,0 +1,9 @@
+[Unit]
+Description=ProxRest: clear backup-job fleecing overrides Proxmox can only refuse
+Documentation=file:/usr/share/doc/proxrest/CHANGELOG.md
+After=pve-cluster.service
+ConditionPathExists=/etc/pve/jobs.cfg
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/proxrest/fleecing jobs --fix --quiet

@@ -1,0 +1,10 @@
+[Unit]
+Description=ProxRest: periodically repair backup jobs that disable fleecing
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=5min
+Unit=proxrest-jobs-repair.service
+
+[Install]
+WantedBy=timers.target

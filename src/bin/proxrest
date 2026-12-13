@@ -32,10 +32,13 @@ usage: proxrest <command> ...
   export <storage> <new-file> [--include-secrets --yes]   recovery connection details (0600)
   unlock <storage>                  remove STALE restic locks only (never --remove-all)
   fleecing list                     local storages eligible as the VM fleecing area
-  fleecing setup                    interactively choose the node-wide fleecing default (the installer's picker, replayed in a terminal)
+  fleecing setup                    choose the node-wide fleecing default (largest free eligible local storage);
+                                    the installer runs this itself, and it never asks a question
   fleecing configure <storage> [--yes]  set the node-wide fleecing default in /etc/vzdump.conf
-                                    (optional: per-job fleecing overrides are also supported;
-                                    changing an existing setting requires --yes)
+                                    (changing an existing setting requires --yes)
+  fleecing jobs [--fix]             report backup jobs that disable fleecing and can never back up a VM;
+                                    --fix clears their override so the node-wide default applies
+                                    (a timer re-runs this, so a job saved in the Proxmox UI heals itself)
 EOF
     exit 2;
 }
@@ -165,6 +168,10 @@ if ($cmd eq 'status') {
         usage() if !defined $target;
         die "storage name '$target' is not a safe identifier\n" unless $target =~ m/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
         @call = ($helper, 'configure', $target, $yes ? '--yes' : ());
+    } elsif ($action eq 'jobs') {
+        my $fix = grep { $_ eq '--fix' } @ARGV;
+        usage() if grep { $_ ne '--fix' } @ARGV;
+        @call = ($helper, 'jobs', ($fix ? '--fix' : ()));
     } else {
         usage();
     }
