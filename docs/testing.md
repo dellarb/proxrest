@@ -100,7 +100,9 @@ once during development.
 |---|---|---|---|
 | A package upgrade loses nothing | Real Debian upgrade from the previous release to the candidate | Snapshot sets, native inventory and storage definition identical before and after; PVE daemons active; operator documents installed | Every release qualification |
 | Removal and reinstall preserve data | `apt remove` then reinstall | Repository data, storage definitions and secret files remain in place | Every release qualification |
-| The installer's fleecing question behaves | Reinstall with the question unanswered, and with an answer | An unanswered install leaves `/etc/vzdump.conf` untouched; an answered question writes the node-wide default, and a backup naming no fleecing storage uses it | Every release qualification (needs the candidate `.deb`) |
+| Installation never prompts | Reinstall the candidate and inspect its `postinst` and control files | No debconf template ships; the install leaves `/etc/vzdump.conf` untouched; nothing can hold the dpkg frontend lock on a dialog | Every release qualification (needs the candidate `.deb`) |
+| A VM backup without fleecing refuses and names the fix | Back up a running VM on a node with no `fleecing:` entry | The task fails before any data is streamed, the log names `pve-restic fleecing list` and `configure <storage>`, and no recovery point is published | Every release qualification (needs the candidate `.deb`) |
+| `pve-restic fleecing configure` sets a working default | Run the command, then back up a VM that names no fleecing storage | `/etc/vzdump.conf` gains `fleecing: enabled=1,storage=<id>` and the backup succeeds using it | Every release qualification (needs the candidate `.deb`) |
 | A fresh node can attach an existing repository | Clean disposable node, credentials entered by hand in the wizard | The existing points are discoverable and guest data recovers | Every release qualification |
 | The package builds reproducibly | Build in the checkout, in a fresh clone elsewhere, and at the final commit | Byte-identical `.deb`; installed file checksum matches; `dpkg -V` clean after upgrade | Every release qualification |
 

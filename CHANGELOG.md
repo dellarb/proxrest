@@ -2,10 +2,20 @@
 
 ## Unreleased
 
+- Stop asking the fleecing question inside the package installation. The `postinst` asked it as a debconf
+  dialog at `high` priority, so it was displayed on any install that had a terminal — including the quick
+  install, which is piped to `sh`. A dialog left unanswered when its terminal disappeared kept `apt-get`
+  inside the transaction, holding `/var/lib/dpkg/lock-frontend`, so every later `apt-get` on the node waited
+  behind it. The package now ships no debconf template and its `postinst` neither prompts nor talks to
+  debconf. Fleecing is chosen afterwards, with no lock held: `install.sh` offers the eligible storages once
+  the install has finished, and `pve-restic fleecing list|configure <storage>` sets the node-wide default at
+  any later time.
+- A VM backup on a node with no `fleecing:` entry in `/etc/vzdump.conf` now refuses to start and names the two
+  commands that fix it, instead of running without the staging area this provider relies on. The check reads
+  the configured file rather than recording that the installer ran, so a default set by hand or through
+  Proxmox satisfies it; container backups are unaffected, since fleecing is a QEMU feature.
 - `install.sh` now waits up to two minutes for a held APT lock (`DPkg::Lock::Timeout=120`) instead of failing, and
-  says so plainly when APT still cannot run, confirming that re-running the installer is safe. Previously a node
-  running `apt-daily`/`unattended-upgrades`, or the installer's own `apt-get update` still releasing the lock,
-  aborted the install with APT's raw `Could not get lock` error.
+  says so plainly when APT still cannot run, confirming that re-running the installer is safe.
 
 ## 0.1.0~beta7
 

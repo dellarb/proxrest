@@ -2,6 +2,7 @@
 use strict;
 use warnings;
 use FindBin;
+use File::Temp ();
 use lib "$FindBin::Bin/../support";
 use ProxTest;
 
@@ -161,6 +162,11 @@ case 'backup-state-is-complete-for-every-storage-type' => sub {
     };
     my $session = { mount => '/' };
     local *PVE::Storage::Custom::ResticPlugin::Restic::local_session = sub { $session };
+    # A VM backup only starts on a node that has fleecing configured (checked separately below).
+    my $conftmp = File::Temp->new;
+    print {$conftmp} "fleecing: enabled=1,storage=local-lvm\n";
+    close $conftmp;
+    local $PVE::Storage::Custom::ResticPlugin::Provider::VZDUMP_CONF = "$conftmp";
     for my $case ([rest => 'rest:http://example.invalid:8000/repo', undef],
                   [local => '/srv/restic', $session]) {
         my ($kind, $repo, $expected) = @$case;
@@ -247,4 +253,52 @@ case 'restore-config-keeps-container-rootfs-map' => sub {
     my $cfg = "hostname: ct\nrootfs: local-lvm:vm-100-disk-0,size=1G\n#qmdump#map:rootfs:rootfs:local-lvm:\n";
     is($p->restore_config('backup/lxc/100/2026-01-01T00:00:00Z/u', $cfg), $cfg,
         'a container archive keeps its rootfs map');
+};
+
+# Fleecing is required for VM backups and is configured after installation, never
+# during it, so the guard turns a missing configuration into an actionable error
+# instead of a wedged install.
+sub with_vzdump_conf {
+    my ($content, $body) = @_;
+    my $dir = File::Temp::tempdir(CLEANUP => 1);
+    my $path = "$dir/vzdump.conf";
+    if (defined $content) {
+        open my $fh, '>', $path or die "$path: $!";
+        print {$fh} $content;
+        close $fh;
+    }
+    no warnings 'redefine';
+    local $PVE::Storage::Custom::ResticPlugin::Provider::VZDUMP_CONF = $path;
+    return $body->();
+}
+
+case 'fleecing-configured-follows-the-file-not-the-installer' => sub {
+    my %cases = (
+        'no file' => [undef, 0],
+        'empty file' => ['', 0],
+        'other vzdump keys only' => ["bwlimit: 10240\nscript: /usr/local/bin/hook\n", 0],
+        'fleecing set' => ["fleecing: enabled=1,storage=local-lvm\n", 1],
+        'fleecing indented' => ["\tfleecing: enabled=1,storage=local-lvm\n", 1],
+        'fleecing set by hand after other keys' => ["bwlimit: 10240\nfleecing: storage=local\n", 1],
+        'commented out' => ["#fleecing: enabled=1,storage=local-lvm\n", 0],
+        'wrong key' => ["fleecingx: enabled=1,storage=local-lvm\n", 0],
+    );
+    for my $name (sort keys %cases) {
+        my ($content, $want) = @{ $cases{$name} };
+        my $got = with_vzdump_conf($content, sub { $P->fleecing_configured() });
+        is($got, $want, "fleecing_configured: $name");
+    }
+};
+
+case 'vm-backup-refuses-without-fleecing' => sub {
+    with_vzdump_conf(undef, sub {
+        my $ok = eval { $P->require_fleecing(); 1 };
+        ok(!$ok, 'a VM backup refuses when fleecing is not configured');
+        like($@, qr/fleecing is not configured/, 'the refusal names the problem');
+        like($@, qr/pve-restic fleecing list/, 'the refusal shows the discovery command');
+        like($@, qr/pve-restic fleecing configure <storage>/, 'the refusal shows the configure command');
+    });
+    with_vzdump_conf("fleecing: enabled=1,storage=local-lvm\n", sub {
+        ok(eval { $P->require_fleecing(); 1 }, 'a VM backup proceeds when fleecing is configured');
+    });
 };

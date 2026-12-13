@@ -24,6 +24,29 @@ BEGIN { *RS:: = \*PVE::Storage::Custom::ResticPlugin::Restic:: }
 our $VERSION_STRING = '0.1.0~beta7';
 my $RUNDIR = '/run/pve-restic';
 my $ID_MARKER = 'pve-restic-guest-id';
+our $VZDUMP_CONF = '/etc/vzdump.conf';
+
+# Fleecing is a QEMU feature and this provider relies on it for VM backups. The
+# condition is "is fleecing configured on this node", not "did our postinst run":
+# an operator or the Proxmox UI may have set it, so decide by reading the file the
+# same way the fleecing helper does. Containers never use fleecing and are unaffected.
+sub fleecing_configured {
+    return 0 if !-e $VZDUMP_CONF;
+    open my $fh, '<', $VZDUMP_CONF or return 0;
+    my $content = do { local $/; <$fh> };
+    close $fh;
+    return 0 if !defined $content;
+    return $content =~ /^[ \t]*fleecing[ \t]*:/m ? 1 : 0;
+}
+
+sub require_fleecing {
+    return if fleecing_configured();
+    die "VM backup fleecing is not configured on this node.\n"
+        . "Run in a terminal:\n"
+        . "  pve-restic fleecing list\n"
+        . "  pve-restic fleecing configure <storage>\n"
+        . "Fleecing needs a local, thin-provisioned or sparse storage with free space.\n";
+}
 
 sub new {
     my ($class, $storage_plugin, $scfg, $storeid, $log_function) = @_;
@@ -126,6 +149,8 @@ sub backup_init {
     }
     my $conf = $config_class->load_config($vmid);
     RS::require_unprivileged_ct($vmid, $conf) if $vmtype eq 'lxc';
+    # Fail before any data moves, and only for the guest type that uses fleecing.
+    require_fleecing() if $vmtype eq 'qemu';
     $b->{name} = $conf->{ $vmtype eq 'qemu' ? 'name' : 'hostname' };
     my $identity = $config_class->can('get_identity') && $config_class->get_identity($conf);
     if ($identity) {

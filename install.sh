@@ -59,11 +59,42 @@ PERL
     chmod 0711 "$workdir"
     chmod 0644 "$package"
     apt_get update </dev/null
-    if [ "${DEBIAN_FRONTEND:-}" != noninteractive ] && ( : </dev/tty ) 2>/dev/null; then
+    # The package never prompts: a dialog inside the dpkg transaction would hold the
+    # frontend lock and could wedge every later apt run if this terminal went away.
+    # APT's own progress still wants the terminal, so keep stdin on it when there is one.
+    if ( : </dev/tty ) 2>/dev/null; then
         apt_get install -y "./$package" </dev/tty
     else
         DEBIAN_FRONTEND=noninteractive apt_get install -y "./$package" </dev/null
     fi
+
+    # Fleecing is chosen now, outside the transaction and with no lock held, so an
+    # unanswered question can waste time but never block the node's package manager.
+    fleecing_setup
+}
+
+fleecing_setup() {
+    helper=/usr/lib/pve-restic/fleecing
+    [ -x "$helper" ] || return 0
+    ( : </dev/tty ) 2>/dev/null || {
+        printf 'pve-restic: VM backup fleecing is not configured.\n' >&2
+        printf '  Run in a terminal: pve-restic fleecing list; pve-restic fleecing configure <storage>\n' >&2
+        return 0
+    }
+    choices=$($helper list 2>/dev/null) || return 0
+    [ -n "$choices" ] || {
+        printf 'pve-restic: no local storage is eligible for fleecing; VM backups will refuse to run.\n' >&2
+        return 0
+    }
+    printf '\nChoose the storage Proxmox uses as the temporary fleecing area for VM backups:\n\n' >&2
+    printf '   -   (unset for now)\n' >&2
+    printf '   %s\n' "$choices" >&2
+    printf '\nStorage id (or - to skip): ' >&2
+    read -r answer </dev/tty || return 0
+    case "$answer" in
+        ''|-) printf 'pve-restic: fleecing left unset; set it later with: pve-restic fleecing configure <storage>\n' >&2 ;;
+        *) "$helper" configure "$answer" || printf 'pve-restic: fleecing was not configured; run: pve-restic fleecing configure <storage>\n' >&2 ;;
+    esac
 }
 
 # Start only after the whole installer has arrived when piped to sh.

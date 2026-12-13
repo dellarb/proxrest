@@ -30,6 +30,8 @@ curl -fsSL https://raw.githubusercontent.com/dellarb/proxrest/main/install.sh | 
 ```
 
 The installer verifies the latest published package (including betas) and installs it with its dependencies through APT.
+The package install never asks a question; if you run the installer from a terminal, it offers the fleecing storage
+once the install has finished (see [Fleecing](#fleecing)).
 
 ## Set up storage
 
@@ -104,9 +106,19 @@ containers.
 See [Limitations](#limitations) for the fleecing storage requirement and sizing.
 
 During installation ProxRest offers suitable storages (for example `local-lvm`) and saves the chosen one as the
-node-wide default in `/etc/vzdump.conf` as `fleecing: enabled=1,storage=local-lvm`. The question appears only on a node
-that has no fleecing setting yet, so an existing configuration is never overwritten; unattended installs skip the prompt.
-Individual jobs can pick their own **Fleecing Storage** under **Advanced**.
+node-wide default in `/etc/vzdump.conf` as `fleecing: enabled=1,storage=local-lvm`. An existing fleecing setting is
+never overwritten, and an unattended install leaves it unset. You can choose the storage at any later time, or change
+it, from a terminal on the node:
+
+```sh
+pve-restic fleecing list
+pve-restic fleecing configure <storage>
+```
+
+A VM backup on a node that has no fleecing setting refuses to start and prints those two commands. The check reads
+`/etc/vzdump.conf` rather than remembering that the installer ran, so a default set by hand or through Proxmox is
+accepted, and container backups are unaffected. Individual jobs can pick their own **Fleecing Storage** under
+**Advanced**.
 
 ### Other installation methods
 

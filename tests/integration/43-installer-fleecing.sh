@@ -1,13 +1,15 @@
 #!/bin/bash
-# The installer's fleecing question: a node-wide default for VM backup fleecing, asked once at install.
+# Fleecing is configured after installation, never during it.
 #
 # usage: 43-installer-fleecing.sh /absolute/path/to/pve-restic.deb
 #
-# Two paths, both on the disposable host:
-#   * unattended install (DEBIAN_FRONTEND=noninteractive, what an operator's apt run does when nothing
-#     answers): the question is not forced, /etc/vzdump.conf is left exactly as it was
-#   * an answered question: the chosen storage is written as the node-wide default and a backup that names no
-#     fleecing storage uses it
+# Three paths, all on the disposable host:
+#   * the install itself never prompts: no debconf question exists and an unattended
+#     reinstall leaves /etc/vzdump.conf exactly as it was
+#   * a VM backup on a node without a fleecing default fails with the instruction to
+#     run 'pve-restic fleecing', and does so before any data is streamed
+#   * 'pve-restic fleecing configure <storage>' writes the node-wide default, after
+#     which the same backup succeeds and the default is used
 # /etc/vzdump.conf is saved first and put back at the end, including on failure.
 . "$(dirname "$0")/lib.sh"
 DEB=${1:?path to the package}
@@ -38,7 +40,17 @@ trap finish EXIT
 FLEECING=/usr/lib/pve-restic/fleecing
 [ -x "$FLEECING" ] || { echo "refusing: $FLEECING is not installed" >&2; exit 1; }
 
-# Save the node's config and compare the unattended install against the fixture without a default.
+# The package must not ask anything during install: a dialog inside the dpkg transaction holds the
+# frontend lock and can wedge every later apt run if its terminal disappears.
+if dpkg-deb -c "$DEB" | grep -q './DEBIAN/templates$'; then
+  record "$NAME" FAIL "the package still ships a debconf template"; exit 1
+fi
+dpkg-deb -I "$DEB" postinst > "$ART/postinst" 2>/dev/null || { record "$NAME" FAIL "no postinst"; exit 1; }
+if grep -Eq 'db_input|db_go|db_get|db_subst|confmodule' "$ART/postinst"; then
+  record "$NAME" FAIL "the postinst still talks to debconf"; exit 1
+fi
+
+# An unattended reinstall must not touch the node's vzdump configuration.
 : > "$ART/vzdump.conf.unattended"
 if [ -e "$VZDUMP_CONF" ]; then
   cp -a "$VZDUMP_CONF" "$ART/vzdump.conf.orig"
@@ -46,36 +58,18 @@ if [ -e "$VZDUMP_CONF" ]; then
 fi
 CONF_CHANGED=1
 cat "$ART/vzdump.conf.unattended" > "$VZDUMP_CONF"
-# Reinstall the exact package with the question unanswered, the way an operator's unattended apt run does.
-printf 'pve-restic pve-restic/fleecing-storage select -\n' | debconf-set-selections
 DEBIAN_FRONTEND=noninteractive dpkg -i "$DEB" > "$ART/reinstall-unattended.log" 2>&1 \
   || { record "$NAME" FAIL "unattended reinstallation failed"; exit 1; }
 cmp -s "$ART/vzdump.conf.unattended" "$VZDUMP_CONF" \
-  || { record "$NAME" FAIL "an unanswered install changed $VZDUMP_CONF"; exit 1; }
+  || { record "$NAME" FAIL "the install changed $VZDUMP_CONF"; exit 1; }
 
-# An eligible fleecing storage must exist for the question to have a choice.
+# An eligible fleecing storage must exist for the CLI to have a choice.
 $FLEECING list > "$ART/eligible" 2>&1 \
-  || { record "$NAME" FAIL "the installer helper could not list fleecing storages"; exit 1; }
+  || { record "$NAME" FAIL "the fleecing helper could not list storages"; exit 1; }
 [ -s "$ART/eligible" ] || { record "$NAME" FAIL "no storage is eligible for fleecing on this host"; exit 1; }
 CHOICE=$(awk 'NR == 1 { print $1 }' "$ART/eligible")
 
-# The answered path: preseed the answer and reconfigure, which runs the same debconf question the first
-# install asked. debconf only re-asks a question it does not consider seen, and the postinst resets the
-# stored answer to '-' after using it, so the seen flag is cleared first - this is the state of a node whose
-# operator has not answered yet.
-printf 'pve-restic pve-restic/fleecing-storage select %s\npve-restic pve-restic/fleecing-storage seen false\n' "$CHOICE" \
-  | debconf-set-selections
-debconf-show pve-restic > "$ART/debconf-preseed" 2>&1
-# A '*' before the owner means debconf considers the question seen, which would suppress the re-ask;
-# without it a non-interactive frontend takes the stored answer.
-assert_grep "^  pve-restic/fleecing-storage: $CHOICE$" "$ART/debconf-preseed" \
-  || { record "$NAME" FAIL "the preselected answer did not reach debconf"; exit 1; }
-DEBIAN_FRONTEND=noninteractive dpkg-reconfigure pve-restic > "$ART/reconfigure.log" 2>&1 \
-  || { record "$NAME" FAIL "reconfiguration with an answer failed"; exit 1; }
-assert_grep "^[[:space:]]*fleecing[[:space:]]*:[[:space:]]*enabled=1,storage=$CHOICE[[:space:]]*$" "$VZDUMP_CONF" \
-  || { record "$NAME" FAIL "the answered question did not write 'fleecing: enabled=1,storage=$CHOICE' to $VZDUMP_CONF"; exit 1; }
-
-# And it is a working default: a backup that names no fleecing storage uses it and succeeds.
+# Prepare a restic storage and a running VM, with fleecing still unconfigured.
 restic_env restic-rest
 require_repo "$LOCALREST_REPO"
 RUN=$(tr -d '-' < /proc/sys/kernel/random/uuid | cut -c1-12)
@@ -87,6 +81,23 @@ ADDED=1
 pve-restic set-secret "$S" repo < "$RESTIC_PASSWORD_FILE" >/dev/null
 pve-restic set-secret "$S" rest < /etc/pve/priv/storage/restic-rest.rest-pw >/dev/null
 qm status "$VM_SRC" | grep -q running || qm start "$VM_SRC"
+
+# Without a fleecing default a VM backup must refuse with the instruction to run the CLI.
+vzdump "$VM_SRC" --storage "$S" --mode snapshot > "$ART/backup-refused.log" 2>&1 \
+  && { record "$NAME" FAIL "a VM backup ran without fleecing configured"; exit 1; }
+assert_grep 'fleecing is not configured' "$ART/backup-refused.log" \
+  || { record "$NAME" FAIL "the refusal does not name the missing fleecing configuration: $(tail -3 "$ART/backup-refused.log")"; exit 1; }
+assert_grep 'pve-restic fleecing configure <storage>' "$ART/backup-refused.log" \
+  || { record "$NAME" FAIL "the refusal does not tell the operator which command to run"; exit 1; }
+[ -z "$(newest_volid "$S" $VM_SRC)" ] \
+  || { record "$NAME" FAIL "the refused backup published a recovery point"; exit 1; }
+
+# The CLI writes the node-wide default, and the same backup now succeeds using it.
+pve-restic fleecing configure "$CHOICE" > "$ART/fleecing-configure.log" 2>&1 \
+  || { record "$NAME" FAIL "pve-restic fleecing configure failed: $(tail -2 "$ART/fleecing-configure.log")"; exit 1; }
+assert_grep "^[[:space:]]*fleecing[[:space:]]*:[[:space:]]*enabled=1,storage=$CHOICE[[:space:]]*$" "$VZDUMP_CONF" \
+  || { record "$NAME" FAIL "the CLI did not write 'fleecing: enabled=1,storage=$CHOICE' to $VZDUMP_CONF"; exit 1; }
+
 # No --fleecing on the command line: the default from /etc/vzdump.conf must be used. Proxmox refuses an
 # external provider without fleecing, so a successful backup proves the default was applied.
 vzdump "$VM_SRC" --storage "$S" --mode snapshot > "$ART/backup.log" 2>&1 \
@@ -96,4 +107,4 @@ VOLID=$(newest_volid "$S" $VM_SRC)
 
 restore_config
 CONF_CHANGED=0
-record "$NAME" PASS "an unanswered install leaves $VZDUMP_CONF untouched; an answered question writes 'fleecing: enabled=1,storage=$CHOICE' and a backup naming no fleecing storage uses it ($VOLID)"
+record "$NAME" PASS "the install never prompts and leaves $VZDUMP_CONF untouched; a VM backup without fleecing refuses with the 'pve-restic fleecing configure' instruction; 'pve-restic fleecing configure $CHOICE' writes the default and the backup then succeeds ($VOLID)"

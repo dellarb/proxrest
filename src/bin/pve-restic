@@ -31,6 +31,8 @@ usage: pve-restic <command> ...
   host-config <storage> [--preview]   optional backup of selected host config (not guest backups)
   export <storage> <new-file> [--include-secrets --yes]   recovery connection details (0600)
   unlock <storage>                  remove STALE restic locks only (never --remove-all)
+  fleecing list                     local storages eligible as the VM fleecing area
+  fleecing configure <storage>      set the node-wide fleecing storage in /etc/vzdump.conf
 EOF
     exit 2;
 }
@@ -138,6 +140,25 @@ if ($cmd eq 'status') {
     my ($scfg, $storeid) = storage(shift @ARGV);
     my $preview = grep { $_ eq '--preview' } @ARGV;
     PVE::Storage::Custom::ResticPlugin->host_config_backup($scfg, $storeid, preview => $preview);
+} elsif ($cmd eq 'fleecing') {
+    # The helper owns eligibility rules and the /etc/vzdump.conf edit, so fleecing
+    # is configured by exactly one implementation whether it is called here or
+    # interactively after installation.
+    my $helper = '/usr/lib/pve-restic/fleecing';
+    my $action = shift @ARGV // usage();
+    my @call;
+    if ($action eq 'list') {
+        usage() if @ARGV;
+        @call = ($helper, 'list');
+    } elsif ($action eq 'configure') {
+        my $target = shift @ARGV // usage();
+        usage() if @ARGV;
+        die "storage name '$target' is not a safe identifier\n" unless $target =~ m/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+        @call = ($helper, 'configure', $target);
+    } else {
+        usage();
+    }
+    exec { $call[0] } @call or die "cannot run $helper: $!\n";
 } elsif ($cmd eq 'export') {
     my ($scfg, $storeid) = storage(shift @ARGV);
     my $path = shift @ARGV // usage();
