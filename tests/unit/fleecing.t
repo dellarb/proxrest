@@ -38,6 +38,7 @@ sub fixture {
     my ($conf) = @_;
     my $dir = tempdir(CLEANUP => 1);
     mkdir "$dir/PVE" or die $!;
+    mkdir "$dir/PVE/Storage" or die $!;
     mkdir "$dir/PVE/VZDump" or die $!;
     # The real 'backup-fleecing' format is registered by PVE::VZDump::Common, not by
     # PVE::Storage; the helper must load that module or parsing every fleecing value fails.
@@ -50,6 +51,16 @@ PVE::JSONSchema::register_format('backup-fleecing', {
     enabled => { type => 'boolean', default => 0, optional => 1 },
     storage => { type => 'string', optional => 1 },
 });
+1;
+PM
+    # PVE keeps the storage registry on PVE::Storage::Plugin: a plugin class is registered there
+    # when Proxmox loads it, and a plugin Proxmox refused to load is absent from it.
+    write_file("$dir/PVE/Storage/Plugin.pm", <<'PM');
+package PVE::Storage::Plugin;
+use strict;
+use warnings;
+our %TYPES = (restic => 1);
+sub types { return { %TYPES } }
 1;
 PM
     write_file("$dir/PVE/Storage.pm", <<'PM');
@@ -190,6 +201,25 @@ case 'status-distinguishes-absent-ineffective-and-effective' => sub {
     ($dir, $conf) = fixture(undef);
     ($rc, $out) = run_helper($dir, $conf, 'status');
     is($rc, 2, 'no config file at all: status exits 2');
+};
+
+# The installer's post-APT check asks PVE's own storage registry (read-only: no storage is
+# defined or changed and no repository is contacted), where a plugin Proxmox refused to load
+# is simply absent - as on beta11, where every restic section was skipped as an unsupported
+# type. A node with no restic repository configured at all still registers the type.
+case 'storage-types-reports-the-pve-registry' => sub {
+    my ($dir, $conf) = fixture(undef);
+    my ($rc, $out) = run_helper($dir, $conf, 'storage-types');
+    is($rc, 0, 'storage-types succeeds on a fresh node with no restic repository configured');
+    like($out, qr/^restic$/m, 'the registry lists the storage type Proxmox registered');
+
+    # Proxmox refuses the plugin: the type is not in the registry the installer reads.
+    my $stub = slurp("$dir/PVE/Storage/Plugin.pm");
+    $stub =~ s/^our %TYPES = \(restic => 1\);$/our %TYPES = ();/m or die 'fixture registry line not found';
+    write_file("$dir/PVE/Storage/Plugin.pm", $stub);
+    ($rc, $out) = run_helper($dir, $conf, 'storage-types');
+    is($rc, 0, 'an unregistered plugin is reported as a missing type, not as an error');
+    unlike($out, qr/^restic$/m, 'a plugin Proxmox did not register is absent from the registry');
 };
 
 case 'list-shows-choices-whether-configured-or-not' => sub {

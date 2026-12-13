@@ -96,8 +96,11 @@ case "$1" in
         mkdir -p "$3/usr/lib/proxrest"
         if [ "${FAKE_OLD_PACKAGE:-0}" = 1 ]; then
             printf '%s\n' "my \$action = shift @ARGV;" > "$3/usr/lib/proxrest/fleecing"
-        else
+        elif [ "${FAKE_UNVERIFIABLE_PACKAGE:-0}" = 1 ]; then
+            # The picker is there, but the helper cannot report the registry.
             printf '%s\n' "die unless \$action eq 'setup';" > "$3/usr/lib/proxrest/fleecing"
+        else
+            printf '%s\n' "die unless \$action eq 'setup'; # storage-types" > "$3/usr/lib/proxrest/fleecing"
         fi ;;
     -c)
         if [ "${FAKE_LONG_LISTING:-0}" = 1 ]; then
@@ -154,12 +157,25 @@ case "$1" in
                 *) printf '%s\n' "$answer" > "$FIXTURE_DIR/fleeced" ;;
             esac
         fi ;;
+    storage-types) printf '%s\n' "${FAKE_STORAGE_TYPES:-}"; exit 0 ;;
     configure) exit 0 ;;
     *) exit 1 ;;
 esac
 SH
     }
+    # The helper is also what answers the installer's post-APT check on
+    # Proxmox's storage registry; without the fleecing picker it still does
+    # that one thing.
+    if (!$o{helper}) {
+        write_file("$dir/helper", <<'SH');
+#!/bin/sh
+printf '%s\n' "$*" >> "$FIXTURE_DIR/helper-calls"
+[ "$1" = storage-types ] && { printf '%s\n' "${FAKE_STORAGE_TYPES:-}"; exit 0; }
+exit 2
+SH
+    }
     chmod 0755, map { "$dir/$_" } grep { -e "$dir/$_" } qw(curl id apt-get dpkg-deb helper);
+    $ENV{FAKE_STORAGE_TYPES} = "dir\nlvm\nlvmthin\nrestic\nzfspool\n";
     return $dir;
 }
 
@@ -170,7 +186,11 @@ sub install_with {
     local $ENV{FIXTURE_DIR} = $dir;
     local $ENV{FAKE_TEMPLATES} = $o->{templates} ? 1 : 0;
     local $ENV{FAKE_OLD_PACKAGE} = $o->{old_package} ? 1 : 0;
-    local $ENV{PROXREST_FLEECING_HELPER} = "$dir/no-helper";
+    local $ENV{FAKE_UNVERIFIABLE_PACKAGE} = $o->{unverifiable_package} ? 1 : 0;
+    # The installed package provides the helper; every stub run gets one, so
+    # the post-APT check on Proxmox's storage registry (which the helper
+    # answers) runs here too.
+    local $ENV{PROXREST_FLEECING_HELPER} = "$dir/helper";
     my $status = system('sh', '-c', 'cat "$1" | sh', 'sh', "$ROOT/install.sh");
     return ($status, -e "$dir/apt-called" ? 1 : 0);
 }
@@ -208,6 +228,14 @@ case 'rejects-package-that-predates-the-installer' => sub {
     is($apt_called, 0, 'APT was never called for the mismatched package either');
 };
 
+# The same rule for the post-install verification: a helper that cannot report
+# Proxmox's storage registry leaves the install unverifiable.
+case 'rejects-package-whose-helper-cannot-report-the-storage-registry' => sub {
+    my ($status, $apt_called) = install_with({ unverifiable_package => 1 }, $beta);
+    isnt($status, 0, 'installer exits with an error for a package it could not verify');
+    is($apt_called, 0, 'APT was never called for that package');
+};
+
 # grep -q on the package listing used to close the pipe at the first match
 # (line 5 of 34), printing a SIGPIPE error on a successful install.
 case 'long-package-listing-consumed-without-broken-pipe' => sub {
@@ -215,7 +243,7 @@ case 'long-package-listing-consumed-without-broken-pipe' => sub {
     local $ENV{PATH} = "$dir:$ENV{PATH}";
     local $ENV{FIXTURE_DIR} = $dir;
     local $ENV{FAKE_LONG_LISTING} = 1;
-    local $ENV{PROXREST_FLEECING_HELPER} = "$dir/no-helper";
+    local $ENV{PROXREST_FLEECING_HELPER} = "$dir/helper";
 
     my $output = `sh "$ROOT/install.sh" 2>&1`;
     my $status = $? >> 8;
@@ -229,11 +257,63 @@ case 'long-package-listing-consumed-without-broken-pipe' => sub {
     like($output, qr/Next step: Datacenter.*Storage.*Add.*Restic/s, 'the summary gives the next step in the Proxmox UI');
 };
 
+# A package that installed is not a plugin Proxmox took up: beta11 installed
+# cleanly and Proxmox then refused the plugin, so every restic section of
+# storage.cfg was skipped as an unsupported type. The installer therefore asks
+# Proxmox's own storage registry (read-only, no storage defined or contacted)
+# after APT and before it offers fleecing, and never reports success or prompts
+# when the registry does not list the restic type.
+case 'unregistered-plugin-fails-the-install-before-fleecing-is-offered' => sub {
+    have_script() or do { pass('skipped: script(1) unavailable, no pseudo-terminal'); return };
+    my ($status, $out, $calls) = install_in_terminal(
+        storage_types => "dir\nlvm\nlvmthin\nzfspool\n", input => "tank\n");
+    isnt($status, 0, 'the installer exits nonzero when Proxmox did not register the restic storage type');
+    is($calls, "storage-types\n", 'only the storage registry is read; no fleecing picker and no status call');
+    unlike($out, qr/Choose the storage|Storage id|Use local-lvm as/, 'fleecing is never offered');
+    unlike($out, qr/proxrest installed successfully/, 'no successful installation is claimed');
+    like($out, qr/The package is installed, but its Proxmox storage plugin is not operational/,
+        'the error says the package is installed while the plugin is not operational');
+    like($out, qr/did not register a "restic" storage type/, 'the error names the missing registration');
+    like($out, qr/Registered storage types: dir lvm lvmthin zfspool/,
+        'the registry Proxmox did report is shown as the diagnostic');
+};
+
+case 'healthy-plugin-registry-installs-and-still-offers-fleecing' => sub {
+    have_script() or do { pass('skipped: script(1) unavailable, no pseudo-terminal'); return };
+    # A fresh node with no configured restic repository is the normal case: the
+    # registry is asked, and nothing else about storage needs to exist.
+    my ($status, $out, $calls) = install_in_terminal(input => "tank\n");
+    is($status, 0, 'the install succeeds when Proxmox registers the restic storage type');
+    like($calls, qr/\Astorage-types\n/, 'the storage registry is the first thing asked, right after APT');
+    unlike($out, qr/Registered storage types:/, 'a registered plugin prints no diagnostic');
+    like($out, qr/Choose the storage/, 'fleecing is still offered afterwards');
+    like($out, qr/Node-wide fleecing is configured: fleecing: enabled=1,storage=tank/,
+        'the chosen fleecing storage is confirmed');
+    like($out, qr/proxrest installed successfully/, 'the completion summary still confirms the installation');
+};
+
+# The same refusal without a terminal, and without the picker: the check is
+# unconditional, so an unattended install cannot report success either.
+case 'unregistered-plugin-is-refused-unattended' => sub {
+    my $dir = stub_dir();
+    local $ENV{PATH} = "$dir:$ENV{PATH}";
+    local $ENV{FIXTURE_DIR} = $dir;
+    local $ENV{PROXREST_FLEECING_HELPER} = "$dir/helper";
+    local $ENV{DEBIAN_FRONTEND} = 'noninteractive';
+    local $ENV{FAKE_STORAGE_TYPES} = "dir\nlvm\n";
+    my $output = `sh "$ROOT/install.sh" 2>&1`;
+    is($? >> 8, 1, 'the unattended install exits nonzero when the plugin is not registered');
+    like($output, qr/The package is installed, but its Proxmox storage plugin is not operational/,
+        'the unattended failure names the unoperational plugin too');
+    unlike($output, qr/proxrest installed successfully/, 'no successful installation is claimed');
+    is(slurp("$dir/helper-calls"), "storage-types\n", 'the picker never ran');
+};
+
 case 'held-apt-lock-explains-rerun-is-safe' => sub {
     my $dir = stub_dir(apt_fail => 1);
     local $ENV{PATH} = "$dir:$ENV{PATH}";
     local $ENV{FIXTURE_DIR} = $dir;
-    local $ENV{PROXREST_FLEECING_HELPER} = "$dir/no-helper";
+    local $ENV{PROXREST_FLEECING_HELPER} = "$dir/helper";
 
     my $output = `sh "$ROOT/install.sh" 2>&1`;
     my $status = $? >> 8;
@@ -254,6 +334,8 @@ sub install_in_terminal {
     local $ENV{PROXREST_FLEECING_HELPER} = "$dir/helper";
     local $ENV{FAKE_FLEECE_RC} = $o{fleece_rc} // 2;
     local $ENV{FAKE_FLEECE_LINE} = $o{fleece_line} // '';
+    local $ENV{FAKE_STORAGE_TYPES} = $o{storage_types}
+        // "dir\nlvm\nlvmthin\nrestic\nzfspool\n";
     local $ENV{FAKE_FLEECE_SINGLE} = $o{single} ? 1 : 0;
     local $ENV{FAKE_OLD_PACKAGE} = 0;
     local $ENV{DEBIAN_FRONTEND} = $o{frontend} // '';
@@ -276,8 +358,8 @@ case 'terminal-install-offers-fleecing-after-apt-and-summary-confirms-the-choice
     is($status, 0, 'the install succeeds with a terminal attached');
     like($apt, qr/frontend=noninteractive tty=no/,
         'the package install itself runs noninteractively with stdin away from the terminal');
-    is($calls, "status\nsetup\nstatus\n",
-        'the helper is asked its status, then runs the picker after APT, then is re-asked for the summary');
+    is($calls, "storage-types\nstatus\nsetup\nstatus\n",
+        "the registry is read after APT, then the helper's status, then the picker, then the summary");
     like($out, qr/Choose the storage/, 'the eligible storages are offered');
     like($out, qr/tank \(5.0 GiB free\)/, 'the choices include available capacity');
     like($out, qr/proxrest installed successfully/, 'the completion summary confirms the installation');
@@ -319,7 +401,7 @@ case 'skipping-with-several-eligible-storages-warns-and-names-the-picker' => sub
     have_script() or do { pass('skipped: script(1) unavailable, no pseudo-terminal'); return };
     my ($status, $out, $calls) = install_in_terminal(input => "-\n");
     is($status, 0, 'the install succeeds when fleecing is skipped');
-    is($calls, "status\nsetup\nstatus\n", 'the picker ran and reported back');
+    is($calls, "storage-types\nstatus\nsetup\nstatus\n", 'the picker ran and reported back');
     like($out, qr/manual VM backups will fail without a node-wide fleecing default|manual VM backups will fail without it/,
         'skipping explains that manual VM backups will fail without a node-wide default');
     like($out, qr/proxrest fleecing setup/, 'skipping names the interactive command for a terminal');
@@ -334,7 +416,8 @@ case 'already-configured-fleecing-is-preserved-without-prompting' => sub {
     my ($status, $out, $calls) = install_in_terminal(
         fleece_rc => 0, fleece_line => 'fleecing: enabled=1,storage=local-lvm', input => "tank\n");
     is($status, 0, 'the install succeeds');
-    is($calls, "status\n", 'only the read-only status is asked; no storage is offered and nothing is reconfigured');
+    is($calls, "storage-types\nstatus\n",
+        'only the read-only registry and status are asked; no storage is offered and nothing is reconfigured');
     like($out, qr/Node-wide fleecing is configured: fleecing: enabled=1,storage=local-lvm/,
         'the existing effective setting is reported as configured');
     unlike($out, qr/Choose the storage|Storage id|Use local-lvm as/, 'no fleecing prompt is shown');
@@ -361,7 +444,7 @@ case 'noninteractive-frontend-never-prompts-but-names-the-interactive-command' =
     is($status, 0, 'the unattended install succeeds');
     like($apt, qr/frontend=noninteractive tty=no/,
         'the package install runs noninteractively with stdin away from the terminal');
-    is($calls, "status\n", 'only the read-only status is asked; the picker never runs unattended');
+    is($calls, "storage-types\nstatus\n", 'only the read-only registry and status are asked; the picker never runs unattended');
     unlike($out, qr/Choose the storage|Storage id|Use local-lvm as/, 'no fleecing prompt is shown');
     like($out, qr/Node-wide fleecing is not configured/, 'the summary states fleecing is not configured');
     like($out, qr/manual VM backups will fail without it/, 'the summary warns manual VM backups will fail');

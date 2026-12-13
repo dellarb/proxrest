@@ -4,6 +4,12 @@ use warnings;
 
 sub new { my ($class, @a) = @_; return bless { @a }, $class }
 
+# PVE's storage-type registry: SectionConfig registers a plugin class here when it loads, so a
+# plugin Proxmox refused to load is simply absent - which is exactly what the installer verifies
+# after APT. Test files set this; nothing here contacts a storage or a repository.
+our %TYPES;
+sub types { return { %TYPES } }
+
 sub prune_mark_backup_group {
     die "PVE::Storage::Plugin::prune_mark_backup_group is not available in the offline unit shim\n";
 }

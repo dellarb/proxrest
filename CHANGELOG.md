@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+## 0.1.0~beta13
+
+- Verify the plugin registration before claiming a successful install. APT installing the package does not mean
+  Proxmox took the plugin up: beta11 installed cleanly and Proxmox then refused the plugin, so every `restic`
+  section of `/etc/pve/storage.cfg` was skipped as an unsupported type and there was no storage in the UI. The
+  installer now asks Proxmox's own storage registry, through the installed `proxrest` helper
+  (`/usr/lib/proxrest/fleecing storage-types`), once APT has finished and before it offers fleecing; Proxmox
+  registers a storage type only when the plugin actually loaded, so a refused plugin is simply absent from that
+  list. It is a read-only check: no storage definition is created or changed and no repository is contacted, so it
+  is identical on an upgrade and on a fresh node with no restic repository yet, and unattended installs are
+  unaffected. If the type is missing, the installer prints the registered types, the newest
+  `Error loading storage plugin ...` line from `/var/log/pveproxy/access.log` or `/var/log/syslog`, says that the
+  package is installed but the plugin is not operational, offers no fleecing choice and exits nonzero: no
+  successful installation is ever reported for a plugin Proxmox refused. The installer also refuses a published
+  package whose helper has no such check, since it cannot verify what it installed.
 ## 0.1.0~beta12
 
 - Fix the storage plugin failing to load on Proxmox VE 9.3.1 (`Error loading storage plugin

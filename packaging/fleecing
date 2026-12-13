@@ -4,6 +4,7 @@ use warnings;
 
 use PVE::JSONSchema;
 use PVE::Storage;
+use PVE::Storage::Plugin;
 use PVE::Tools;
 # PVE::VZDump::Common registers the 'backup-fleecing' property-string format. PVE::Storage
 # does not, and PVE::JSONSchema::parse_property_string dies on an unregistered format, which
@@ -13,8 +14,9 @@ use PVE::VZDump::Common;
 # Test seam: unit tests point this at a fixture instead of the node's real config.
 my $path = $ENV{PROXREST_VZDUMP_CONF} // '/etc/vzdump.conf';
 my $action = shift @ARGV // '';
-die "Expected list, configure, setup or status\n"
-    unless $action eq 'list' || $action eq 'configure' || $action eq 'setup' || $action eq 'status';
+die "Expected list, configure, setup, status or storage-types\n"
+    unless $action eq 'list' || $action eq 'configure' || $action eq 'setup' || $action eq 'status'
+        || $action eq 'storage-types';
 
 sub read_config {
     return -e $path ? PVE::Tools::file_get_contents($path) : '';
@@ -127,6 +129,15 @@ sub read_answer {
     $answer =~ s/^\s+//;
     $answer =~ s/\s+$//;
     return $answer;
+}
+
+# The storage types Proxmox itself registered, read from its own registry (a
+# plugin that fails to load - a schema clash, a missing module - is simply
+# absent from it), so the installer can refuse a package whose plugin Proxmox
+# did not take up. Read-only: no storage is defined, changed or contacted.
+if ($action eq 'storage-types') {
+    print "$_\n" for sort keys %{ PVE::Storage::Plugin::types() };
+    exit;
 }
 
 if ($action eq 'list') {

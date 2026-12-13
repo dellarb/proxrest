@@ -57,8 +57,8 @@ PERL
 
     # This installer and the package it installs change together: refuse a
     # published package that predates this installer (one that still ships a
-    # debconf template, or lacks the fleecing helper the fleecing
-    # setup below calls) instead of installing a mismatched pair. The
+    # debconf template, or lacks the fleecing helper the verification and the
+    # fleecing setup below call) instead of installing a mismatched pair. The
     # matching release is not published yet in that case; re-running is safe.
     if dpkg-deb -I "$package" templates >/dev/null 2>&1; then
         die 'The latest published package does not match this installer (it still asks its fleecing question during installation). The matching release has not been published yet; try again later.'
@@ -74,6 +74,10 @@ PERL
     dpkg-deb -x "$package" extracted
     grep "action eq 'setup'" extracted/usr/lib/proxrest/fleecing >/dev/null ||
         die 'The latest published package does not match this installer (its fleecing helper has no interactive setup). The matching release has not been published yet; try again later.'
+    # The post-APT check on Proxmox's storage registry is part of the pair too: a
+    # helper that cannot answer it would leave the install unverified.
+    grep 'storage-types' extracted/usr/lib/proxrest/fleecing >/dev/null ||
+        die 'The latest published package does not match this installer (its fleecing helper cannot report the Proxmox storage registry, so the installation could not be verified). The matching release has not been published yet; try again later.'
 
     # Let APT read the verified package as its unprivileged download user.
     chmod 0711 "$workdir"
@@ -84,7 +88,35 @@ PERL
     # lock. Fleecing is offered only afterwards, in fleecing_setup below.
     DEBIAN_FRONTEND=noninteractive apt_get install -y "./$package" </dev/null
 
+    verify_plugin
     fleecing_setup
+}
+
+# A package that installed is not a plugin Proxmox took up (beta11 installed
+# and every restic storage was then skipped as an unsupported type), so the
+# storage registry itself is asked, after APT and before fleecing is offered:
+# a plugin that failed to load is absent from it. Read-only, and the same on an
+# upgrade as on a fresh node with no restic storage yet - nothing here defines
+# or changes a storage, and no repository is contacted.
+verify_plugin() {
+    # Test seam (unit tests stub the helper); installed path by default.
+    verifier=${PROXREST_FLEECING_HELPER:-/usr/lib/proxrest/fleecing}
+    [ -x "$verifier" ] ||
+        die 'The package is installed, but the Proxmox storage plugin has not been verified: the package has no fleecing helper to ask, and until it is verified the storage plugin is unverified. Nothing was configured. Install the matching package and re-run this installer.'
+    if ! types=$("$verifier" storage-types 2>&1); then
+        printf '%s\n' "$types" | tail -n 20
+        die 'The package is installed, but the Proxmox storage plugin is not operational: Proxmox refused to report its storage types. The diagnostic above is what Proxmox said; fleecing was not offered and nothing was configured.'
+    fi
+    printf '%s\n' "$types" | grep -qx restic && return 0
+    printf 'Registered storage types: %s\n' "$(printf '%s\n' "$types" | sort | tr '\n' ' ' | sed 's/ *$//')"
+    # Proxmox prints the reason for each plugin it refuses at start-up and in
+    # each storage task; the newest one is the closest to the cause.
+    for log in /var/log/pveproxy/access.log /var/log/syslog; do
+        [ -r "$log" ] || continue
+        printf 'Proxmox refused the plugin (%s):\n' "$log"
+        grep 'Error loading storage plugin' "$log" | tail -n 5
+    done
+    die 'The package is installed, but its Proxmox storage plugin is not operational: Proxmox did not register a "restic" storage type, so no restic storage can be added. Fleecing was not offered and nothing was configured. Re-running this installer or reinstalling the package is safe. If it persists, report the diagnostic above.'
 }
 
 fleecing_setup() {
