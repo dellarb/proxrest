@@ -57,9 +57,9 @@ PERL
 
     # This installer and the package it installs change together: refuse a
     # published package that predates this installer (one that still ships a
-    # debconf template, or lacks the fleecing helper the setup below calls)
-    # instead of installing a mismatched pair. The matching release is not
-    # published yet in that case; re-running later is safe.
+    # debconf template, or lacks the fleecing helper the pve-restic fleecing
+    # commands call) instead of installing a mismatched pair. The matching
+    # release is not published yet in that case; re-running later is safe.
     if dpkg-deb -I "$package" templates >/dev/null 2>&1; then
         die 'The latest published package does not match this installer (it still asks its fleecing question during installation). The matching release has not been published yet; try again later.'
     fi
@@ -69,92 +69,19 @@ PERL
     dpkg-deb -c "$package" | grep 'usr/lib/pve-restic/fleecing' >/dev/null ||
         die 'The latest published package does not match this installer (it has no fleecing helper). The matching release has not been published yet; try again later.'
 
-    # Unattended mode is honoured throughout, terminal or not: a caller that set
-    # DEBIAN_FRONTEND=noninteractive asked for no questions anywhere below.
-    unattended=0
-    if [ "${DEBIAN_FRONTEND:-}" = noninteractive ]; then
-        unattended=1
-        export DEBIAN_FRONTEND
-    fi
-
     # Let APT read the verified package as its unprivileged download user.
     chmod 0711 "$workdir"
     chmod 0644 "$package"
     apt_get update </dev/null
-    # The package never prompts: a dialog inside the dpkg transaction would hold the
-    # frontend lock and could wedge every later apt run if this terminal went away.
-    # APT's own progress still wants the terminal, so keep stdin on it when there is one.
-    if [ "$unattended" = 1 ]; then
-        DEBIAN_FRONTEND=noninteractive apt_get install -y "./$package" </dev/null
-    elif ( : </dev/tty ) 2>/dev/null; then
-        apt_get install -y "./$package" </dev/tty
-    else
-        DEBIAN_FRONTEND=noninteractive apt_get install -y "./$package" </dev/null
-    fi
+    # Installation is noninteractive by default, terminal or not, and never
+    # prompts — so no dialog can hold the frontend lock, and no fleecing
+    # setting is changed here; fleecing is configured in the Proxmox UI (or
+    # optionally with the pve-restic fleecing commands) instead.
+    DEBIAN_FRONTEND=noninteractive apt_get install -y "./$package" </dev/null
 
-    # Fleecing is chosen now, outside the transaction and with no lock held, so an
-    # unanswered question can waste time but never block the node's package manager.
-    fleecing_setup
-}
-
-fleecing_setup() {
-    # Test seam (unit tests stub the helper); installed path by default.
-    helper=${PVE_RESTIC_FLEECING_HELPER:-/usr/lib/pve-restic/fleecing}
-    [ -x "$helper" ] || return 0
-    # `status` distinguishes the states an empty `list` cannot: exit 0 and the
-    # existing line when effectively configured, 1 when a fleecing line exists
-    # but does not enable a storage, 2 when there is none.
-    rc=0
-    existing=$("$helper" status 2>/dev/null) || rc=$?
-    if [ "$rc" = 0 ]; then
-        printf 'pve-restic: VM backup fleecing is already configured: %s\n' "$existing" >&2
-        return 0
-    fi
-    # Never prompt unattended installs, however they were invoked: explicitly
-    # noninteractive, or no terminal to answer on.
-    unattended=0
-    if [ "${DEBIAN_FRONTEND:-}" = noninteractive ]; then
-        unattended=1
-    elif ! ( : </dev/tty ) 2>/dev/null; then
-        unattended=1
-    fi
-    if [ "$unattended" = 1 ]; then
-        # The node-wide default is a convenience, not a requirement: a per-job
-        # fleecing override makes a backup effective on its own, and Proxmox
-        # refuses only backups whose effective settings enable no storage.
-        if [ "$rc" = 1 ]; then
-            printf 'pve-restic: the fleecing setting in /etc/vzdump.conf is not effective (%s); a VM backup with no per-job fleecing override will be refused by Proxmox.\n' "$existing" >&2
-        else
-            printf 'pve-restic: VM backup fleecing is not configured node-wide.\n' >&2
-        fi
-        printf '  Run in a terminal: pve-restic fleecing list; pve-restic fleecing configure <storage>\n' >&2
-        printf '  or enable fleecing per job instead: --fleecing enabled=1,storage=<storage>\n' >&2
-        return 0
-    fi
-    choices=$("$helper" list 2>/dev/null) || return 0
-    [ -n "$choices" ] || {
-        printf 'pve-restic: no local storage is eligible for fleecing, so no fleecing setting (node-wide or per-job) can be made effective until one is.\n' >&2
-        return 0
-    }
-    if [ "$rc" = 1 ]; then
-        printf '\nThe existing fleecing setting (%s) does not enable a storage. Choose a storage to replace it:\n\n' "$existing" >&2
-    else
-        printf '\nChoose the storage Proxmox uses as the temporary fleecing area for VM backups:\n\n' >&2
-    fi
-    printf '   -   (unset for now)\n' >&2
-    printf '   %s\n' "$choices" >&2
-    printf '\nStorage id (or - to skip): ' >&2
-    read -r answer </dev/tty || return 0
-    case "$answer" in
-        ''|-) printf 'pve-restic: fleecing left unset node-wide (per-job fleecing overrides still work); set the node-wide default later with: pve-restic fleecing configure <storage>\n' >&2 ;;
-        # Answering this prompt is the confirmation to replace an existing
-        # (but ineffective) setting, which the helper otherwise requires --yes for.
-        *) if [ "$rc" = 1 ]; then
-               "$helper" configure "$answer" --yes || printf 'pve-restic: fleecing was not configured; run: pve-restic fleecing configure <storage>\n' >&2
-           else
-               "$helper" configure "$answer" || printf 'pve-restic: fleecing was not configured; run: pve-restic fleecing configure <storage>\n' >&2
-           fi ;;
-    esac
+    printf '\npve-restic installed successfully.\n'
+    printf 'In the Proxmox web interface, go to Datacenter → Storage → Add → Restic to add a repository.\n'
+    printf 'VM backup jobs require fleecing to be enabled under Advanced.\n'
 }
 
 # Start only after the whole installer has arrived when piped to sh.

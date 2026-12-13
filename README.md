@@ -30,10 +30,10 @@ curl -fsSL https://raw.githubusercontent.com/dellarb/proxrest/main/install.sh | 
 ```
 
 The installer verifies the latest published package (including betas), refuses a published package that does not
-match the installer, and installs it with its dependencies through APT. The package install never asks a question;
-if you run the installer from a terminal, it offers the fleecing storage once the install has finished — unless
-`DEBIAN_FRONTEND=noninteractive` is set, which the installer honours throughout and leaves fleecing unset
-(see [Fleecing](#fleecing)).
+match the installer, and installs it with its dependencies through APT. Installation is noninteractive by default
+and asks no questions, terminal or not: it never modifies `/etc/vzdump.conf`. When it finishes it directs you to
+**Datacenter → Storage → Add → Restic** in the Proxmox web interface, and notes that VM backup jobs require
+fleecing to be enabled under **Advanced** (see [Fleecing](#fleecing)).
 
 ## Set up storage
 
@@ -107,11 +107,11 @@ containers.
 
 See [Limitations](#limitations) for the fleecing storage requirement and sizing.
 
-During installation ProxRest offers suitable storages (for example `local-lvm`) and saves the chosen one as the
-node-wide default in `/etc/vzdump.conf` as `fleecing: enabled=1,storage=local-lvm`. An existing effective fleecing
-setting is reported and left alone, and an unattended install (`DEBIAN_FRONTEND=noninteractive`, or no terminal)
-never prompts and leaves fleecing unset. You can choose the storage at any later time, or change it, from a
-terminal on the node — changing an existing default takes an explicit `--yes`:
+Installation asks no fleecing question and never modifies `/etc/vzdump.conf`. VM backup jobs require fleecing
+to be enabled under **Advanced** — the job's **Fleecing Storage** setting (or `--fleecing` on the CLI) — unless
+a node-wide default enables it. You can optionally set that node-wide default
+(`fleecing: enabled=1,storage=local-lvm` in `/etc/vzdump.conf`), or change it, from a terminal on the node —
+changing an existing default takes an explicit `--yes`:
 
 ```sh
 pve-restic fleecing list

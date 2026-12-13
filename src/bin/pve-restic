@@ -144,8 +144,7 @@ if ($cmd eq 'status') {
     PVE::Storage::Custom::ResticPlugin->host_config_backup($scfg, $storeid, preview => $preview);
 } elsif ($cmd eq 'fleecing') {
     # The helper owns eligibility rules and the /etc/vzdump.conf edit, so fleecing
-    # is configured by exactly one implementation whether it is called here or
-    # interactively after installation.
+    # is configured by exactly one implementation.
     my $helper = '/usr/lib/pve-restic/fleecing';
     my $action = shift @ARGV // usage();
     my @call;

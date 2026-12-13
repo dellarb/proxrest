@@ -107,14 +107,7 @@ SH
         write_file("$dir/helper", <<'SH');
 #!/bin/sh
 printf '%s\n' "$*" >> "$FIXTURE_DIR/helper-calls"
-case "$1" in
-    status)
-        [ -n "${FAKE_FLEECE_LINE:-}" ] && printf '%s\n' "$FAKE_FLEECE_LINE"
-        exit "${FAKE_FLEECE_RC:-2}" ;;
-    list) printf 'local-lvm (10.0 GiB free)\ntank (5.0 GiB free)\n'; exit 0 ;;
-    configure) exit 0 ;;
-    *) exit 1 ;;
-esac
+exit 0
 SH
     }
     chmod 0755, map { "$dir/$_" } grep { -e "$dir/$_" } qw(curl id apt-get dpkg-deb helper);
@@ -127,7 +120,6 @@ sub install_with {
     local $ENV{PATH} = "$dir:$ENV{PATH}";
     local $ENV{FIXTURE_DIR} = $dir;
     local $ENV{FAKE_TEMPLATES} = $o->{templates} ? 1 : 0;
-    local $ENV{PVE_RESTIC_FLEECING_HELPER} = "$dir/no-helper";
     my $status = system('sh', '-c', 'cat "$1" | sh', 'sh', "$ROOT/install.sh");
     return ($status, -e "$dir/apt-called" ? 1 : 0);
 }
@@ -165,7 +157,6 @@ case 'long-package-listing-consumed-without-broken-pipe' => sub {
     local $ENV{PATH} = "$dir:$ENV{PATH}";
     local $ENV{FIXTURE_DIR} = $dir;
     local $ENV{FAKE_LONG_LISTING} = 1;
-    local $ENV{PVE_RESTIC_FLEECING_HELPER} = "$dir/no-helper";
 
     my $output = `sh "$ROOT/install.sh" 2>&1`;
     my $status = $? >> 8;
@@ -178,7 +169,6 @@ case 'held-apt-lock-explains-rerun-is-safe' => sub {
     my $dir = stub_dir(apt_fail => 1);
     local $ENV{PATH} = "$dir:$ENV{PATH}";
     local $ENV{FIXTURE_DIR} = $dir;
-    local $ENV{PVE_RESTIC_FLEECING_HELPER} = "$dir/no-helper";
 
     my $output = `sh "$ROOT/install.sh" 2>&1`;
     my $status = $? >> 8;
@@ -188,15 +178,15 @@ case 'held-apt-lock-explains-rerun-is-safe' => sub {
 };
 
 # Run the installer attached to a pseudo-terminal (script(1)), so /dev/tty
-# exists, with stubbed downloads/APT/helper. Returns what the run produced.
+# exists, with stubbed downloads/APT/helper. The helper stub records every
+# call, so a case can prove installation never touches it (and so never
+# modifies /etc/vzdump.conf). Returns what the run produced.
 sub install_in_terminal {
     my (%o) = @_;
     my $dir = stub_dir(helper => 1);
     local $ENV{PATH} = "$dir:$ENV{PATH}";
     local $ENV{FIXTURE_DIR} = $dir;
     local $ENV{PVE_RESTIC_FLEECING_HELPER} = "$dir/helper";
-    local $ENV{FAKE_FLEECE_RC} = $o{fleece_rc} // 2;
-    local $ENV{FAKE_FLEECE_LINE} = $o{fleece_line} // '';
     local $ENV{DEBIAN_FRONTEND} = $o{frontend} // '';
     delete $ENV{DEBIAN_FRONTEND} if !defined $o{frontend};
     write_file("$dir/input", $o{input} // '');
@@ -208,43 +198,33 @@ sub have_script {
     return system('/bin/sh', '-c', 'command -v script >/dev/null 2>&1') == 0;
 }
 
-# DEBIAN_FRONTEND=noninteractive must be honoured even though a terminal
-# exists: neither the package install nor the fleecing setup may prompt.
-case 'noninteractive-frontend-honoured-with-a-terminal' => sub {
+# Installation asks zero questions by default, even with a terminal and no
+# DEBIAN_FRONTEND set: the package install runs noninteractively away from
+# the terminal, the fleecing helper is never called, and the success message
+# points at the Proxmox UI instead of prompting.
+case 'terminal-install-is-noninteractive-and-never-configures-fleecing' => sub {
+    have_script() or do { pass('skipped: script(1) unavailable, no pseudo-terminal'); return };
+    my ($status, $out, $calls, $apt) = install_in_terminal(input => "tank\n");
+    is($status, 0, 'the install succeeds with a terminal attached');
+    like($apt, qr/frontend=noninteractive tty=no/,
+        'the package install runs noninteractively with stdin away from the terminal by default');
+    is($calls, '', 'the fleecing helper is never called, so installation cannot modify /etc/vzdump.conf');
+    like($out, qr/installed successfully/, 'a successful installation message is printed');
+    like($out, qr/Datacenter.*Storage.*Add.*Restic/s,
+        'the success message directs users to Datacenter → Storage → Add → Restic');
+    like($out, qr/VM backup jobs require fleecing to be enabled under Advanced/,
+        'the success message explains that VM backup jobs require fleecing under Advanced');
+    unlike($out, qr/Choose the storage|Storage id/, 'no fleecing prompt is shown');
+};
+
+# An explicitly noninteractive install behaves the same way.
+case 'noninteractive-frontend-still-never-prompts' => sub {
     have_script() or do { pass('skipped: script(1) unavailable, no pseudo-terminal'); return };
     my ($status, $out, $calls, $apt) = install_in_terminal(
         frontend => 'noninteractive', input => "tank\n");
     is($status, 0, 'the unattended install succeeds');
     like($apt, qr/frontend=noninteractive tty=no/,
         'the package install runs noninteractively with stdin away from the terminal');
-    is($calls, "status\n", 'the fleecing setup asks the helper status but never prompts or configures');
-    like($out, qr/fleecing is not configured node-wide/, 'the fleecing setup says how to configure it later');
-    like($out, qr/per job.*--fleecing enabled=1,storage=/s,
-        'the fleecing setup acknowledges per-job fleecing instead of implying a node-wide default is mandatory');
-};
-
-case 'already-configured-fleecing-reported-not-offered' => sub {
-    have_script() or do { pass('skipped: script(1) unavailable, no pseudo-terminal'); return };
-    my ($status, $out, $calls, $apt) = install_in_terminal(
-        fleece_rc => 0, fleece_line => 'fleecing: enabled=1,storage=local-lvm', input => "tank\n");
-    is($status, 0, 'the install succeeds');
-    like($out, qr/already configured: fleecing: enabled=1,storage=local-lvm/,
-        'an existing effective fleecing setting is reported as such');
-    is($calls, "status\n", 'no storage is offered and nothing is reconfigured');
-    like($apt, qr/tty=yes/, 'an interactive install still gives APT the terminal');
-};
-
-case 'ineffective-fleecing-replaced-only-after-prompt' => sub {
-    have_script() or do { pass('skipped: script(1) unavailable, no pseudo-terminal'); return };
-    my ($status, $out, $calls) = install_in_terminal(
-        fleece_rc => 1, fleece_line => 'fleecing: enabled=0,storage=local-lvm', input => "tank\n");
-    is($status, 0, 'the install succeeds');
-    like($out, qr/does not enable a storage/, 'the ineffective setting is named before choosing');
-    like($calls, qr/^configure tank --yes$/m,
-        'answering the prompt confirms the replacement with --yes');
-
-    ($status, $out, $calls) = install_in_terminal(input => "tank\n");
-    is($status, 0, 'the install succeeds with no existing setting');
-    like($calls, qr/^configure tank$/m, 'a first-time choice needs no --yes');
-    unlike($calls, qr/--yes/, 'no confirmation flag on a first-time choice');
+    is($calls, '', 'the fleecing helper is never called');
+    like($out, qr/Datacenter.*Storage.*Add.*Restic/s, 'the success message still directs users to the Proxmox UI');
 };
