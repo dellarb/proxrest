@@ -98,6 +98,15 @@ sub properties {
             type => 'string',
             optional => 1,
         },
+        shared => {
+            title => "Shared storage",
+            description => "Set this if any other Proxmox node or cluster can reach the same repository."
+                . " It does not change where backups go; it tells ProxRest never to clear a leftover restic lock"
+                . " by itself, because a lock it cannot see may belong to a node that is still backing up."
+                . " Leave it empty when this node is the only writer.",
+            type => 'boolean',
+            optional => 1,
+        },
     };
 }
 

@@ -20,7 +20,7 @@ Local storage added before automatic protection keeps its explicit **Is Mountpoi
 - `proxrest status <storage>` authenticates to the repository and reports `ok`, `absent`, `wrong-password`, `locked`, or `unavailable`.
 - `proxrest check <storage>` checks the whole repository. Add `--read-data-subset=N%` to verify a sample of the stored data. Use a restore drill to verify that a guest boots.
 - `proxrest list <storage> [--json] [--cached]` lists recovery points and reports rejected or incomplete groups. Use `--cached` to browse the same way as the **Backups** view.
-- `proxrest unlock <storage>` removes stale locks only.
+- `proxrest unlock <storage>` removes stale locks only. Automatic cleanup during a backup covers only a local, non-append-only repository whose locks are all known stale; ProxRest never clears locks on `rest:` (network) or append-only repositories, and never when the storage has **Shared storage** set. Leftover locks are reported and left for you: run `proxrest unlock <storage>` once you have confirmed no backup is running.
 
 Run maintenance commands as root on a node with the storage configured.
 
@@ -40,6 +40,8 @@ Append-only storage disables deletion and destructive maintenance through the pl
 Every writer with the repository password can read all guest data and publish recovery points that look genuine. Use separate repositories and passwords for hosts or tenants that need isolation. Treat restored guest configuration from shared repositories as trusted only when you trust every writer.
 
 Use an exclusive access window for orphan cleanup, repository-wide prune, and external destructive maintenance. A Restic lock covers one command, and a guest backup spans several. An empty lock list and old orphans can coexist with an active backup.
+
+Set **Shared storage** on every storage whose repository another Proxmox node or cluster can reach. It does not change what ProxRest stores; it withdraws automatic stale-lock cleanup, because a lock the plugin cannot see may belong to a node that is still backing up. Leave it empty when this node is the only writer.
 
 1. Pause all backup schedules and manual writers. Finish or cancel active jobs and let restores finish.
 2. Restrict repository access to the maintenance operator for the entire operation.

@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Explain the **Shared storage** checkbox where it is set. The storage option now has a label and help text in
+  the Proxmox dialog saying what it actually does: it does not move or change backups, it withdraws automatic
+  stale-restic-lock cleanup because a lock the plugin cannot see may belong to a node that is still backing up.
+  `docs/recovery.md` states the same rule next to `proxrest unlock` and under *Shared repositories*.
+  No configuration, storage or on-repository format change; storages already marked shared behave as before.
+
 ## 0.1.0~beta10
 
 - Rename the Debian package and CLI from `pve-restic` to `proxrest`, matching the ProxRest product name.
