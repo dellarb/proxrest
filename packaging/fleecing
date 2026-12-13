@@ -9,8 +9,8 @@ use PVE::Tools;
 # Test seam: unit tests point this at a fixture instead of the node's real config.
 my $path = $ENV{PROXREST_VZDUMP_CONF} // '/etc/vzdump.conf';
 my $action = shift @ARGV // '';
-die "Expected list, configure or status\n"
-    unless $action eq 'list' || $action eq 'configure' || $action eq 'status';
+die "Expected list, configure, setup or status\n"
+    unless $action eq 'list' || $action eq 'configure' || $action eq 'setup' || $action eq 'status';
 
 sub read_config {
     return -e $path ? PVE::Tools::file_get_contents($path) : '';
@@ -36,38 +36,156 @@ sub fleecing_lines {
     return grep { /^[ \t]*fleecing[ \t]*:/ } split(/\n/, $config, -1);
 }
 
-if ($action eq 'status') {
+# The last fleecing line, trimmed, and its value; empty when there is none.
+sub fleecing_setting {
     my @lines = fleecing_lines(read_config());
-    exit 2 if !@lines;   # no fleecing setting at all
+    return if !@lines;
     my $line = $lines[-1];
     $line =~ s/^\s+//;
     $line =~ s/\s+$//;
-    print "$line\n";
     my ($value) = $line =~ /^[ \t]*fleecing[ \t]*:(.*)$/;
+    return ($line, $value);
+}
+
+if ($action eq 'status') {
+    my ($line, $value) = fleecing_setting();
+    exit 2 if !defined $line;   # no fleecing setting at all
+    print "$line\n";
     exit(fleecing_effective($value) ? 0 : 1); # 0 effective, 1 present but not effective
 }
 
-my $cfg = PVE::Storage::config();
-my $status = PVE::Storage::storage_info($cfg, 'images');
-my @eligible;
-for my $id (sort keys %$status) {
-    my $s = $status->{$id};
-    next unless $s->{enabled} && $s->{active} && !$s->{shared} && $s->{avail} > 0;
-    my $scfg = $cfg->{ids}->{$id};
-    next unless $s->{type} eq 'lvmthin'
-        || ($s->{type} eq 'zfspool' && $scfg->{sparse})
-        || ($s->{type} eq 'dir' && ($scfg->{preallocation} // 'off') =~ /^(off|metadata)$/);
-    push @eligible, $id;
+sub eligible_storages {
+    my $cfg = PVE::Storage::config();
+    my $status = PVE::Storage::storage_info($cfg, 'images');
+    my @eligible;
+    for my $id (sort keys %$status) {
+        my $s = $status->{$id};
+        next unless $s->{enabled} && $s->{active} && !$s->{shared} && $s->{avail} > 0;
+        my $scfg = $cfg->{ids}->{$id};
+        next unless $s->{type} eq 'lvmthin'
+            || ($s->{type} eq 'zfspool' && $scfg->{sparse})
+            || ($s->{type} eq 'dir' && ($scfg->{preallocation} // 'off') =~ /^(off|metadata)$/);
+        push @eligible, $id;
+    }
+    return (\@eligible, $status);
+}
+
+sub write_configure {
+    my ($id, $yes, $eligible) = @_;
+    die "Storage '$id' is no longer eligible for fleecing\n" unless grep { $_ eq $id } @$eligible;
+
+    my $config = read_config();
+    my @existing = fleecing_lines($config);
+    if (@existing && !$yes) {
+        my $current = $existing[-1];
+        $current =~ s/^\s+//;
+        $current =~ s/\s+$//;
+        die "A fleecing setting already exists in $path: $current\n"
+            . "Re-run with --yes to replace it: proxrest fleecing configure $id --yes\n";
+    }
+
+    my $newline = "fleecing: enabled=1,storage=$id";
+    my @lines = split(/\n/, $config, -1);
+    my $replaced = 0;
+    my @out;
+    for my $line (@lines) {
+        if ($line =~ /^[ \t]*fleecing[ \t]*:/) {
+            if (!$replaced) { push @out, $newline; $replaced = 1 }
+            next; # drop duplicates / the line being replaced
+        }
+        push @out, $line;
+    }
+    if (!$replaced) {
+        pop @out if @out && $out[-1] eq '';  # the artifact of a trailing newline
+        push @out, $newline, '';
+    }
+    my $mode = -e $path ? ((stat($path))[2] & 0777) : 0644;
+    PVE::Tools::file_set_contents($path, join("\n", @out), $mode);
+    print "VM backup fleecing is now configured node-wide: $newline\n";
+}
+
+# Skipping leaves the node-wide default unset: Proxmox then refuses a manual VM
+# backup ("cannot setup backup access without fleecing") unless the job itself
+# carries a per-job fleecing override. Name the interactive command that
+# brings this picker back in a terminal (SSH) at any later time.
+sub skip_setup {
+    print STDERR "Skipped: node-wide fleecing left unset, so manual VM backups will fail without a node-wide fleecing default"
+        . " (a per-job fleecing override can still make a backup effective).\n";
+    print STDERR "Run in a terminal to choose interactively: proxrest fleecing setup\n";
+}
+
+sub read_answer {
+    my $answer = <STDIN>;
+    return '-' if !defined $answer;
+    $answer =~ s/^\s+//;
+    $answer =~ s/\s+$//;
+    return $answer;
 }
 
 if ($action eq 'list') {
     # Always list the choices, configured or not: this is the shortlist for
     # setting or changing the default, and callers report an existing
     # configuration from `status`, not from an empty list.
-    for my $id (@eligible) {
+    my ($eligible, $status) = eligible_storages();
+    for my $id (@$eligible) {
         printf "%s (%.1f GiB free)\n", $id, $status->{$id}->{avail} / (1024 ** 3);
     }
     exit;
+}
+
+if ($action eq 'setup') {
+    # The interactive picker, shared by the installer (after the APT
+    # transaction, with stdin on the terminal) and by
+    # `proxrest fleecing setup` in a terminal at any later time. An existing
+    # effective setting is reported and left alone; an ineffective one is
+    # replaced only when the user picks a storage here, which is the
+    # confirmation write_configure otherwise asks --yes for.
+    my ($line, $value) = fleecing_setting();
+    my $ineffective;
+    if (defined $line) {
+        if (fleecing_effective($value)) {
+            print STDERR "VM backup fleecing is already configured node-wide: $line\n";
+            exit 0;
+        }
+        $ineffective = $line;
+    }
+    my ($eligible, $status) = eligible_storages();
+    if (!@$eligible) {
+        print STDERR "No local storage is eligible for fleecing, so no fleecing setting (node-wide or per-job) can be made effective until one is.\n";
+        print STDERR "Run in a terminal to choose interactively once one exists: proxrest fleecing setup\n";
+        exit 1;
+    }
+    print STDERR "\nFleecing is temporary local storage Proxmox requires for VM backups: it preserves disk blocks a VM overwrites before they are backed up.\n";
+    print STDERR "A node-wide default also applies to other VM backup destinations unless a job overrides it.\n";
+    if (defined $ineffective) {
+        print STDERR "The existing fleecing setting does not enable a storage ($ineffective); choosing a storage below replaces it.\n";
+    }
+    if (@$eligible == 1) {
+        my $id = $eligible->[0];
+        printf STDERR "\nOnly one local storage is eligible for fleecing: %s (%.1f GiB free) - the recommended default.\n",
+            $id, $status->{$id}->{avail} / (1024 ** 3);
+        print STDERR "Use $id as the node-wide fleecing default? [Y/n] ";
+        my $answer = read_answer();
+        if ($answer eq '' || $answer =~ /^y(es)?\z/i || $answer eq $id) {
+            write_configure($id, defined $ineffective ? 1 : 0, $eligible);
+        } else {
+            skip_setup();
+        }
+    } else {
+        print STDERR "\nChoose the storage Proxmox uses as the temporary fleecing area for VM backups:\n\n";
+        print STDERR "   -   (skip for now)\n";
+        for my $id (@$eligible) {
+            printf STDERR "   %s (%.1f GiB free)\n", $id, $status->{$id}->{avail} / (1024 ** 3);
+        }
+        print STDERR "\nStorage id (or - to skip): ";
+        my $answer = read_answer();
+        if ($answer eq '' || $answer eq '-') {
+            skip_setup();
+        } else {
+            write_configure($answer, defined $ineffective ? 1 : 0, $eligible);
+        }
+    }
+    exit 0;
 }
 
 my ($id, $yes);
@@ -77,33 +195,5 @@ for my $arg (@ARGV) {
     else { die "Expected configure <storage> [--yes]\n" }
 }
 die "Expected a storage id\n" if !defined $id;
-die "Storage '$id' is no longer eligible for fleecing\n" unless grep { $_ eq $id } @eligible;
-
-my $config = read_config();
-my @existing = fleecing_lines($config);
-if (@existing && !$yes) {
-    my $current = $existing[-1];
-    $current =~ s/^\s+//;
-    $current =~ s/\s+$//;
-    die "A fleecing setting already exists in $path: $current\n"
-        . "Re-run with --yes to replace it: proxrest fleecing configure $id --yes\n";
-}
-
-my $newline = "fleecing: enabled=1,storage=$id";
-my @lines = split(/\n/, $config, -1);
-my $replaced = 0;
-my @out;
-for my $line (@lines) {
-    if ($line =~ /^[ \t]*fleecing[ \t]*:/) {
-        if (!$replaced) { push @out, $newline; $replaced = 1 }
-        next; # drop duplicates / the line being replaced
-    }
-    push @out, $line;
-}
-if (!$replaced) {
-    pop @out if @out && $out[-1] eq '';  # the artifact of a trailing newline
-    push @out, $newline, '';
-}
-my $mode = -e $path ? ((stat($path))[2] & 0777) : 0644;
-PVE::Tools::file_set_contents($path, join("\n", @out), $mode);
-print "VM backup fleecing is now configured node-wide: $newline\n";
+my ($eligible) = eligible_storages();
+write_configure($id, $yes, $eligible);

@@ -13,11 +13,24 @@
   stale-restic-lock cleanup because a lock the plugin cannot see may belong to a node that is still backing up.
   `docs/recovery.md` states the same rule next to `proxrest unlock` and under *Shared repositories*.
   No configuration, storage or on-repository format change; storages already marked shared behave as before.
-- Trim the README back to a one-line install and no fleecing section. Fleecing is Proxmox's own setting in the
-  backup job's **Advanced** options, enforced by Proxmox in `archive_external`, with Proxmox's error when it is
-  missing; the provider never refuses and only logs a non-blocking warning naming
-  `proxrest fleecing list` and `proxrest fleecing configure`, so the README no longer restates any of it. The
-  unprivileged-container limitation stays, since ProxRest itself refuses those. Documentation only.
+- Restore the interactive fleecing choice after installation. Removing it broke first-run usability: a fresh
+  install succeeded, but the first manual VM **Backup now** then failed with Proxmox's `cannot setup backup
+  access without fleecing`, and that workflow supplies no per-job fleecing override. `install.sh` again offers
+  the eligible local storages (with free space) once the APT transaction has completed — never from the
+  package's maintainer scripts and never while APT/dpkg locks are held — with a single eligible storage
+  offered as the recommended default requiring confirmation. An existing effective node-wide setting is
+  reported and preserved without prompting, an ineffective one is replaced only after a pick, unattended
+  installs (`DEBIAN_FRONTEND=noninteractive` or no terminal) never prompt, and skipping explains that manual
+  VM backups will fail without a node-wide default. The picker lives in the fleecing helper as
+  `proxrest fleecing setup`, so the command the installer prints when setup is skipped or unattended replays
+  it in a terminal (SSH); the completion summary confirms whether node-wide fleecing is configured and with
+  which storage, gives `proxrest fleecing configure <storage>` when it is not, explains that fleecing is
+  temporary local storage whose node-wide default also affects other destinations unless overridden, and
+  ends with Datacenter → Storage → Add → Restic. The installer refuses a published package whose fleecing
+  helper has no interactive setup, so this installer cannot be paired with an older package. Enforcement
+  remains Proxmox's: no provider-side guard is reintroduced.
+- Trim the README back to a one-line install. The unprivileged-container limitation stays, since ProxRest
+  itself refuses those. Documentation only.
 
 ## 0.1.0~beta10
 

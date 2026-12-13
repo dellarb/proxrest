@@ -32,6 +32,7 @@ usage: proxrest <command> ...
   export <storage> <new-file> [--include-secrets --yes]   recovery connection details (0600)
   unlock <storage>                  remove STALE restic locks only (never --remove-all)
   fleecing list                     local storages eligible as the VM fleecing area
+  fleecing setup                    interactively choose the node-wide fleecing default (the installer's picker, replayed in a terminal)
   fleecing configure <storage> [--yes]  set the node-wide fleecing default in /etc/vzdump.conf
                                     (optional: per-job fleecing overrides are also supported;
                                     changing an existing setting requires --yes)
@@ -151,6 +152,9 @@ if ($cmd eq 'status') {
     if ($action eq 'list') {
         usage() if @ARGV;
         @call = ($helper, 'list');
+    } elsif ($action eq 'setup') {
+        usage() if @ARGV;
+        @call = ($helper, 'setup');
     } elsif ($action eq 'configure') {
         my ($target, $yes);
         while (defined(my $a = shift @ARGV)) {

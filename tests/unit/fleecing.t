@@ -51,11 +51,14 @@ sub config {
 }
 sub storage_info {
     my ($cfg, $content) = @_;
-    return {
-        'local-lvm' => { enabled => 1, active => 1, shared => 0, avail => 20 * 1024**3, type => 'lvmthin' },
-        'tank'      => { enabled => 1, active => 1, shared => 0, avail => 5 * 1024**3,  type => 'zfspool' },
-        'thick'     => { enabled => 1, active => 1, shared => 0, avail => 9 * 1024**3,  type => 'dir' },
-    };
+    my $avail = $ENV{FAKE_NO_ELIGIBLE} ? 0 : 1;
+    my %info = (
+        'local-lvm' => { enabled => 1, active => 1, shared => 0, avail => ($avail ? 20 : 0) * 1024**3, type => 'lvmthin' },
+        'tank'      => { enabled => 1, active => 1, shared => 0, avail => ($avail ? 5 : 0) * 1024**3,  type => 'zfspool' },
+        'thick'     => { enabled => 1, active => 1, shared => 0, avail => ($avail ? 9 : 0) * 1024**3,  type => 'dir' },
+    );
+    delete $info{tank} if $ENV{FAKE_SINGLE_STORAGE};
+    return \%info;
 }
 1;
 PM
@@ -120,13 +123,26 @@ PM
 
 sub run_helper {
     my ($dir, $conf_path, @args) = @_;
+    return run_helper_stdin($dir, $conf_path, undef, @args);
+}
+
+# As run_helper, with the child's stdin fed $input (the setup picker's answer).
+sub run_helper_input {
+    my ($dir, $conf_path, $input, @args) = @_;
+    return run_helper_stdin($dir, $conf_path, $input, @args);
+}
+
+sub run_helper_stdin {
+    my ($dir, $conf_path, $input, @args) = @_;
     my $out = "$dir/out";
     open my $fh, '>', $out or die $!;
     close $fh;
+    write_file("$dir/input", $input) if defined $input;
     my $pid = fork // die "fork: $!";
     if (!$pid) {
         open STDOUT, '>', $out or exit 127;
         open STDERR, '>&', \*STDOUT;
+        open STDIN, '<', "$dir/input" or exit 127 if defined $input;
         $ENV{PROXREST_VZDUMP_CONF} = $conf_path;
         $ENV{PERL5LIB} = $dir;
         exec('perl', "-I$dir", $HELPER, @args);
@@ -212,4 +228,97 @@ case 'configure-rejects-ineligible-storage' => sub {
 
     ($rc, $out) = run_helper($dir, $conf, 'configure', 'nosuch');
     isnt($rc, 0, 'an unknown storage is refused');
+};
+
+# `setup` is the interactive picker shared by the installer (after APT) and
+# `proxrest fleecing setup`: it reads one answer from stdin, prompts on
+# stderr, and writes through the same configure path.
+case 'setup-lists-eligible-storages-with-free-space-and-writes-the-pick' => sub {
+    my ($dir, $conf) = fixture("bwlimit: 10240\n");
+    my ($rc, $out) = run_helper_input($dir, $conf, "tank\n", 'setup');
+    is($rc, 0, 'setup succeeds') or note_t($out);
+    like($out, qr/temporary local storage Proxmox requires for VM backups/, 'setup explains what fleecing is');
+    like($out, qr/also applies to other VM backup destinations unless a job overrides it/,
+        'setup explains that a node-wide default affects other destinations unless overridden');
+    like($out, qr/^   local-lvm \(20\.0 GiB free\)$/m, 'setup lists local-lvm with its free space');
+    like($out, qr/^   tank \(5\.0 GiB free\)$/m, 'setup lists tank with its free space');
+    unlike($out, qr/thick/, 'setup does not offer the ineligible storage');
+    like($out, qr/now configured node-wide: fleecing: enabled=1,storage=tank/, 'setup reports the chosen storage');
+    is(slurp($conf), "bwlimit: 10240\nfleecing: enabled=1,storage=tank\n", 'the pick is written as the node-wide default');
+};
+
+case 'setup-skipping-leaves-the-config-and-names-the-interactive-command' => sub {
+    my $before = "bwlimit: 10240\n";
+    my ($dir, $conf) = fixture($before);
+    my ($rc, $out) = run_helper_input($dir, $conf, "-\n", 'setup');
+    is($rc, 0, 'skipping with - succeeds');
+    is(slurp($conf), $before, 'the config is untouched when skipped');
+    like($out, qr/manual VM backups will fail without a node-wide fleecing default/,
+        'skipping warns that manual VM backups will fail without a node-wide default');
+    like($out, qr/Run in a terminal to choose interactively: proxrest fleecing setup/,
+        'skipping names the command that brings the picker back in a terminal');
+
+    ($rc, $out) = run_helper_input($dir, $conf, "\n", 'setup');
+    is($rc, 0, 'skipping with an empty answer succeeds when several storages are eligible');
+    is(slurp($conf), $before, 'the config is still untouched');
+};
+
+case 'setup-preserves-an-effective-setting-without-prompting' => sub {
+    my $before = "fleecing: enabled=1,storage=local-lvm\n";
+    my ($dir, $conf) = fixture($before);
+    my ($rc, $out) = run_helper_input($dir, $conf, "tank\n", 'setup');
+    is($rc, 0, 'setup succeeds on an already configured node');
+    like($out, qr/already configured node-wide: fleecing: enabled=1,storage=local-lvm/,
+        'the existing effective setting is reported');
+    unlike($out, qr/Choose the storage|Storage id/, 'no prompt is shown');
+    is(slurp($conf), $before, 'the existing setting is preserved, never silently modified');
+};
+
+case 'setup-replaces-an-ineffective-setting-only-after-a-pick' => sub {
+    my $before = "fleecing: enabled=0,storage=local-lvm\n";
+    my ($dir, $conf) = fixture($before);
+    my ($rc, $out) = run_helper_input($dir, $conf, "-\n", 'setup');
+    is($rc, 0, 'skipping succeeds');
+    like($out, qr/existing fleecing setting does not enable a storage/, 'the ineffective setting is named');
+    is(slurp($conf), $before, 'skipping leaves the ineffective setting untouched');
+
+    ($dir, $conf) = fixture($before);
+    ($rc, $out) = run_helper_input($dir, $conf, "tank\n", 'setup');
+    is($rc, 0, 'picking a storage succeeds') or note_t($out);
+    is(slurp($conf), "fleecing: enabled=1,storage=tank\n",
+        'answering the prompt replaces the ineffective line (the pick is the confirmation)');
+};
+
+case 'setup-single-eligible-storage-is-the-recommended-default-needing-confirmation' => sub {
+    local $ENV{FAKE_SINGLE_STORAGE} = 1;
+    my ($dir, $conf) = fixture('');
+    my ($rc, $out) = run_helper_input($dir, $conf, "\n", 'setup');
+    is($rc, 0, 'confirming the single storage succeeds') or note_t($out);
+    like($out, qr/Only one local storage is eligible for fleecing: local-lvm \(20\.0 GiB free\)/,
+        'the single eligible storage is named with its free space');
+    like($out, qr/recommended default/, 'it is offered as the recommended default');
+    like($out, qr/Use local-lvm as the node-wide fleecing default\? \[Y\/n\]/,
+        'using it takes an explicit confirmation');
+    is(slurp($conf), "fleecing: enabled=1,storage=local-lvm\n", 'confirming writes it as the default');
+
+    ($dir, $conf) = fixture('');
+    ($rc, $out) = run_helper_input($dir, $conf, "n\n", 'setup');
+    is($rc, 0, 'declining succeeds');
+    is(slurp($conf), '', 'declining leaves the config untouched');
+    like($out, qr/proxrest fleecing setup/, 'declining names the command that brings the picker back');
+
+    ($dir, $conf) = fixture('');
+    ($rc, $out) = run_helper_input($dir, $conf, "y\n", 'setup');
+    is($rc, 0, 'answering y confirms too') or note_t($out);
+    is(slurp($conf), "fleecing: enabled=1,storage=local-lvm\n", 'y writes the single storage as the default');
+};
+
+case 'setup-with-no-eligible-storage-says-so' => sub {
+    local $ENV{FAKE_NO_ELIGIBLE} = 1;
+    my ($dir, $conf) = fixture('');
+    my ($rc, $out) = run_helper_input($dir, $conf, "\n", 'setup');
+    isnt($rc, 0, 'setup fails when nothing is eligible');
+    like($out, qr/No local storage is eligible for fleecing/, 'the reason is stated');
+    like($out, qr/proxrest fleecing setup/, 'the interactive command is named for when one exists');
+    is(slurp($conf), '', 'the config is untouched');
 };

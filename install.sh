@@ -57,9 +57,9 @@ PERL
 
     # This installer and the package it installs change together: refuse a
     # published package that predates this installer (one that still ships a
-    # debconf template, or lacks the fleecing helper the proxrest fleecing
-    # commands call) instead of installing a mismatched pair. The matching
-    # release is not published yet in that case; re-running later is safe.
+    # debconf template, or lacks the fleecing helper the fleecing
+    # setup below calls) instead of installing a mismatched pair. The
+    # matching release is not published yet in that case; re-running is safe.
     if dpkg-deb -I "$package" templates >/dev/null 2>&1; then
         die 'The latest published package does not match this installer (it still asks its fleecing question during installation). The matching release has not been published yet; try again later.'
     fi
@@ -68,20 +68,72 @@ PERL
     # reads the whole listing.
     dpkg-deb -c "$package" | grep 'usr/lib/proxrest/fleecing' >/dev/null ||
         die 'The latest published package does not match this installer (it has no fleecing helper). The matching release has not been published yet; try again later.'
+    # The interactive setup action is part of the pair too: a package whose
+    # helper cannot run the picker below must not be installed under this
+    # installer, or the offer after APT would fail on the node's terminal.
+    dpkg-deb -x "$package" extracted
+    grep "action eq 'setup'" extracted/usr/lib/proxrest/fleecing >/dev/null ||
+        die 'The latest published package does not match this installer (its fleecing helper has no interactive setup). The matching release has not been published yet; try again later.'
 
     # Let APT read the verified package as its unprivileged download user.
     chmod 0711 "$workdir"
     chmod 0644 "$package"
     apt_get update </dev/null
-    # Installation is noninteractive by default, terminal or not, and never
-    # prompts — so no dialog can hold the frontend lock, and no fleecing
-    # setting is changed here; fleecing is configured in the Proxmox UI (or
-    # optionally with the proxrest fleecing commands) instead.
+    # The package install itself never prompts: it always runs noninteractively
+    # with stdin away from any terminal, so no dialog can hold the frontend
+    # lock. Fleecing is offered only afterwards, in fleecing_setup below.
     DEBIAN_FRONTEND=noninteractive apt_get install -y "./$package" </dev/null
 
+    fleecing_setup
+}
+
+fleecing_setup() {
+    # Test seam (unit tests stub the helper); installed path by default.
+    helper=${PROXREST_FLEECING_HELPER:-/usr/lib/proxrest/fleecing}
+    configured=
+    ineffective=
+    if [ -x "$helper" ]; then
+        rc=0
+        existing=$("$helper" status 2>/dev/null) || rc=$?
+        case "$rc" in
+            0) configured=$existing ;;
+            1) ineffective=$existing ;;
+        esac
+        # Offer the fleecing choice only now, after the APT transaction has
+        # completed and no dpkg lock is held (the package's maintainer scripts
+        # never prompt), and only interactively: an unattended install
+        # (DEBIAN_FRONTEND=noninteractive) or one with no terminal never
+        # prompts. An existing effective setting is preserved without a
+        # prompt. The helper owns the picker itself (the same one
+        # `proxrest fleecing setup` replays in a terminal); stdin is put on
+        # the terminal because when this installer is piped to sh, its own
+        # stdin is the script, not the operator.
+        if [ -z "$configured" ] && [ "${DEBIAN_FRONTEND:-}" != noninteractive ] && ( : </dev/tty ) 2>/dev/null; then
+            "$helper" setup </dev/tty || true
+            rc=0
+            existing=$("$helper" status 2>/dev/null) || rc=$?
+            case "$rc" in
+                0) configured=$existing; ineffective= ;;
+                1) ineffective=$existing ;;
+            esac
+        fi
+    fi
+
     printf '\nproxrest installed successfully.\n'
-    printf 'In the Proxmox web interface, go to Datacenter → Storage → Add → Restic to add a repository.\n'
-    printf 'VM backup jobs require fleecing to be enabled under Advanced.\n'
+    if [ -n "$configured" ]; then
+        printf 'Node-wide fleecing is configured: %s\n' "$configured"
+    else
+        if [ -n "$ineffective" ]; then
+            printf 'The existing fleecing setting is not effective (%s).\n' "$ineffective"
+        fi
+        printf 'Node-wide fleecing is not configured, so manual VM backups will fail without it.\n'
+        printf 'Run in a terminal to choose interactively: proxrest fleecing setup\n'
+        configure_cmd='proxrest fleecing configure <storage>'
+        [ -z "$ineffective" ] || configure_cmd="$configure_cmd --yes"
+        printf 'Or configure a storage directly: %s\n' "$configure_cmd"
+    fi
+    printf 'Fleecing is temporary local storage required for VM backups; a node-wide default also affects other VM backup destinations unless a job overrides it.\n'
+    printf 'Next step: Datacenter → Storage → Add → Restic to add a repository.\n'
 }
 
 # Start only after the whole installer has arrived when piped to sh.

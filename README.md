@@ -29,7 +29,7 @@ Run as root on each Proxmox node that will use the storage. Tested on Proxmox VE
 curl -fsSL https://raw.githubusercontent.com/dellarb/proxrest/main/install.sh | sh
 ```
 
-The installer verifies the latest published package (including betas) and installs it with its dependencies through APT.
+The installer verifies the latest published package (including betas) and installs it with its dependencies through APT. The package installation itself never asks a question, so it cannot hold the APT/dpkg lock on a dialog. Afterwards, in a terminal, it offers the local storages eligible for VM fleecing (with their free space) as the node-wide default in `/etc/vzdump.conf` — with one eligible storage, that storage is offered as the recommended default and still needs your confirmation. An existing effective fleecing setting is reported and left alone, and an unattended install (`DEBIAN_FRONTEND=noninteractive`, or no terminal) never prompts: the completion summary prints the command to choose later. Skipping is allowed, but manual VM backups then fail without fleecing (see [Fleecing](#fleecing)).
 
 ## Set up storage
 
@@ -87,12 +87,26 @@ guaranteed throughput. How each figure is measured, what it means and where it c
 
 ## Limitations
 
+**VM backups need fleecing storage.** Fleecing is temporary local storage Proxmox requires for VM backups: it preserves disk blocks a VM overwrites before they have been backed up. Proxmox refuses an external VM backup (`cannot setup backup access without fleecing`) when neither the node-wide default nor a per-job override enables it. The standard manual **Backup now** workflow supplies no per-job override, so it needs the node-wide default — which the installer offers above, and which also applies to other VM backup destinations unless a job overrides it. Container backups do not use fleecing.
+
 **Container backups and restores are limited to unprivileged containers.** Proxmox’s external backup API doesn’t
 allow privileged containers to be restored from plugin storage, so ProxRest refuses to back them up rather than
 create backups that can’t be restored through Proxmox. Use a standard Proxmox backup destination for privileged
 containers.
 
 ## Advanced
+
+### Fleecing
+
+See [Limitations](#limitations) for why VM backups need it. `proxrest fleecing setup` replays the installer's interactive choice in a terminal (SSH) at any time — this is also the command the installer prints when fleecing setup is skipped or unattended. Or set the node-wide default (`fleecing: enabled=1,storage=local-lvm` in `/etc/vzdump.conf`) directly, from a terminal on the node — changing an existing default takes an explicit `--yes`:
+
+```sh
+proxrest fleecing list
+proxrest fleecing configure <storage>          # first time
+proxrest fleecing configure <storage> --yes    # change it later
+```
+
+Enforcement is Proxmox's, not ProxRest's. What counts is the *effective* fleecing setting: fleecing enabled with a storage named, whether from the node-wide default in `/etc/vzdump.conf` (set by hand or through Proxmox just as well as by these commands) or from the job itself. Proxmox merges the two and, when the effective settings do not enable fleecing — no setting, or `enabled=0` — refuses the VM backup before any data is streamed. ProxRest does not re-check this: it only logs a warning, naming the two commands above, when the node-wide default alone does not enable fleecing, and that warning never blocks a backup. The node-wide default matters for the manual **Backup now** workflow, which has no per-job override; scheduled jobs can pick their own **Fleecing Storage** under **Advanced** (or `--fleecing` on the CLI), and a per-job choice works with no node-wide default at all. Container backups are unaffected.
 
 ### Other installation methods
 
