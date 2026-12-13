@@ -13,12 +13,14 @@
   instead, and what the flag means for a restic repository (no automatic stale-lock cleanup) stays documented
   in `docs/recovery.md`. A unit case now fails if a plugin property ever repeats a base Proxmox property again.
 - Fix the fleecing summary reporting a setting it had just written as ineffective. `packaging/fleecing` parsed
-  `fleecing:` values with `PVE::JSONSchema::parse_property_string`, but the `backup-fleecing` format is
-  registered by `PVE::VZDump::Common`, which the helper never loaded; the parser died on the unknown format and
-  every value looked ineffective. A fresh install therefore ended with `fleecing: enabled=1,storage=local-lvm`
-  in `/etc/vzdump.conf` and the summary saying node-wide fleecing is not configured, and `proxrest fleecing
-  setup` re-offered to replace a correct setting. The helper now loads that module, and the unit fixture only
-  accepts a fleecing value once the format has been registered, as on a real node.
+  `fleecing:` values with `PVE::JSONSchema::parse_property_string`, but Proxmox's own file reader never passes that
+  function the raw config text: the `backup-fleecing` format is registered by `PVE::VZDump::Common`, which the
+  helper never loaded, and the value it read still carried the space after `fleecing:` (` enabled=1,...`), which
+  the parser rejects as an unknown property. Either way the parse failed, so every setting looked ineffective: a
+  fresh install ended with `fleecing: enabled=1,storage=local-lvm` in `/etc/vzdump.conf` and the summary saying
+  node-wide fleecing is not configured, and `proxrest fleecing setup` re-offered to replace a correct setting.
+  The helper now loads that module and trims the value, and the unit fixture only accepts a value that is both
+  registered and whitespace-free, as on a real node.
 ## 0.1.0~beta11
 
 - Finish the `proxrest` naming throughout, with no compatibility shim for the former name. Snapshot tags, the

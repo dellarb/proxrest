@@ -40,7 +40,8 @@ sub fleecing_lines {
     return grep { /^[ \t]*fleecing[ \t]*:/ } split(/\n/, $config, -1);
 }
 
-# The last fleecing line, trimmed, and its value; empty when there is none.
+# The last fleecing line, trimmed, and its value (also trimmed: the parser accepts a
+# property string, not the config syntax around it); empty when there is none.
 sub fleecing_setting {
     my @lines = fleecing_lines(read_config());
     return if !@lines;
@@ -48,6 +49,8 @@ sub fleecing_setting {
     $line =~ s/^\s+//;
     $line =~ s/\s+$//;
     my ($value) = $line =~ /^[ \t]*fleecing[ \t]*:(.*)$/;
+    $value =~ s/^\s+// if defined $value;
+    $value =~ s/\s+$// if defined $value;
     return ($line, $value);
 }
 

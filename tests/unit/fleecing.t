@@ -93,20 +93,16 @@ sub parse_property_string {
     my ($format, $value) = @_;
     die "unknown format '$format'\n" if !$FORMATS{$format};
     my %settings;
-    for my $token (split(/,/, $value // '')) {
-        $token =~ s/^\s+//;
-        $token =~ s/\s+$//;
+    for my $token (split(/,/, $value // '', -1)) {
         next if $token eq '';
-        if ($token =~ /^([A-Za-z0-9_-]+)\s*=\s*(.*)$/) {
-            $settings{$1} = $2;
-        } else {
-            $settings{enabled} = $token;
-        }
+        # No trimming: the real parser takes a property string, so whitespace around a
+        # key (as in the config line 'fleecing: enabled=1,...') makes it an unknown property.
+        die "format error: property '$token' is not defined in schema\n"
+            if $token !~ /^([A-Za-z0-9_-]+)=(.*)$/;
+        $settings{$1} = $2;
     }
-    if (defined $settings{enabled}) {
-        $settings{enabled} = lc($settings{enabled}) eq 'true' ? 1
-            : lc($settings{enabled}) eq 'false' ? 0
-            : $settings{enabled} ? 1 : 0;
+    if (defined(my $enabled = $settings{enabled})) {
+        $settings{enabled} = $enabled =~ /^(?:1|true)$/i ? 1 : 0;
     }
     die "'storage' parameter is required when 'enabled' is set\n"
         if $settings{enabled} && !length($settings{storage} // '');
