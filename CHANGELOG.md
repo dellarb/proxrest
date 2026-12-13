@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.1.0~beta7
+
+- First release candidate qualification build. Repackages the `0.1.0~beta6` source with the documentation updates
+  merged since that build: the README explains why ProxRest exists and how it compares with other backup approaches,
+  states the native Proxmox storage-plugin workflow, and clarifies the Restic server requirement. No runtime change.
+
 ## 0.1.0~beta6
 
 - Packaging only: rebuilds the same source as `0.1.0~beta5` so that the candidate carries the two inventory-scope
