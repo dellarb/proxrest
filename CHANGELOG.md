@@ -25,8 +25,8 @@
   line inside a vzdump stanza under Proxmox's own `cfs_lock_file('jobs.cfg')` and never reserialises a stanza,
   so unknown job types and properties pass through byte for byte; jobs on other storages (PBS, dir) keep their
   own fleecing choice, since there disabling it is legitimate. No repository, storage or credential changes.
-- Bump to `0.1.0~beta15`; the package now also refuses to be paired with an installer that cannot repair jobs,
-  and vice versa: `install.sh` requires the helper's `jobs` action before it installs a published package.
+- Bump to `0.1.0~beta15`. `install.sh` now also requires the helper's `jobs` action before installing a published
+  package: a package without it would leave every job saved in the UI broken.
 - Trim the README back to a one-line install again, dropping the fleecing Limitation and the
   Advanced → Fleecing section that crept back in with the restored installer picker. The installer
   verifies the plugin registered and now decides fleecing at runtime, printing the commands to list or set it,
