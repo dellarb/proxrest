@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.1.0~beta14
+
 - Fix `proxrest fleecing storage-types` dying with `Undefined subroutine &PVE::Storage::Plugin::types`: that
   function does not exist in Proxmox. The helper now reads the registry from `PVE::Storage::Plugin->private()->{plugins}`,
   so the post-install check no longer blocks a correctly loaded plugin.
