@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Trim the README back to a one-line install again, dropping the fleecing Limitation and the
+  Advanced → Fleecing section that crept back in with the restored installer picker. The installer
+  still verifies the plugin registered and offers fleecing at runtime, printing the commands to replay
+  or set it, and the provider's warning still names them; the README no longer restates Proxmox's own
+  fleecing enforcement. The unprivileged-container limitation stays, since ProxRest itself refuses
+  those. Documentation only.
+
 ## 0.1.0~beta14
 
 - Fix `proxrest fleecing storage-types` dying with `Undefined subroutine &PVE::Storage::Plugin::types`: that
