@@ -191,16 +191,22 @@ if ($action eq 'setup') {
         }
     } else {
         print STDERR "\nChoose the storage Proxmox uses as the temporary fleecing area for VM backups:\n\n";
-        print STDERR "   -   (skip for now)\n";
+        my $n = 0;
         for my $id (@$eligible) {
-            printf STDERR "   %s (%.1f GiB free)\n", $id, $status->{$id}->{avail} / (1024 ** 3);
+            $n++;
+            printf STDERR "   (%d)  %s (%.1f GiB free)\n", $n, $id, $status->{$id}->{avail} / (1024 ** 3);
         }
-        print STDERR "\nStorage id (or - to skip): ";
+        print STDERR "   (0)  skip for now\n";
+        print STDERR "\nType a number (0-$n) and press Enter: ";
         my $answer = read_answer();
-        if ($answer eq '' || $answer eq '-') {
+        my $pick = $answer;
+        if ($answer =~ /^[1-9][0-9]*\z/ && $answer <= @$eligible) {
+            $pick = $eligible->[$answer - 1];
+        }
+        if ($answer eq '' || $answer eq '-' || $answer eq '0') {
             skip_setup();
         } else {
-            write_configure($answer, defined $ineffective ? 1 : 0, $eligible);
+            write_configure($pick, defined $ineffective ? 1 : 0, $eligible);
         }
     }
     exit 0;

@@ -284,13 +284,14 @@ case 'configure-rejects-ineligible-storage' => sub {
 # stderr, and writes through the same configure path.
 case 'setup-lists-eligible-storages-with-free-space-and-writes-the-pick' => sub {
     my ($dir, $conf) = fixture("bwlimit: 10240\n");
-    my ($rc, $out) = run_helper_input($dir, $conf, "tank\n", 'setup');
+    my ($rc, $out) = run_helper_input($dir, $conf, "2\n", 'setup');
     is($rc, 0, 'setup succeeds') or note_t($out);
     like($out, qr/temporary local storage Proxmox requires for VM backups/, 'setup explains what fleecing is');
     like($out, qr/also applies to other VM backup destinations unless a job overrides it/,
         'setup explains that a node-wide default affects other destinations unless overridden');
-    like($out, qr/^   local-lvm \(20\.0 GiB free\)$/m, 'setup lists local-lvm with its free space');
-    like($out, qr/^   tank \(5\.0 GiB free\)$/m, 'setup lists tank with its free space');
+    like($out, qr{^   \(1\)  local-lvm \(20\.0 GiB free\)$}m, "setup lists local-lvm as option 1 with its free space");
+    like($out, qr{^   \(2\)  tank \(5\.0 GiB free\)$}m, "setup lists tank as option 2 with its free space");
+    like($out, qr{^   \(0\)  skip for now$}m, 'setup offers 0 to skip');
     unlike($out, qr/thick/, 'setup does not offer the ineligible storage');
     like($out, qr/now configured node-wide: fleecing: enabled=1,storage=tank/, 'setup reports the chosen storage');
     is(slurp($conf), "bwlimit: 10240\nfleecing: enabled=1,storage=tank\n", 'the pick is written as the node-wide default');

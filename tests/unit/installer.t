@@ -149,7 +149,7 @@ case "$1" in
             esac
         else
             printf 'Choose the storage Proxmox uses as the temporary fleecing area for VM backups:\n\n' >&2
-            printf '   -   (skip for now)\n   local-lvm (10.0 GiB free)\n   tank (5.0 GiB free)\n' >&2
+            printf "   (1)  local-lvm (10.0 GiB free)\n   (2)  tank (5.0 GiB free)\n   (0)  skip for now\n" >&2
             printf 'Storage id (or - to skip): ' >&2
             answer=-; read -r answer || answer=-
             case "$answer" in
