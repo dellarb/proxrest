@@ -1,15 +1,20 @@
 # Changelog
 
-## 0.1.0~beta15
+## 0.1.0~beta16
 
-- Configure the node-wide fleecing default during installation without asking, and in unattended installs
-  too. `install.sh` used to offer a picker only on a terminal, so a noninteractive install ended with no
-  fleecing setting at all, and every manual VM **Backup now** was then refused by Proxmox. The helper's
-  `setup` action (what the installer runs, and what `proxrest fleecing setup` replays) now decides instead of
-  asking: it keeps an existing effective setting and otherwise sets the eligible local storage with the most
-  free space, stating its free space and that a node-wide default also affects other destinations unless a
-  job overrides it. The interactive menu and its skip option are gone; an explicit choice is still available
-  as `proxrest fleecing configure <storage> [--yes]`.
+- Offer the fleecing choice during installation again, with the recommended storage already selected so Enter
+  is enough. `install.sh` used to offer a picker only on a terminal, so a noninteractive install ended with no
+  fleecing setting at all and every manual VM **Backup now** was then refused by Proxmox. The helper's `setup`
+  action (what the installer runs, and what `proxrest fleecing setup [--auto]` replays) now lists the eligible
+  local storages with the one holding the most free space marked `[X]` - fleecing absorbs a guest's writes
+  while its disks are read, so free space is what makes a storage suitable - and `Press Enter to use <storage>`
+  accepts it with no second confirmation and no decision to make. A number or a storage id picks another one,
+  an unknown answer is re-asked, and input that ends without an answer takes the recommendation, so a terminal
+  that disappears cannot leave the node with no default. Unattended installs (no terminal, or
+  `DEBIAN_FRONTEND=noninteractive`) take that same recommendation without a menu through `setup --auto`. There
+  is no skip option: a node with no node-wide default cannot back up a VM, because Proxmox's own job dialog
+  writes its own (disabled) fleecing override on every save. An effective setting is still preserved without
+  asking, and an explicit choice is still available as `proxrest fleecing configure <storage> [--yes]`.
 - Repair backup jobs that disable fleecing, and keep repairing them. Proxmox's own backup-job dialog shows a
   **Fleecing** checkbox that starts unticked and is submitted on every save (pve-manager's
   `BackupAdvancedOptions.js`, `value: 0`), so a job created *or edited* in the UI carries `fleecing: 0`.
@@ -25,7 +30,7 @@
   line inside a vzdump stanza under Proxmox's own `cfs_lock_file('jobs.cfg')` and never reserialises a stanza,
   so unknown job types and properties pass through byte for byte; jobs on other storages (PBS, dir) keep their
   own fleecing choice, since there disabling it is legitimate. No repository, storage or credential changes.
-- Bump to `0.1.0~beta15`. `install.sh` now also requires the helper's `jobs` action before installing a published
+- Bump to `0.1.0~beta16`. `install.sh` now also requires the helper's `jobs` action before installing a published
   package: a package without it would leave every job saved in the UI broken.
 - Trim the README back to a one-line install again, dropping the fleecing Limitation and the
   Advanced → Fleecing section that crept back in with the restored installer picker. The installer

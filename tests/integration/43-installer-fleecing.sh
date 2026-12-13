@@ -7,8 +7,9 @@
 #   * the package install itself never prompts: no debconf question exists and an unattended
 #     reinstall leaves /etc/vzdump.conf exactly as it was; the fleecing step afterwards
 #     (install.sh, and this helper's setup action that `proxrest fleecing setup` replays)
-#     never asks either: it decides the node-wide default from the node's storages and
-#     preserves an effective setting
+#     shows the eligible storages with the recommended one pre-selected, so Enter accepts
+#     it in one keystroke; with no terminal or no answer it takes that recommendation, and
+#     an effective setting is preserved
 #   * a backup job saved in the Proxmox UI pins fleecing off ('fleecing: 0', what the GUI's
 #     unticked Fleecing checkbox submits), and Proxmox then refuses every VM in that job;
 #     `proxrest fleecing jobs` reports exactly those jobs and `--fix` clears the override so
@@ -174,23 +175,48 @@ vzdump "$CT_SRC" --storage "$S" --mode snapshot > "$ART/backup-container.log" 2>
 CT_VOLID=$(newest_volid "$S" $CT_SRC)
 [ -n "$CT_VOLID" ] || { record "$NAME" FAIL "the container backup published no recovery point"; exit 1; }
 
-# `proxrest fleecing setup` - what install.sh runs after APT, with no terminal and no
-# question - decides the node-wide default itself, from the eligible storages the node has.
-# It must not wait for an answer: Proxmox's own backup-job dialog writes a per-job fleecing
-# override on every save, so an unattended install would otherwise end up with no default.
+# `proxrest fleecing setup` - what install.sh runs after APT - offers the eligible local
+# storages with the one holding the most free space already selected, so Enter accepts it and
+# the install moves on. With no answer at all (no terminal, input closed) that same
+# recommendation is taken, so no install shape can end up without a node-wide default, which
+# Proxmox's own job dialog would otherwise make irrelevant by writing a disabled per-job
+# fleecing override on every save.
 : > "$VZDUMP_CONF"
 proxrest fleecing setup < /dev/null > "$ART/fleecing-setup-auto.log" 2>&1 \
-  || { record "$NAME" FAIL "'proxrest fleecing setup' failed without a terminal: $(tail -2 "$ART/fleecing-setup-auto.log")"; exit 1; }
+  || { record "$NAME" FAIL "'proxrest fleecing setup' failed with no answer available: $(tail -2 "$ART/fleecing-setup-auto.log")"; exit 1; }
 assert_grep 'now configured node-wide: fleecing: enabled=1,storage=' "$ART/fleecing-setup-auto.log" \
-  || { record "$NAME" FAIL "fleecing setup wrote no default without a terminal: $(tail -5 "$ART/fleecing-setup-auto.log")"; exit 1; }
+  || { record "$NAME" FAIL "fleecing setup wrote no default with no answer available: $(tail -5 "$ART/fleecing-setup-auto.log")"; exit 1; }
 assert_grep 'eligible local storage with the most free space' "$ART/fleecing-setup-auto.log" \
   || { record "$NAME" FAIL "fleecing setup does not state how it chose: $(tail -5 "$ART/fleecing-setup-auto.log")"; exit 1; }
 AUTO=$(sed -n 's/.*fleecing: enabled=1,storage=\([^ ]*\)$/\1/p' "$ART/fleecing-setup-auto.log" | tail -1)
 [ -n "$AUTO" ] || { record "$NAME" FAIL "fleecing setup named no storage"; exit 1; }
+assert_grep "^  \[X\] [0-9][0-9]*  $AUTO " "$ART/fleecing-setup-auto.log" \
+  || { record "$NAME" FAIL "the menu does not mark '$AUTO' as the pre-selected storage: $(tail -8 "$ART/fleecing-setup-auto.log")"; exit 1; }
+assert_grep "Press Enter to use $AUTO" "$ART/fleecing-setup-auto.log" \
+  || { record "$NAME" FAIL "the menu does not say Enter takes '$AUTO': $(tail -8 "$ART/fleecing-setup-auto.log")"; exit 1; }
 grep -q "^$AUTO " "$ART/eligible" \
   || { record "$NAME" FAIL "fleecing setup chose '$AUTO', which the helper does not list as eligible"; exit 1; }
 assert_grep "^[[:space:]]*fleecing[[:space:]]*:[[:space:]]*enabled=1,storage=$AUTO[[:space:]]*$" "$VZDUMP_CONF" \
   || { record "$NAME" FAIL "fleecing setup did not write its choice to $VZDUMP_CONF"; exit 1; }
+
+# Enter accepts the pre-selection unchanged, and a number picks another storage instead.
+: > "$VZDUMP_CONF"
+printf '\n' | proxrest fleecing setup > "$ART/fleecing-setup-enter.log" 2>&1 \
+  || { record "$NAME" FAIL "'proxrest fleecing setup' failed on Enter: $(tail -2 "$ART/fleecing-setup-enter.log")"; exit 1; }
+assert_grep "^[[:space:]]*fleecing[[:space:]]*:[[:space:]]*enabled=1,storage=$AUTO[[:space:]]*$" "$VZDUMP_CONF" \
+  || { record "$NAME" FAIL "Enter did not accept the pre-selected storage '$AUTO'"; exit 1; }
+if read -r OTHER_NUM OTHER_ID <<< "$(sed -n 's/^  \[ \] \([0-9][0-9]*\)  \([^ ]*\) .*/\1 \2/p' "$ART/fleecing-setup-enter.log" | head -1)"; then :; fi
+if [ -n "${OTHER_ID:-}" ]; then
+  : > "$VZDUMP_CONF"
+  printf '%s\n' "$OTHER_NUM" | proxrest fleecing setup > "$ART/fleecing-setup-other.log" 2>&1 \
+    || { record "$NAME" FAIL "choosing storage $OTHER_NUM failed: $(tail -2 "$ART/fleecing-setup-other.log")"; exit 1; }
+  assert_grep "^[[:space:]]*fleecing[[:space:]]*:[[:space:]]*enabled=1,storage=$OTHER_ID[[:space:]]*$" "$VZDUMP_CONF" \
+    || { record "$NAME" FAIL "choosing $OTHER_NUM did not configure '$OTHER_ID'"; exit 1; }
+  assert_grep "Using $OTHER_ID .*as chosen" "$ART/fleecing-setup-other.log" \
+    || { record "$NAME" FAIL "the chosen storage is not reported as chosen: $(tail -5 "$ART/fleecing-setup-other.log")"; exit 1; }
+else
+  record "$NAME" INFO "only one storage is eligible for fleecing on this host, so 'choose another by number' was not exercised"
+fi
 
 # The CLI writes the node-wide default, and the same backup now succeeds using it.
 : > "$VZDUMP_CONF"
@@ -285,4 +311,4 @@ VOLID=$(newest_volid "$S" $VM_SRC)
 
 restore_config
 CONF_CHANGED=0
-record "$NAME" PASS "the package install itself never prompts and leaves $VZDUMP_CONF untouched on an unattended reinstall, and the fleecing step that follows never asks either: with no terminal 'proxrest fleecing setup' decides the node-wide default from the node's eligible local storages and preserves an effective setting; Proxmox natively refuses VM backups with no effective fleecing (absent or enabled=0, running or stopped) and with an unavailable per-job fleecing storage, publishing nothing, while the provider only warns naming 'proxrest fleecing configure' and per-job overrides; per-job --fleecing succeeds with no node default for running and stopped VMs and a container backup is unaffected; 'proxrest fleecing configure $CHOICE' writes the default and backups use it; reconfiguring needs --yes and replaces the line with storage=$OTHER ($VOLID, $CT_VOLID); a backup job carrying the UI's 'fleecing: 0' is reported by 'proxrest fleecing jobs' (exit 1), repaired by --fix leaving every other stanza byte-identical, is a no-op on a second run and under the packaged repair service, and the job is deleted again"
+record "$NAME" PASS "the package install itself never prompts and leaves $VZDUMP_CONF untouched on an unattended reinstall; the fleecing step after APT offers the eligible local storages with the one holding the most free space marked [X], and Enter accepts that pre-selection in one keystroke (a number selects another, and with no answer at all the recommendation is taken, so no install shape ends up without a default); an effective setting is preserved on a re-run; Proxmox natively refuses VM backups with no effective fleecing (absent or enabled=0, running or stopped) and with an unavailable per-job fleecing storage, publishing nothing, while the provider only warns naming 'proxrest fleecing configure' and per-job overrides; per-job --fleecing succeeds with no node default for running and stopped VMs and a container backup is unaffected; 'proxrest fleecing configure $CHOICE' writes the default and backups use it; reconfiguring needs --yes and replaces the line with storage=$OTHER ($VOLID, $CT_VOLID); a backup job carrying the UI's 'fleecing: 0' is reported by 'proxrest fleecing jobs' (exit 1), repaired by --fix leaving every other stanza byte-identical, is a no-op on a second run and under the packaged repair service, and the job is deleted again"

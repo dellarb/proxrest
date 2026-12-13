@@ -129,13 +129,17 @@ fleecing_setup() {
     configured=
     jobs_report=
     if [ -x "$helper" ]; then
-        # Never a question, and never skipped when there is no terminal: Proxmox's own
-        # backup-job dialog writes its own fleecing override on every save, so the
-        # node-wide default is the only setting that reaches a manual backup - and the
-        # one a job inherits once its own override is cleared below. An effective setting
-        # is kept unchanged; an ineffective or missing one is set to the eligible local
-        # storage with the most free space.
-        "$helper" setup || true
+        # Never skipped: Proxmox's own backup-job dialog writes its own fleecing override
+        # on every save, so the node-wide default is the only setting that reaches a manual
+        # backup - and the one a job inherits once its own override is cleared below. On a
+        # terminal the operator sees the eligible storages with the recommended one already
+        # selected and Enter takes it; unattended, --auto takes that same recommendation.
+        # An effective setting is kept unchanged either way.
+        if [ "${DEBIAN_FRONTEND:-}" != noninteractive ] && ( : </dev/tty ) 2>/dev/null; then
+            "$helper" setup </dev/tty || true
+        else
+            "$helper" setup --auto || true
+        fi
         rc=0
         configured=$("$helper" status 2>/dev/null) || rc=$?
         [ "$rc" = 0 ] || configured=

@@ -137,14 +137,51 @@ sub best_eligible {
     return $sorted[0];
 }
 
-# The node-wide default is chosen, never asked for. Proxmox's own backup-job
-# dialog writes its own fleecing override on every save, so this setting is the
-# only one that reaches manual backups and the one a job inherits once its own
-# override is cleared - it must exist without an operator answering a question.
-# An existing effective setting is reported and left alone; an ineffective one is
-# replaced, which is the same confirmation `configure --yes` gives explicitly.
+sub read_answer {
+    my $answer = <STDIN>;
+    return '-' if !defined $answer;   # no terminal, or input exhausted: take the default
+    $answer =~ s/^\s+//;
+    $answer =~ s/\s+$//;
+    return $answer;
+}
+
+# The menu marks the recommended storage and takes it on Enter, so the common case
+# is one keystroke and no decision. There is deliberately no "skip": a node without
+# a node-wide default cannot back up a VM, and Proxmox's own backup-job dialog hides
+# the per-job alternative behind a checkbox it never enables by default.
+sub prompt_for_storage {
+    my ($eligible, $status, $default) = @_;
+    print STDERR "Fleecing is temporary local storage Proxmox requires for VM backups; a node-wide default"
+        . " also applies to other VM backup destinations unless a job overrides it.\n\n";
+    print STDERR "Choose the storage Proxmox uses as the temporary fleecing area for VM backups:\n";
+    my %number;
+    my $n = 0;
+    for my $id (@$eligible) {
+        $n++;
+        $number{$n} = $id;
+        printf STDERR "  [%s] %d  %s (%.1f GiB free)\n", ($id eq $default ? 'X' : ' '), $n, $id,
+            $status->{$id}->{avail} / (1024 ** 3);
+    }
+    while (1) {
+        printf STDERR "Press Enter to use %s, or type a number (1-%d): ", $default, $n;
+        my $answer = read_answer();
+        return $default if $answer eq '' || $answer eq '-' || $answer eq $default;
+        return $number{$answer} if exists $number{$answer};
+        return $answer if grep { $_ eq $answer } @$eligible;
+        print STDERR "'$answer' is not one of the choices.\n";
+    }
+}
+
+# The node-wide default. Proxmox's own backup-job dialog writes its own fleecing
+# override on every save, so this setting is the only one that reaches manual
+# backups, and the one a job inherits once its own override is cleared; the repair
+# below therefore needs it to exist. An existing effective setting is reported and
+# left alone, and an ineffective one is replaced - the same confirmation
+# `configure --yes` gives explicitly. With $auto (the installer on a node with no
+# terminal, and the repair service) the recommended storage is taken without
+# asking; otherwise the operator sees it pre-selected and accepts it with Enter.
 sub configure_default {
-    my ($quiet) = @_;
+    my ($quiet, $auto) = @_;
     my ($line, $value) = fleecing_setting();
     if (defined $line && fleecing_effective($value)) {
         print "Node-wide fleecing is already configured: $line\n" unless $quiet;
@@ -161,12 +198,24 @@ sub configure_default {
             unless $quiet;
         return 0;
     }
-    my $id = best_eligible($eligible, $status);
+    # The recommended default is the eligible local storage with the most free
+    # space: fleecing exists to absorb a guest's writes while its disks are read,
+    # so free space is what makes a storage a good fleecing area.
+    my $default = best_eligible($eligible, $status);
+    my $id = $default;
     print "Fleecing is temporary local storage Proxmox requires for VM backups; a node-wide default"
-        . " also applies to other VM backup destinations unless a job overrides it.\n" unless $quiet;
+        . " also applies to other VM backup destinations unless a job overrides it.\n" if $auto && !$quiet;
+    if (!$auto && !$quiet) {
+        $id = prompt_for_storage($eligible, $status, $default);
+    }
     write_configure($id, defined $line ? 1 : 0, $eligible);
-    printf "Selected %s (%.1f GiB free): the eligible local storage with the most free space.\n",
-        $id, $status->{$id}->{avail} / (1024 ** 3) unless $quiet;
+    if ($id eq $default) {
+        printf "Selected %s (%.1f GiB free): the eligible local storage with the most free space.\n",
+            $id, $status->{$id}->{avail} / (1024 ** 3) unless $quiet;
+    } else {
+        printf "Using %s (%.1f GiB free), as chosen.\n", $id, $status->{$id}->{avail} / (1024 ** 3)
+            unless $quiet;
+    }
     return 1;
 }
 
@@ -272,8 +321,9 @@ if ($action eq 'jobs') {
 
     # Clearing an override is pointless with nothing to inherit, so make sure the
     # node-wide default is effective first; without an eligible storage there is
-    # nothing this helper can do and the jobs are left exactly as they are.
-    exit 1 if !configure_default($quiet);
+    # nothing this helper can do and the jobs are left exactly as they are. The
+    # repair service runs unattended, so it never asks.
+    exit 1 if !configure_default($quiet, 1);
 
     my %drop;
     for my $job (@$blocked) {
@@ -307,12 +357,17 @@ if ($action eq 'list') {
 }
 
 if ($action eq 'setup') {
-    # What install.sh runs after APT, and `proxrest fleecing setup` replays: it
-    # decides the node-wide default from the storages the node has, and never
-    # waits for input, so an unattended install ends up in the same state as an
-    # interactive one.
-    die "Expected setup\n" if @ARGV;
-    exit(configure_default(0) ? 0 : 1);
+    # What install.sh runs after APT, and `proxrest fleecing setup` replays. On a
+    # terminal it offers the eligible storages with the recommended one already
+    # selected, so Enter is enough; --auto (and any caller without a terminal)
+    # takes that recommendation without asking, so an unattended install ends up
+    # in the same working state as an interactive one.
+    my $auto = 0;
+    for my $arg (@ARGV) {
+        die "Expected setup [--auto]\n" unless $arg eq '--auto';
+        $auto = 1;
+    }
+    exit(configure_default(0, $auto) ? 0 : 1);
 }
 
 my ($id, $yes);

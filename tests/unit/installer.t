@@ -133,7 +133,6 @@ case "$1" in
     list)
         printf 'local-lvm (10.0 GiB free)\n' ;;
     setup)
-        printf 'Fleecing is temporary local storage Proxmox requires for VM backups; a node-wide default also applies to other VM backup destinations unless a job overrides it.\n'
         if [ -f "$FIXTURE_DIR/fleeced" ]; then
             printf 'Node-wide fleecing is already configured: fleecing: enabled=1,storage=%s\n' "$(cat "$FIXTURE_DIR/fleeced")"
             exit 0
@@ -143,9 +142,18 @@ case "$1" in
             printf 'Run in a terminal once one exists to list the choices: proxrest fleecing list\n' >&2
             exit 1
         fi
-        printf 'VM backup fleecing is now configured node-wide: fleecing: enabled=1,storage=local-lvm\n'
-        printf 'Selected local-lvm (10.0 GiB free): the eligible local storage with the most free space.\n'
-        printf 'local-lvm\n' > "$FIXTURE_DIR/fleeced" ;;
+        if [ "${2:-}" = --auto ]; then
+            printf 'Fleecing is temporary local storage Proxmox requires for VM backups; a node-wide default also applies to other VM backup destinations unless a job overrides it.\n'
+            pick=local-lvm
+        else
+            printf 'Fleecing is temporary local storage Proxmox requires for VM backups.\n\n' >&2
+            printf '  [X] 1  local-lvm (10.0 GiB free)\n  [ ] 2  tank (5.0 GiB free)\n' >&2
+            printf 'Press Enter to use local-lvm, or type a number (1-2): ' >&2
+            answer=; read -r answer || answer=
+            case "$answer" in 2|tank) pick=tank ;; *) pick=local-lvm ;; esac
+        fi
+        printf 'VM backup fleecing is now configured node-wide: fleecing: enabled=1,storage=%s\n' "$pick"
+        printf '%s\n' "$pick" > "$FIXTURE_DIR/fleeced" ;;
     jobs)
         [ "$2" = --fix ] || { printf 'backup-x (storage local-lvm): fleecing 0 - Proxmox refuses VM backups for this job\n'; exit 1; }
         printf '%s\n' "${FAKE_JOBS_REPORT:-No backup job disables fleecing.}" ;;
@@ -286,7 +294,7 @@ case 'healthy-plugin-registry-configures-fleecing-without-a-terminal' => sub {
     local $ENV{PROXREST_FLEECING_HELPER} = "$dir/helper";
     my $output = `sh "$ROOT/install.sh" 2>&1`;
     is($? >> 8, 0, 'the install succeeds when Proxmox registers the restic storage type');
-    is(slurp("$dir/helper-calls"), "storage-types\nsetup\nstatus\njobs --fix\n",
+    is(slurp("$dir/helper-calls"), "storage-types\nsetup --auto\nstatus\njobs --fix\n",
         "the registry is verified, the default decided, then the backup jobs repaired, in that order");
     unlike($output, qr/Registered storage types:/, 'a registered plugin prints no diagnostic');
     like($output, qr/Node-wide fleecing is configured: fleecing: enabled=1,storage=local-lvm/,
@@ -294,6 +302,59 @@ case 'healthy-plugin-registry-configures-fleecing-without-a-terminal' => sub {
     like($output, qr/No backup job disables fleecing/, 'the summary reports the job audit');
     like($output, qr/Next step: Datacenter.*Storage.*Add.*Restic/s,
         'the summary gives the next step in the Proxmox UI');
+};
+
+# On a terminal the fleecing storage is offered again, with the recommended one
+# already selected: Enter accepts it and the install moves on, without a second
+# confirmation and without the operator having to know what fleecing is.
+sub install_in_terminal {
+    my (%o) = @_;
+    my $dir = stub_dir(helper => 1);
+    local $ENV{PATH} = "$dir:$ENV{PATH}";
+    local $ENV{FIXTURE_DIR} = $dir;
+    local $ENV{PROXREST_FLEECING_HELPER} = "$dir/helper";
+    local $ENV{DEBIAN_FRONTEND} = $o{frontend} // '';
+    delete $ENV{DEBIAN_FRONTEND} if !defined $o{frontend};
+    write_file("$dir/input", $o{input} // '');
+    my $status = system("script -qec '/bin/sh $ROOT/install.sh' /dev/null < '$dir/input' > '$dir/output' 2>&1");
+    return ($status >> 8, slurp("$dir/output"), slurp("$dir/helper-calls"), slurp("$dir/apt-install"));
+}
+
+sub have_script {
+    return system('/bin/sh', '-c', 'command -v script >/dev/null 2>&1') == 0;
+}
+
+case 'terminal-install-preselects-fleecing-and-enter-accepts-it' => sub {
+    have_script() or do { pass('skipped: script(1) unavailable, no pseudo-terminal'); return };
+    my ($status, $out, $calls, $apt) = install_in_terminal(input => "\n");
+    is($status, 0, 'the install succeeds with a terminal attached');
+    like($apt, qr/frontend=noninteractive tty=no/,
+        'the package install itself runs noninteractively with stdin away from the terminal');
+    is($calls, "storage-types\nsetup\nstatus\njobs --fix\n",
+        'the menu is offered on the terminal instead of the unattended shortcut');
+    like($out, qr{\[X\] 1  local-lvm \(10\.0 GiB free\)}, 'the recommended storage is shown pre-selected');
+    like($out, qr/Press Enter to use local-lvm/, 'Enter is offered as taking it');
+    like($out, qr/Node-wide fleecing is configured: fleecing: enabled=1,storage=local-lvm/,
+        'Enter configures the pre-selected storage without a second confirmation');
+};
+
+case 'terminal-install-lets-another-storage-be-chosen' => sub {
+    have_script() or do { pass('skipped: script(1) unavailable, no pseudo-terminal'); return };
+    my ($status, $out, $calls) = install_in_terminal(input => "2\n");
+    is($status, 0, 'the install succeeds');
+    is($calls, "storage-types\nsetup\nstatus\njobs --fix\n", 'the menu was offered');
+    like($out, qr/Node-wide fleecing is configured: fleecing: enabled=1,storage=tank/, 'the chosen storage is configured');
+};
+
+case 'noninteractive-frontend-takes-the-recommendation-without-a-menu' => sub {
+    have_script() or do { pass('skipped: script(1) unavailable, no pseudo-terminal'); return };
+    my ($status, $out, $calls) = install_in_terminal(frontend => 'noninteractive', input => "2\n");
+    is($status, 0, 'the unattended install succeeds with a terminal present');
+    is($calls, "storage-types\nsetup --auto\nstatus\njobs --fix\n",
+        'DEBIAN_FRONTEND=noninteractive skips the menu and takes the recommendation');
+    unlike($out, qr/Press Enter/, 'no menu is shown');
+    like($out, qr/Node-wide fleecing is configured: fleecing: enabled=1,storage=local-lvm/,
+        'the recommendation is configured');
 };
 
 # DEBIAN_FRONTEND=noninteractive changes nothing about the outcome: the package
@@ -339,7 +400,7 @@ case 'a-blocked-backup-job-is-repaired-by-the-install' => sub {
     local $ENV{FAKE_JOBS_REPORT} = 'Cleared the fleecing override on 1 backup job(s): backup-abc';
     my $output = `sh "$ROOT/install.sh" 2>&1`;
     is($? >> 8, 0, 'the install succeeds');
-    is(slurp("$dir/helper-calls"), "storage-types\nsetup\nstatus\njobs --fix\n", 'the repair ran as part of the install');
+    is(slurp("$dir/helper-calls"), "storage-types\nsetup --auto\nstatus\njobs --fix\n", 'the repair ran as part of the install');
     like($output, qr/Cleared the fleecing override on 1 backup job\(s\): backup-abc/,
         'the summary names the repaired job');
 };

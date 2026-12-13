@@ -163,6 +163,12 @@ sub run_helper {
     return run_helper_stdin($dir, $conf_path, undef, @args);
 }
 
+# As run_helper, with the child's stdin fed $input (the setup menu's answer).
+sub run_helper_input {
+    my ($dir, $conf_path, $input, @args) = @_;
+    return run_helper_stdin($dir, $conf_path, $input, @args);
+}
+
 sub run_helper_stdin {
     my ($dir, $conf_path, $input, @args) = @_;
     my $out = "$dir/out";
@@ -285,47 +291,97 @@ case 'configure-rejects-ineligible-storage' => sub {
 # asks a question. It must not: Proxmox's own backup-job dialog writes a per-job
 # fleecing override on every save, so this is the only setting that reaches a manual
 # backup, and a prompt would leave unattended installs with no default at all.
-case 'setup-chooses-the-largest-free-eligible-storage-without-asking' => sub {
+# `setup` offers the eligible storages with the recommended one - the storage with
+# the most free space, because fleecing has to absorb the guest's writes - already
+# selected, so an operator who has no opinion presses Enter and moves on. There is
+# deliberately no skip: a node with no node-wide default cannot back up a VM, since
+# Proxmox's own job dialog writes its own (disabled) fleecing override on every save.
+case 'setup-preselects-the-best-storage-and-enter-takes-it' => sub {
     my ($dir, $conf) = fixture("bwlimit: 10240\n");
-    my ($rc, $out) = run_helper($dir, $conf, 'setup');
-    is($rc, 0, 'setup succeeds without any input') or note_t($out);
+    my ($rc, $out) = run_helper_input($dir, $conf, "\n", 'setup');
+    is($rc, 0, 'Enter alone completes setup') or note_t($out);
     like($out, qr/temporary local storage Proxmox requires for VM backups/, 'setup explains what fleecing is');
     like($out, qr/also applies to other VM backup destinations unless a job overrides it/,
         'setup explains that a node-wide default affects other destinations unless overridden');
-    like($out, qr/node-wide: fleecing: enabled=1,storage=local-lvm/, 'the largest free eligible storage is configured');
+    like($out, qr{^  \[X\] 1  local-lvm \(20\.0 GiB free\)$}m, 'the recommended storage is marked as selected');
+    like($out, qr{^  \[ \] 2  tank \(5\.0 GiB free\)$}m, 'the other candidates are listed unselected');
+    unlike($out, qr/thick/, 'the ineligible storage is not offered');
+    like($out, qr/Press Enter to use local-lvm, or type a number \(1-2\)/, 'Enter is explained as taking the default');
+    like($out, qr/node-wide: fleecing: enabled=1,storage=local-lvm/, 'Enter configures the pre-selected storage');
     like($out, qr/local-lvm \(20\.0 GiB free\): the eligible local storage with the most free space/,
-        'the choice states the free space it was made on');
-    unlike($out, qr/Choose the storage|Storage id|\[Y\/n\]|skip for now/, 'nothing is asked');
+        'the result states why that storage is the recommendation');
     is(slurp($conf), "bwlimit: 10240\nfleecing: enabled=1,storage=local-lvm\n",
         'the default is appended after the existing keys');
 };
 
+case 'setup-selects-another-storage-by-number-or-id' => sub {
+    my ($dir, $conf) = fixture('');
+    my ($rc, $out) = run_helper_input($dir, $conf, "2\n", 'setup');
+    is($rc, 0, 'a number selects that storage') or note_t($out);
+    is(slurp($conf), "fleecing: enabled=1,storage=tank\n", 'choosing 2 configures the second storage');
+    like($out, qr/Using tank \(5\.0 GiB free\), as chosen/, 'the result reports the chosen storage, not the default');
+
+    ($dir, $conf) = fixture('');
+    ($rc, $out) = run_helper_input($dir, $conf, "tank\n", 'setup');
+    is($rc, 0, 'a storage id selects that storage') or note_t($out);
+    is(slurp($conf), "fleecing: enabled=1,storage=tank\n", 'naming the storage configures it');
+
+    ($dir, $conf) = fixture('');
+    ($rc, $out) = run_helper_input($dir, $conf, "nonsense\n2\n", 'setup');
+    is($rc, 0, 'an unknown answer is re-asked, not accepted') or note_t($out);
+    like($out, qr/'nonsense' is not one of the choices/, 'the rejected answer is named');
+    is(slurp($conf), "fleecing: enabled=1,storage=tank\n", 'the next answer is taken');
+};
+
+# With no input at all (a terminal that went away, a cron-ish caller) the
+# recommendation is taken rather than leaving the node without a default.
+case 'setup-takes-the-recommendation-when-there-is-no-answer' => sub {
+    my ($dir, $conf) = fixture('');
+    # An empty input file: the prompt reads EOF immediately, as on a terminal that went away.
+    my ($rc, $out) = run_helper_input($dir, $conf, '', 'setup');
+    is($rc, 0, 'setup completes without input') or note_t($out);
+    is(slurp($conf), "fleecing: enabled=1,storage=local-lvm\n", 'the recommended storage is taken');
+};
+
+# --auto is what install.sh uses when there is no terminal (and what the repair
+# service uses): the same recommendation, without a menu and without reading stdin.
+case 'setup-auto-takes-the-recommendation-without-a-menu' => sub {
+    my ($dir, $conf) = fixture('');
+    my ($rc, $out) = run_helper_input($dir, $conf, "2\n", 'setup', '--auto');
+    is($rc, 0, 'setup --auto succeeds') or note_t($out);
+    unlike($out, qr/\[X\]|Press Enter/, 'no menu is shown');
+    is(slurp($conf), "fleecing: enabled=1,storage=local-lvm\n",
+        'the recommendation is taken even when an answer is available');
+};
+
 case 'setup-leaves-an-effective-setting-alone' => sub {
     my $before = "fleecing: enabled=1,storage=tank\n";
-    my ($dir, $conf) = fixture($before);
-    my ($rc, $out) = run_helper($dir, $conf, 'setup');
-    is($rc, 0, 'setup succeeds on an already configured node');
-    like($out, qr/already configured: fleecing: enabled=1,storage=tank/, 'the existing effective setting is reported');
-    unlike($out, qr/Choose the storage|Storage id|most free space/, 'nothing is asked and nothing is re-chosen');
-    is(slurp($conf), $before, 'an effective setting is never silently modified');
+    for my $args (['setup'], ['setup', '--auto']) {
+        my ($dir, $conf) = fixture($before);
+        my ($rc, $out) = run_helper_input($dir, $conf, "\n", @$args);
+        is($rc, 0, "setup (@$args) succeeds on an already configured node");
+        like($out, qr/already configured: fleecing: enabled=1,storage=tank/, 'the existing effective setting is reported');
+        unlike($out, qr/Press Enter|most free space/, 'nothing is asked and nothing is re-chosen');
+        is(slurp($conf), $before, 'an effective setting is never silently modified');
+    }
 };
 
 case 'setup-replaces-an-ineffective-setting' => sub {
     my ($dir, $conf) = fixture("fleecing: enabled=0,storage=tank\n");
-    my ($rc, $out) = run_helper($dir, $conf, 'setup');
+    my ($rc, $out) = run_helper_input($dir, $conf, "\n", 'setup');
     is($rc, 0, 'setup succeeds') or note_t($out);
     like($out, qr/does not enable a storage \(fleecing: enabled=0,storage=tank\)/, 'the ineffective setting is named');
     is(slurp($conf), "fleecing: enabled=1,storage=local-lvm\n",
-        'it is replaced with the eligible local storage with the most free space');
+        'it is replaced with the storage the menu pre-selected');
 };
 
-case 'setup-single-eligible-storage-is-chosen-without-confirmation' => sub {
+case 'setup-single-eligible-storage-is-preselected' => sub {
     local $ENV{FAKE_SINGLE_STORAGE} = 1;
     my ($dir, $conf) = fixture('');
-    my ($rc, $out) = run_helper($dir, $conf, 'setup');
+    my ($rc, $out) = run_helper_input($dir, $conf, "\n", 'setup');
     is($rc, 0, 'setup succeeds') or note_t($out);
-    like($out, qr/node-wide: fleecing: enabled=1,storage=local-lvm/, 'the single eligible storage is configured');
-    unlike($out, qr/\[Y\/n\]|confirm/i, 'no confirmation is asked for');
+    like($out, qr{^  \[X\] 1  local-lvm \(20\.0 GiB free\)$}m, 'the only eligible storage is marked as selected');
+    like($out, qr/Press Enter to use local-lvm, or type a number \(1-1\)/, 'Enter takes it, no confirmation needed');
     is(slurp($conf), "fleecing: enabled=1,storage=local-lvm\n", 'the single storage is written as the default');
 };
 
