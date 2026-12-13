@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.0~beta8
 
 - Stop asking the fleecing question inside the package installation. The `postinst` asked it as a debconf
   dialog at `high` priority, so it was displayed on any install that had a terminal — including the quick
