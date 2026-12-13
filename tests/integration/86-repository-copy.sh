@@ -48,7 +48,7 @@ export RESTIC_REPOSITORY="$DEST" RESTIC_PASSWORD_FILE="$PW"
 cat /proc/sys/kernel/random/uuid > "$PW"
 restic init > "$RESULTS/$NAME.init" 2>&1
 RESTIC_FROM_REPOSITORY="$SOURCE_REPO" RESTIC_FROM_PASSWORD_FILE="$SOURCE_PASSWORD_FILE" \
-  restic copy --tag "pve-restic,backup:$VM_UUID" --tag "pve-restic,backup:$CT_UUID" > "$RESULTS/$NAME.copy" 2>&1
+  restic copy --tag "proxrest,backup:$VM_UUID" --tag "proxrest,backup:$CT_UUID" > "$RESULTS/$NAME.copy" 2>&1
 pvesm add restic "$S" --restic-repo "$DEST" --content backup --restic-password "$(cat "$PW")"
 ADDED=1
 pvesm list "$S" > "$RESULTS/$NAME.native"

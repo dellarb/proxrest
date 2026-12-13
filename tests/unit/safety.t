@@ -131,7 +131,7 @@ sub point {
         } };
 }
 sub good_manifest {
-    return { application => 'pve-restic', schema => 1, backup_uuid => $UUID, type => 'lxc', vmid => 100,
+    return { application => 'proxrest', schema => 1, backup_uuid => $UUID, type => 'lxc', vmid => 100,
         namespace => 'h1', guest_id => 'g1', backup_time => 1700000000, source_node => 'n1',
         components => [
             { name => 'config', role => 'config', snapshot_id => 'b' x 64, file => '/pct.conf', size => 10 },

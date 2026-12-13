@@ -185,7 +185,7 @@ case_restore_interrupt() {
   else record "$NAME" FAIL "restore finished before the mount could be killed"; wait "$BG" || true; exit 1; fi
   rc=0; wait "$BG" || rc=$?
   local left_mounts left_procs
-  left_mounts=$(findmnt -rn -o TARGET | grep -c '^/run/pve-restic/' || true)
+  left_mounts=$(findmnt -rn -o TARGET | grep -c '^/run/proxrest/' || true)
   left_procs=$( { pgrep -x restic || true; pgrep -x qemu-img || true; } | wc -l)
   if [ "$rc" = 0 ]; then record "$NAME" FAIL "qmrestore reported success after the mount was killed"; exit 1; fi
   local cfg=absent; qm config $T >/dev/null 2>&1 && cfg=present
@@ -325,7 +325,7 @@ d=json.load(sys.stdin); print(sum(len(g["snapshots"]) for g in d["incomplete"]))
 
   # Finish the test's own cleanup of the orphan components (the operator's cleanup is age-gated).
   local orphan_ids
-  orphan_ids=$(restic snapshots --no-lock --json --tag "pve-restic,backup:$UUID" 2>/dev/null |
+  orphan_ids=$(restic snapshots --no-lock --json --tag "proxrest,backup:$UUID" 2>/dev/null |
     python3 -c 'import json,sys; print("\n".join(s["id"] for s in json.load(sys.stdin) if not any(t=="component:commit" for t in s.get("tags",[]))))' || true)
   if [ -n "$orphan_ids" ]; then
     # shellcheck disable=SC2086

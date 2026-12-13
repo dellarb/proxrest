@@ -72,11 +72,11 @@ printf 'unrelated content\n' | restic backup --stdin --stdin-filename unrelated.
   --tag unrelated-app --tag "backup:$REMOVE" -q
 # Uncommitted data and invalid commits must remain hidden and physically intact.
 printf 'abandoned content\n' | restic backup --stdin --stdin-filename qemu-server.conf -q \
-  --tag pve-restic --tag schema:1 --tag "ns:$NS" --tag type:qemu --tag "vmid:$VM_SRC" \
+  --tag proxrest --tag schema:1 --tag "ns:$NS" --tag type:qemu --tag "vmid:$VM_SRC" \
   --tag guest:fixture --tag "backup:$RUN" --tag component:config
 BAD=$(cat /proc/sys/kernel/random/uuid)
 printf '{}\n' | restic backup --stdin --stdin-filename manifest.json -q \
-  --tag pve-restic --tag schema:1 --tag "ns:$NS" --tag type:qemu --tag "vmid:$VM_SRC" \
+  --tag proxrest --tag schema:1 --tag "ns:$NS" --tag type:qemu --tag "vmid:$VM_SRC" \
   --tag guest:fixture --tag "backup:$BAD" --tag component:commit --tag time:1 --tag parts:disk-ghost+config
 
 CASE=discovery-rejects-hostile
@@ -100,7 +100,7 @@ root, before, after, uuid = sys.argv[1:]
 def inventory(name):
     return {s['id']: s for s in json.loads((Path(root) / (name + '.raw.json')).read_text())}
 old, new = inventory(before), inventory(after)
-expected = {sid for sid, snap in old.items() if uuid and 'pve-restic' in (snap.get('tags') or [])
+expected = {sid for sid, snap in old.items() if uuid and 'proxrest' in (snap.get('tags') or [])
             and any(f'{key}:{uuid}' in snap['tags'] for key in ('backup', 'metadata-for', 'notes-for'))}
 if uuid:
     assert sum(f'backup:{uuid}' in old[sid]['tags'] for sid in expected) == 4, (uuid, expected)
@@ -132,7 +132,7 @@ def snaps(name):
     return {s['id']: s for s in json.loads((Path(root) / (name + '.raw.json')).read_text())}
 def ids_of(store, uuid):
     return {sid for sid, snap in store.items()
-            if {'pve-restic', f'backup:{uuid}'}.issubset(snap.get('tags') or [])}
+            if {'proxrest', f'backup:{uuid}'}.issubset(snap.get('tags') or [])}
 before, after = snaps('before-summary'), snaps('after-summary')
 gone = before.keys() - after.keys()
 # keep-last=1 leaves both older points of this namespace expired; the other namespace is untouched

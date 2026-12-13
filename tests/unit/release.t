@@ -173,18 +173,14 @@ case 'build-deb-stamps-the-release-version' => sub {
     my $control = slurp("$root/DEBIAN/control");
     like($control, qr/^Package: proxrest$/m, 'control carries the renamed package');
     like($control, qr/^Version: 1\.2\.3~beta1$/m, 'control carries the version');
-    like($control, qr/^Replaces: pve-restic$/m, 'control replaces the pre-rename package');
-    like($control, qr/^Breaks: pve-restic \(<< 1\.2\.3~beta1\)$/m,
-        'control breaks the pre-rename package up to this version, so an upgrade removes it');
+    unlike($control, qr/^(Replaces|Breaks):/m, 'control carries no relationship to a former package name');
     like(slurp("$root/usr/share/perl5/PVE/Storage/Custom/ResticPlugin/Provider.pm"),
         qr/^our \$VERSION_STRING = '1\.2\.3~beta1';$/m, 'the provider reports the same version');
     ok(-f "$root/usr/share/doc/proxrest/CHANGELOG.md", 'the changelog travels with the package');
     ok(-x "$root/usr/sbin/proxrest" && !-l "$root/usr/sbin/proxrest", 'the CLI is /usr/sbin/proxrest');
-    is(readlink("$root/usr/sbin/pve-restic"), 'proxrest',
-        'the former CLI name remains as a symlink alias for existing automation');
-    ok(-x "$root/usr/lib/proxrest/fleecing", 'the fleecing helper ships under the new name');
-    ok(!-e "$root/usr/lib/pve-restic/fleecing", 'the helper no longer ships under the former name');
-    ok(-d "$root/var/cache/pve-restic", 'the runtime cache path keeps its pre-rename name');
+    ok(!-l "$root/usr/sbin/pve-restic", 'no compatibility alias ships beside the CLI');
+    ok(-x "$root/usr/lib/proxrest/fleecing", 'the fleecing helper ships under the proxrest name');
+    ok(-d "$root/var/cache/proxrest", 'the package creates the proxrest cache directory');
 
     # build-deb accepts any Debian-legal version (maintenance builds use suffixes); it only refuses those.
     for my $bad (qw(v1.2.3 abc 1.2.3~beta1:2)) {

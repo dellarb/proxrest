@@ -22,8 +22,8 @@ use PVE::Storage::Custom::ResticPlugin::Restic;
 BEGIN { *RS:: = \*PVE::Storage::Custom::ResticPlugin::Restic:: }
 
 our $VERSION_STRING = '0.1.0~beta10';
-my $RUNDIR = '/run/pve-restic';
-my $ID_MARKER = 'pve-restic-guest-id';
+my $RUNDIR = '/run/proxrest';
+my $ID_MARKER = 'proxrest-guest-id';
 
 # Fleecing enforcement is Proxmox's, not this provider's. PVE merges the
 # node-wide default in /etc/vzdump.conf with any per-job override (the job's
@@ -385,7 +385,7 @@ sub commit {
 
     my $manifest = {
         schema => $RS::SCHEMA + 0,
-        application => 'pve-restic',
+        application => 'proxrest',
         provider_version => $VERSION_STRING,
         backup_uuid => $b->{uuid},
         type => $b->{type},
@@ -869,7 +869,7 @@ sub component_path {
     RS::recheck_local_session($m->{session}, "during restore");
     my ($short) = ($c->{snapshot_id} // '') =~ m/^([0-9a-f]{8})/ or die "bad snapshot id\n";
     my ($file) = ($c->{file} // '') =~ m!^(/[A-Za-z0-9][A-Za-z0-9._-]{0,127})$! or die "bad component path\n";
-    my ($dir) = $m->{dir} =~ m!^(/run/pve-restic/mnt-[0-9]+-[0-9a-f]{8}/m)$! or die "bad mount dir\n";
+    my ($dir) = $m->{dir} =~ m!^(/run/proxrest/mnt-[0-9]+-[0-9a-f]{8}/m)$! or die "bad mount dir\n";
     my $path = "$dir/ids/$short$file";
     die "component file '$c->{file}' not found in mounted snapshot\n" if -l $path || !-f $path;
     if (defined($c->{size})) {

@@ -8,7 +8,7 @@ use warnings;
 use File::Path qw(make_path remove_tree);
 use POSIX qw(mkfifo);
 use PVE::Storage::Custom::ResticPlugin::Provider;
-my $dir = '/run/pve-restic/mnt-' . $$ . '-abcdef01/m';
+my $dir = '/run/proxrest/mnt-' . $$ . '-abcdef01/m';
 my $base = "$dir/ids/aaaaaaaa";
 make_path($base);
 END { remove_tree($dir =~ s!/m$!!r) if defined $dir; }

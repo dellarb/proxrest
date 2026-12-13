@@ -108,7 +108,7 @@ containers.
 
   To build on another Debian machine instead, run `packaging/build-deb.sh` from a checkout and copy the resulting
   `.deb` from `build/` to the PVE node.
-- **Upgrade** — Re-run the install command, or install a newer `.deb` over the existing package. Storage definitions and repository data are left in place. Upgrading from a pre-rename `pve-restic` package removes that package and installs `proxrest` in its place; the `pve-restic` command name remains as a compatibility alias, so existing scripts keep working.
+- **Upgrade** — Re-run the install command, or install a newer `.deb` over the existing package. Storage definitions and repository data are left in place.
 
 ## Acknowledgements
 

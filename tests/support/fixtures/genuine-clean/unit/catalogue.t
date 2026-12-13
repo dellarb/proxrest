@@ -16,7 +16,7 @@ my $n = 0;
 sub snap {
     my ($uuid, $component, %over) = @_;
     my %t = (ns => 'h1', type => 'qemu', vmid => 100, guest => 'g1', %over);
-    my @tags = ('pve-restic', 'schema:' . ($over{schema} // 1), map { "$_:$t{$_}" } grep { $_ ne 'schema' && $_ ne 'extra' } sort keys %t);
+    my @tags = ('proxrest', 'schema:' . ($over{schema} // 1), map { "$_:$t{$_}" } grep { $_ ne 'schema' && $_ ne 'extra' } sort keys %t);
     push @tags, "backup:$uuid", "component:$component";
     push @tags, @{ $over{extra} } if $over{extra};
     @tags = grep { !/^(time|parts):/ || $component eq 'commit' } @tags;

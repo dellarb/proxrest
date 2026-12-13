@@ -30,7 +30,7 @@ pvesm add restic "$STORAGE" --restic-repo "$RESTIC_REPOSITORY" --content backup 
 ADDED=1
 
 commit_ids() {
-  restic snapshots --no-lock --json --tag pve-restic,component:commit |
+  restic snapshots --no-lock --json --tag proxrest,component:commit |
     python3 -c 'import json,sys; print("\n".join(sorted(s["id"] for s in json.load(sys.stdin))))'
 }
 

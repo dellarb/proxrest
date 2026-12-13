@@ -95,7 +95,7 @@ if (($ENV{LOAD_RETENTION_PLUGIN} // '') ne 'load') {
         # a component id is a distinct snapshot: never confuse a component hash with an id
         push @ids, map { $_->{id} } @{ [ values %{ $point->{components} } ] };
         @ids = grep { $PRESENT{$_} } @ids;
-        return [map { { id => $_, tags => ['pve-restic', "backup:$uuid"] } } @ids];
+        return [map { { id => $_, tags => ['proxrest', "backup:$uuid"] } } @ids];
     };
     *PVE::Storage::Custom::ResticPlugin::Restic::run = sub {
         my (undef, undef, $args) = @_;
@@ -203,7 +203,7 @@ case 'retention-never-counts-a-preserved-point' => sub {
     local *PVE::Storage::Custom::ResticPlugin::Restic::list_snapshots = sub {
         my (undef, undef, $uuid) = @_;
         my ($p) = grep { $_->{uuid} eq $uuid } @POINTS;
-        return [map { { id => $_, tags => ['pve-restic'] } } ($p->{commit}->{id}, values %{ $p->{components} })];
+        return [map { { id => $_, tags => ['proxrest'] } } ($p->{commit}->{id}, values %{ $p->{components} })];
     };
     my $list = $PLUGIN->prune_backups({ namespace => 'h1' }, 's', { 'keep-last' => 1 }, undef, undef, 0, sub { });
     is(scalar(grep { ($_->{mark} // '') eq 'remove' } @$list), 0,
@@ -269,7 +269,7 @@ sub base_defaults {
         # a component id is a distinct snapshot: never confuse a component hash with an id
         push @ids, map { $_->{id} } @{ [ values %{ $point->{components} } ] };
         @ids = grep { $PRESENT{$_} } @ids;
-        return [map { { id => $_, tags => ['pve-restic', "backup:$uuid"] } } @ids];
+        return [map { { id => $_, tags => ['proxrest', "backup:$uuid"] } } @ids];
     };
     *PVE::Storage::Custom::ResticPlugin::Restic::run = sub {
         my (undef, undef, $args) = @_;

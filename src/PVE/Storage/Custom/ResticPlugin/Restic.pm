@@ -19,7 +19,7 @@ use Sys::Hostname qw(hostname);
 
 use PVE::Tools qw(run_command file_read_firstline);
 
-our $APP_TAG = 'pve-restic';
+our $APP_TAG = 'proxrest';
 our $SCHEMA = 1;
 our $RESTIC = '/usr/bin/restic';
 our $BACKUP_LOCK_DEADLINE;
@@ -388,7 +388,7 @@ sub restic_env {
     my $env = {
         RESTIC_REPOSITORY => repo_location($scfg),
         RESTIC_PASSWORD_FILE => $pwfile,
-        RESTIC_CACHE_DIR => "/var/cache/pve-restic/$storeid",
+        RESTIC_CACHE_DIR => "/var/cache/proxrest/$storeid",
         RESTIC_PROGRESS_FPS => '0.1',
         HOME => '/root',
     };
@@ -630,7 +630,7 @@ sub setup_repository {
     die "REST username and password are both required for authentication\n"
         if is_rest($scfg) && !!length($scfg->{username} // '') != !!length($rest_pw // '');
 
-    my $tmp = File::Temp->new(TMPDIR => 1, TEMPLATE => 'pve-restic-XXXXXX');
+    my $tmp = File::Temp->new(TMPDIR => 1, TEMPLATE => 'proxrest-XXXXXX');
     print {$tmp} "$repo_pw\n" or die "could not write temporary repository password\n";
     close($tmp) or die "could not close temporary repository password\n";
 
@@ -1057,7 +1057,7 @@ sub group_points {
 #   * entries hold no credentials and no guest configuration;
 #   * any missing, malformed, foreign-owned or wrongly-permitted entry is simply a miss, and every
 #     cache failure is swallowed: removing the whole directory only makes the next listing slower.
-our $CACHE_ROOT = '/var/cache/pve-restic';
+our $CACHE_ROOT = '/var/cache/proxrest';
 our $VALIDATION_SCHEMA = 1;
 my $CACHE_SUBDIR = 'catalogue';
 my $CACHE_ENTRY_MAX = 65536;
@@ -1083,7 +1083,7 @@ sub cache_key {
     my ($repo, $point) = @_;
     require Digest::SHA;
     my @members = map { "$_=$point->{components}->{$_}->{id}" } sort keys %{ $point->{components} };
-    my $digest = Digest::SHA::sha256_hex(join("\0", 'pve-restic-validation', $repo, $VALIDATION_SCHEMA,
+    my $digest = Digest::SHA::sha256_hex(join("\0", 'proxrest-validation', $repo, $VALIDATION_SCHEMA,
         $point->{commit}->{id}, @members));
     # The inputs come from restic output, which PVE's daemons treat as tainted; the hex digest is
     # a safe file name once it has been matched explicitly (rename/unlink refuse tainted paths).
@@ -1224,9 +1224,9 @@ sub cache_sweep {
 #   * any problem (no FUSE, mount failed or died, unreadable file, short-ID collision, timeout) falls
 #     back to `restic dump` for that file, so a rejection is never decided from a mount problem;
 #   * it is used for inventory browsing only (use_cache), never for restore, deletion or retention;
-#   * it is read-only, root-private (0700 directory under /run/pve-restic), and always torn down.
+#   * it is read-only, root-private (0700 directory under /run/proxrest), and always torn down.
 our $BATCH_MIN = 3;            # fewer uncached points than this are validated one by one
-our $RUNDIR = '/run/pve-restic';
+our $RUNDIR = '/run/proxrest';
 our $MOUNT_READY_TIMEOUT = 120; # seconds until the mount must expose the snapshots
 our $MOUNT_READ_TIMEOUT = 120;  # seconds for one file read
 my $mount_seq = 0;
@@ -1256,7 +1256,7 @@ sub sweep_stale_catalogue_mounts {
     }
 }
 
-# Mount the pve-restic snapshots read-only and return a session, or die. $snaps is the full snapshot
+# Mount the proxrest snapshots read-only and return a session, or die. $snaps is the full snapshot
 # list (used to detect short-ID collisions: the mount names snapshots by their first 8 hex digits).
 sub catalogue_mount_open {
     my ($scfg, $storeid, $snaps, $first_id) = @_;
@@ -1414,7 +1414,7 @@ sub close {
     my ($self) = @_;
     return if $self->{closed}++;
     my $mnt = $self->{mnt};
-    eval { run_command(['fusermount3', '-u', '-z', $mnt], noerr => 1, quiet => 1) } if defined($mnt) && $mnt =~ m!\A/run/pve-restic/cat-[0-9]+-[0-9]+/m\z!;
+    eval { run_command(['fusermount3', '-u', '-z', $mnt], noerr => 1, quiet => 1) } if defined($mnt) && $mnt =~ m!\A/run/proxrest/cat-[0-9]+-[0-9]+/m\z!;
     for my $h (@{ delete $self->{helpers} // [] }) {
         kill('KILL', $h);
         waitpid($h, 0);
@@ -1429,7 +1429,7 @@ sub close {
     }
     my $priv = $self->{priv};
     eval {
-        remove_tree($priv) if defined($priv) && $priv =~ m!\A/run/pve-restic/cat-[0-9]+-[0-9]+\z!
+        remove_tree($priv) if defined($priv) && $priv =~ m!\A/run/proxrest/cat-[0-9]+-[0-9]+\z!
             && !PVE::Storage::Custom::ResticPlugin::Restic::mountpoints()->{$mnt};
     };
     delete $self->{session};

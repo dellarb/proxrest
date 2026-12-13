@@ -39,7 +39,7 @@ VOL=$(newest_volid "$S" "$ID")
 [ -n "$VOL" ]
 restic_env "$S"
 RESTIC_JSON="$RESULTS/$NAME.snapshots"
-restic snapshots --no-lock --tag "pve-restic,backup:${VOL##*/}" --json > "$RESTIC_JSON"
+restic snapshots --no-lock --tag "proxrest,backup:${VOL##*/}" --json > "$RESTIC_JSON"
 TPM_SNAPSHOT=$(python3 - "$RESTIC_JSON" "$UID_BEFORE" <<'PY'
 import json, sys
 items = json.load(open(sys.argv[1]))

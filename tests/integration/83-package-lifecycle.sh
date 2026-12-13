@@ -26,7 +26,7 @@ ids() {
 ids > "$RESULTS/$NAME.before"
 pvesm list "$S" > "$RESULTS/$NAME.native-before"
 apt-get remove -y proxrest > "$RESULTS/$NAME.remove" 2>&1
-[ ! -e /usr/sbin/proxrest ] && [ ! -L /usr/sbin/pve-restic ] || { echo 'a binary survived package removal' >&2; exit 1; }
+[ ! -e /usr/sbin/proxrest ] || { echo 'a binary survived package removal' >&2; exit 1; }
 grep -qx "restic: $S" /etc/pve/storage.cfg
 ids > "$RESULTS/$NAME.removed"
 cmp "$RESULTS/$NAME.before" "$RESULTS/$NAME.removed"

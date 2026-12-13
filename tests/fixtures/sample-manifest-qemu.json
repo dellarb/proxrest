@@ -1,5 +1,5 @@
 {
-   "application" : "pve-restic",
+   "application" : "proxrest",
    "backup_time" : 1796053955,
    "backup_uuid" : "06d18b99-776f-4728-90c3-e3f52227ee1f",
    "components" : [

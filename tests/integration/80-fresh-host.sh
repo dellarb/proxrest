@@ -48,7 +48,7 @@ case "${1:-}" in
       [ -z "$(find /etc/pve/priv/storage -type f \( -name '*.restic-pw' -o -name '*.rest-pw' \))" ] \
         || fail "Restic storage credentials already exist"
     fi
-    for dir in /var/cache/pve-restic /root/.cache/restic /run/pve-restic; do
+    for dir in /var/cache/proxrest /root/.cache/restic /run/proxrest; do
       [ ! -d "$dir" ] || [ -z "$(find "$dir" -mindepth 1 -print -quit)" ] || fail "existing Restic state: $dir"
     done
     printf '%s %s\n' "$NODE" "$BOOT" > "$PROOF"
@@ -67,10 +67,6 @@ restic_env "$S"
 [ "$RESTIC_REPOSITORY" = "$REPO" ] || fail "unexpected recovery repository"
 proxrest status "$S" > "$RESULTS/fresh-host-status.txt"
 grep -qx 'state: ok' "$RESULTS/fresh-host-status.txt"
-# The pre-rename CLI name remains as a compatibility alias and must behave identically.
-[ "$(readlink /usr/sbin/pve-restic)" = proxrest ] || fail "pve-restic is not the compatibility symlink"
-pve-restic status "$S" > "$RESULTS/fresh-host-status-alias.txt"
-cmp "$RESULTS/fresh-host-status.txt" "$RESULTS/fresh-host-status-alias.txt"
 record "$CASE" PASS "existing spike repository attached successfully"
 
 CASE=fresh-host-discovery

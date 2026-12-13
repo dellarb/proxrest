@@ -30,7 +30,7 @@ def make(i, guests, bad=0):
     u = str(uuid.UUID(hashlib.md5(b'bench-%d' % i).hexdigest()))
     guest = str(uuid.UUID(hashlib.md5(b'guest-%d' % vmid).hexdigest()))
     t = 1700000000 + i * 60
-    base = ['pve-restic', 'schema:1', 'ns:pve-dev', 'type:qemu', 'vmid:%d' % vmid, 'guest:' + guest,
+    base = ['proxrest', 'schema:1', 'ns:pve-dev', 'type:qemu', 'vmid:%d' % vmid, 'guest:' + guest,
             'backup:' + u, 'name:bench-vm']
     def tags(*extra):
         return sum((['--tag', x] for x in base + list(extra)), [])
@@ -47,7 +47,7 @@ def make(i, guests, bad=0):
             c['device'] = 'drive-scsi0'
         comps.append(c)
     mvmid = vmid + 1 if bad and i % bad == 0 else vmid   # --bad N: every Nth manifest disagrees with its commit
-    manifest = {'application': 'pve-restic', 'schema': 1, 'provider_version': 'bench', 'backup_uuid': u,
+    manifest = {'application': 'proxrest', 'schema': 1, 'provider_version': 'bench', 'backup_uuid': u,
                 'type': 'qemu', 'vmid': mvmid, 'name': 'bench-vm', 'source_node': 'pve-dev',
                 'namespace': 'pve-dev', 'guest_id': guest, 'guest_id_source': 'smbios1-uuid',
                 'backup_time': t, 'consistency': 'pve-snapshot-access', 'components': comps,

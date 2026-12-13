@@ -34,12 +34,12 @@ restic snapshots --json > "$W/snaps.json"
 python3 - "$W/snaps.json" <<'PY'
 import json,sys
 s=json.load(open(sys.argv[1])); assert len(s)==1, s
-t=s[0]['tags']; assert 'pve-restic-host' in t and 'type:host-config' in t and 'pve-restic' not in t, t
+t=s[0]['tags']; assert 'proxrest-host' in t and 'type:host-config' in t and 'proxrest' not in t, t
 PY
 restic ls latest > "$RESULTS/$NAME.ls"
 grep -q '/etc/pve/storage.cfg' "$RESULTS/$NAME.ls"
 grep -q 'zz-test.fw' "$RESULTS/$NAME.ls"
-grep -q 'pve-restic-inventory.txt' "$RESULTS/$NAME.ls"
+grep -q 'proxrest-inventory.txt' "$RESULTS/$NAME.ls"
 # the exclusion list must really be applied: a no-match is required, a grep/file error is fatal
 assert_no_match -i "$RESULTS/$NAME.ls" '/priv|\.key$|\.pem$|authkey|shadow|tfa'
 # not exposed as a guest backup: the listing must succeed and be a real no-match, not a failure

@@ -55,4 +55,4 @@ Set **Shared storage** on every storage whose repository another Proxmox node or
 
 ## Uninstall
 
-Remove the storage in **Datacenter → Storage**, then run `apt remove proxrest` on each node. Package removal leaves repository data, storage definitions, and secret files in place. (On a node still carrying the pre-rename package, `apt remove pve-restic` removes that instead; the `pve-restic` command name also remains as a compatibility alias for the `proxrest` commands above.)
+Remove the storage in **Datacenter → Storage**, then run `apt remove proxrest` on each node. Package removal leaves repository data, storage definitions, and secret files in place.

@@ -40,7 +40,7 @@ maintenance machine, used deliberately.
 |---|---|
 | Repository password, REST username and password | `/etc/pve/priv/storage/`, root-only, mode `0600`, created exclusively |
 | Certificate pin, where one is configured | `/etc/pve/priv/storage/`, mode `0600`; the pin fails closed if the certificate is missing or replaced |
-| Ephemeral mount and working files | A private `0700` directory under `/run/pve-restic`, torn down after use |
+| Ephemeral mount and working files | A private `0700` directory under `/run/proxrest`, torn down after use |
 
 ProxRest never inherits a `RESTIC_PASSWORD` from the environment, never passes credentials on a command line, and keeps
 them out of task logs, notification bodies and exported reports. A recovery export omits secrets unless you explicitly

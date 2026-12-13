@@ -265,7 +265,7 @@ sub on_delete_hook {
     # Only local secrets are removed; repository data is never touched.
     unlink RS::secret_path($storeid, $_) for qw(restic-pw rest-pw);
     unlink RS::pin_path($storeid);
-    remove_tree("/var/cache/pve-restic/$storeid");
+    remove_tree("/var/cache/proxrest/$storeid");
     return;
 }
 
@@ -441,7 +441,7 @@ sub forget_unprotected_point {
 }
 
 # Remove uncommitted (orphan) groups older than $min_age seconds. Preview unless $apply.
-# Only pve-restic tagged snapshots without a commit are considered; refuses append-only storages and
+# Only proxrest tagged snapshots without a commit are considered; refuses append-only storages and
 # any repository with a lock holder (an active writer may own a young or old group).
 sub cleanup_orphans {
     my ($class, $scfg, $storeid, %o) = @_;
@@ -505,16 +505,16 @@ sub host_config_args {
     my ($class, $scfg, $inventory) = @_;
     my $ns = $scfg->{namespace} // PVE::INotify::nodename();
     my @paths = ((grep { -e $_ } @HOST_CONFIG_PATHS), $inventory);
-    return ('backup', '--tag', join(',', 'pve-restic-host', 'type:host-config', "ns:$ns"),
+    return ('backup', '--tag', join(',', 'proxrest-host', 'type:host-config', "ns:$ns"),
         (map { ('--exclude', $_) } @HOST_CONFIG_EXCLUDES), @paths);
 }
 
 # Back up selected host configuration as a separate, non-guest restic snapshot.
 sub host_config_backup {
     my ($class, $scfg, $storeid, %o) = @_;
-    my $dir = File::Temp->newdir('/tmp/pve-restic-host-XXXXXX', CLEANUP => 1);
+    my $dir = File::Temp->newdir('/tmp/proxrest-host-XXXXXX', CLEANUP => 1);
     chmod 0700, "$dir";
-    my $inv = "$dir/pve-restic-inventory.txt";
+    my $inv = "$dir/proxrest-inventory.txt";
     my $text = '';
     eval { PVE::Tools::run_command(['/usr/bin/pveversion', '-v'], outfunc => sub { $text .= "$_[0]\n" }) };
     PVE::Tools::file_set_contents($inv, $text, 0600);

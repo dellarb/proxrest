@@ -27,7 +27,7 @@ proxrest init "$S" > "$RESULTS/$NAME.init" 2>&1
 printf 'orphan fixture\n' > "$W/f"
 OLD=11111111-1111-4111-8111-111111111111
 NEW=22222222-2222-4222-8222-222222222222
-mk() { restic backup "$W/f" --host n1 --time "$1" --tag "pve-restic,schema:1,ns:n1,type:qemu,vmid:9901,guest:g,backup:$2,component:disk-a" >/dev/null 2>&1; }
+mk() { restic backup "$W/f" --host n1 --time "$1" --tag "proxrest,schema:1,ns:n1,type:qemu,vmid:9901,guest:g,backup:$2,component:disk-a" >/dev/null 2>&1; }
 mk "$(date -u -d '3 days ago' '+%F %T')" $OLD
 mk "$(date -u '+%F %T')" $NEW
 restic backup "$W/f" --tag foreign-unknown >/dev/null 2>&1

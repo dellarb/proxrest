@@ -41,7 +41,7 @@ pct start "$SOURCE"
 # backup must be refused up front and publish nothing.
 restic_env restic-local
 snapshot_ids() {
-  restic snapshots --no-lock --tag "pve-restic,vmid:$SOURCE" --json |
+  restic snapshots --no-lock --tag "proxrest,vmid:$SOURCE" --json |
     python3 -c 'import json,sys; print("\n".join(sorted(s["id"] for s in json.load(sys.stdin))))'
 }
 snapshot_ids > "$RESULTS/$NAME.snapshots-before"

@@ -17,7 +17,7 @@ my $n = 0;
 sub snap {
     my ($uuid, $component, %over) = @_;
     my %t = (ns => 'h1', type => 'qemu', vmid => 100, guest => 'g1', %over);
-    my @tags = ('pve-restic', 'schema:' . ($over{schema} // 1), map { "$_:$t{$_}" } grep { $_ ne 'schema' && $_ ne 'extra' } sort keys %t);
+    my @tags = ('proxrest', 'schema:' . ($over{schema} // 1), map { "$_:$t{$_}" } grep { $_ ne 'schema' && $_ ne 'extra' } sort keys %t);
     push @tags, "backup:$uuid", "component:$component";
     push @tags, @{ $over{extra} } if $over{extra};
     @tags = grep { !/^(time|parts):/ || $component eq 'commit' } @tags;
@@ -96,14 +96,14 @@ case 'uuid-filter-is-an-intersection' => sub {
     no warnings 'redefine';
     local *PVE::Storage::Custom::ResticPlugin::Restic::run = sub {
         my (undef, undef, $args) = @_;
-        is_deeply($args, ['snapshots', '--json', '--no-lock', '--tag', "pve-restic,backup:$U1",
-                '--tag', "pve-restic,notes-for:$U1", '--tag', "pve-restic,metadata-for:$U1"],
+        is_deeply($args, ['snapshots', '--json', '--no-lock', '--tag', "proxrest,backup:$U1",
+                '--tag', "proxrest,notes-for:$U1", '--tag', "proxrest,metadata-for:$U1"],
             'each filter requires the provider tag and the requested UUID');
         return encode_json([snap($U1, 'config')]);
     };
     my $s = $R->can('list_snapshots')->({}, 'test', $U1);
     is(scalar(@$s), 1, 'only the requested group is returned');
-    ok(!eval { $R->can('list_snapshots')->({}, 'test', "$U1,pve-restic"); 1 }, 'reject tag injection');
+    ok(!eval { $R->can('list_snapshots')->({}, 'test', "$U1,proxrest"); 1 }, 'reject tag injection');
 };
 
 case 'mutations-refuse-an-incomplete-snapshot-listing' => sub {
@@ -122,7 +122,7 @@ case 'notes-revisions-stay-outside-backup-inventory' => sub {
     my @notes = map {
         my ($revision, $edit) = @$_;
         { id => sprintf('%064x', ++$n), time => '2026-01-01T00:00:00Z', tags => [
-            'pve-restic', "notes-for:$U1", "notes-revision:$revision", "notes-edit:$edit",
+            'proxrest', "notes-for:$U1", "notes-revision:$revision", "notes-edit:$edit",
         ] }
     } ([2, $U2], [1, $U2], [2, $U1]);
     my ($points, $rejected) = $gp->([
@@ -164,14 +164,14 @@ case 'metadata-edits-carry-forward-other-fields' => sub {
     $write->($scfg, 'test', $point, 'notes', '');
     is_deeply(decode_json($previous), { schema => 1, backup_uuid => $U1, revision => 2, protected => 1, notes => '' },
         'clearing notes preserves protection');
-    is_deeply(\@writes, [map { "pve-restic,metadata-for:$U1,metadata-revision:$_" } (1, 2)],
+    is_deeply(\@writes, [map { "proxrest,metadata-for:$U1,metadata-revision:$_" } (1, 2)],
         'writes append consecutive metadata revisions');
 };
 
 case 'metadata-head-is-current-or-fails-closed' => sub {
     my @metadata = map {
         { id => sprintf('%064x', ++$n), time => '2026-01-01T00:00:00Z',
-            tags => ['pve-restic', "metadata-for:$U1", "metadata-revision:$_"] }
+            tags => ['proxrest', "metadata-for:$U1", "metadata-revision:$_"] }
     } (1, 2, 2);
     my @backup = (snap($U1, 'disk-a'), snap($U1, 'config'), commit($U1, 'disk-a+config'));
     my ($points) = $gp->([$metadata[1], @backup, $metadata[0]]);

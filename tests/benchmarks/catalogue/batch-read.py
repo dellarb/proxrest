@@ -12,7 +12,7 @@ import json, os, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
 
 def wanted():
-    out = subprocess.run(['restic', 'snapshots', '--json', '--no-lock', '--tag', 'pve-restic'],
+    out = subprocess.run(['restic', 'snapshots', '--json', '--no-lock', '--tag', 'proxrest'],
                          capture_output=True, check=True).stdout
     todo = []
     for s in json.loads(out):

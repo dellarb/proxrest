@@ -27,7 +27,7 @@ cleanup() {
   stop_server
   tc qdisc del dev lo root >/dev/null 2>&1 || true
   pvesm remove "$S" >/dev/null 2>&1 || true
-  rm -rf /var/tmp/batchmount-rest "/var/cache/pve-restic/$S" /etc/pve/priv/storage/$S.restic-pw
+  rm -rf /var/tmp/batchmount-rest "/var/cache/proxrest/$S" /etc/pve/priv/storage/$S.restic-pw
 }
 finish() {
   local status=$?
@@ -40,13 +40,13 @@ trap finish EXIT
 mount_procs() { local n=0 p; for p in $(pgrep -x restic); do tr '\0' ' ' < /proc/$p/cmdline | grep -q ' mount ' && n=$((n + 1)); done; echo $n; }
 leftovers() { # processes, run directories and fuse mounts of this feature
   local dirs mnts
-  dirs=$(find /run/pve-restic -maxdepth 1 -name 'cat-*' 2>/dev/null | wc -l)
-  mnts=$(grep -c ' /run/pve-restic/cat-' /proc/self/mountinfo || true)
+  dirs=$(find /run/proxrest -maxdepth 1 -name 'cat-*' 2>/dev/null | wc -l)
+  mnts=$(grep -c ' /run/proxrest/cat-' /proc/self/mountinfo || true)
   echo "$(mount_procs) $dirs $mnts"
 }
 clean_now() { local i; for i in $(seq 1 30); do [ "$(leftovers)" = "0 0 0" ] && return 0; sleep 0.5; done; echo "leftovers: $(leftovers)" >&2; return 1; }
-cache_entries() { find "/var/cache/pve-restic/$S/catalogue" -name '*.json' 2>/dev/null | wc -l; }
-drop_cache() { rm -rf "/var/cache/pve-restic/$S"; }
+cache_entries() { find "/var/cache/proxrest/$S/catalogue" -name '*.json' 2>/dev/null | wc -l; }
+drop_cache() { rm -rf "/var/cache/proxrest/$S"; }
 traced() { local out=$1; shift; strace -f -qq -e trace=execve -s 200 -o "$out.strace" "$@" > "$out.out" 2> "$out.err" || return $?
   grep -a 'execve("/usr/bin/restic"' "$out.strace" | grep -v ENOENT | grep -oE '"(snapshots|cat|dump|mount)"' | sort | uniq -c > "$out.calls"; }
 calls_of() { awk -v c="\"$2\"" '$2==c{print $1}' "$1.calls" | head -1 | grep . || echo 0; }
@@ -67,7 +67,7 @@ proxrest set-secret "$S" repo < "$W/pw" >/dev/null
 python3 "$HERE/seed-points.py" 30 --jobs 3 --bad 7 > "$W/seed.log" 2>&1 || { cat "$W/seed.log" >&2; exit 1; }
 # one more point whose config component is later removed (a missing component)
 python3 "$HERE/seed-points.py" 1 --first 31 --jobs 1 >> "$W/seed.log" 2>&1
-V=$(restic snapshots --json --no-lock --tag 'pve-restic' | python3 -c 'import json,sys
+V=$(restic snapshots --json --no-lock --tag 'proxrest' | python3 -c 'import json,sys
 for s in json.load(sys.stdin):
     t=dict(x.split(":",1) for x in s["tags"] if ":" in x)
     if t.get("component")=="config": last=(s["id"],t["backup"])
@@ -102,7 +102,7 @@ proxrest list "$S" --json --cached > "$W/held.json" 2> "$W/held.err" &
 HELD=$!
 ACTIVE=
 for _ in $(seq 1 600); do
-  ACTIVE=$(find /run/pve-restic -maxdepth 1 -type d -name "cat-$HELD-*" -print -quit)
+  ACTIVE=$(find /run/proxrest -maxdepth 1 -type d -name "cat-$HELD-*" -print -quit)
   [ -n "$ACTIVE" ] && mountpoint -q "$ACTIVE/m" && break
   sleep 0.02
 done

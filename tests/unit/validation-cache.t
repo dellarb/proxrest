@@ -32,7 +32,7 @@ sub add_point {
                  { name => 'disk-drive-scsi0', file => '/drive-scsi0.raw', role => 'disk', device => 'drive-scsi0', size => 4096 });
     my $mk = sub {
         my ($comp, %extra) = @_;
-        my @tags = ('pve-restic', 'schema:1', (map { "$_:$id{$_}" } qw(ns type vmid guest)), "backup:$uuid", "component:$comp");
+        my @tags = ('proxrest', 'schema:1', (map { "$_:$id{$_}" } qw(ns type vmid guest)), "backup:$uuid", "component:$comp");
         push @tags, @{ $extra{tags} // [] };
         return { id => sprintf('%064x', ++$seq), time => "2026-01-01T00:00:00Z", hostname => 'n1', tags => \@tags,
             paths => $extra{paths}, summary => { total_bytes_processed => $extra{size} } };
@@ -42,7 +42,7 @@ sub add_point {
     my $commit = $mk->('commit', paths => ['/manifest.json'], size => 100,
         tags => ['time:1700000000', 'parts:' . join('+', map { $_->{name} } @parts)]);
     $commit->{hostname} = 'n1';
-    my $manifest = { application => 'pve-restic', schema => 1, backup_uuid => $uuid, type => 'qemu', vmid => $id{vmid},
+    my $manifest = { application => 'proxrest', schema => 1, backup_uuid => $uuid, type => 'qemu', vmid => $id{vmid},
         namespace => 'h1', guest_id => $id{guest}, backup_time => 1700000000, name => undef, source_node => 'n1',
         components => \@parts };
     $repo{$uuid} = { snaps => [@comp, $commit], commit => $commit, comp => \@comp, manifest => $manifest, config => $cfg };

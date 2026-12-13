@@ -29,15 +29,11 @@ export SOURCE_DATE_EPOCH
 umask 022
 OUT="${OUT:-build}"
 ROOT="$OUT/pkgroot"
-# The cache directory keeps its pre-rename name (like the /run and /var/cache paths in the
-# plugin): it is a runtime path holding existing validation caches, not public branding.
 rm -rf "$ROOT"; mkdir -p "$ROOT/DEBIAN" "$ROOT/usr/share/perl5/PVE/Storage/Custom/ResticPlugin" \
-  "$ROOT/usr/sbin" "$ROOT/usr/lib/proxrest" "$ROOT/usr/share/doc/proxrest/docs" "$ROOT/var/cache/pve-restic"
+  "$ROOT/usr/sbin" "$ROOT/usr/lib/proxrest" "$ROOT/usr/share/doc/proxrest/docs" "$ROOT/var/cache/proxrest"
 install -m 0644 src/PVE/Storage/Custom/ResticPlugin.pm "$ROOT/usr/share/perl5/PVE/Storage/Custom/"
 install -m 0644 src/PVE/Storage/Custom/ResticPlugin/*.pm "$ROOT/usr/share/perl5/PVE/Storage/Custom/ResticPlugin/"
 install -m 0755 src/bin/proxrest "$ROOT/usr/sbin/proxrest"
-# Compatibility alias: pre-rename automation still calls the CLI pve-restic.
-ln -s proxrest "$ROOT/usr/sbin/pve-restic"
 install -m 0755 packaging/fleecing "$ROOT/usr/lib/proxrest/fleecing"
 # DEP-5 copyright: our licence plus a pointer to the runtime dependencies, which are not bundled here.
 COPYRIGHT="$ROOT/usr/share/doc/proxrest/copyright"
@@ -77,8 +73,6 @@ Version: $VERSION
 Architecture: all
 Maintainer: ProxRest maintainers <root@localhost>
 Depends: restic (>= 0.18.0), fuse3, libnbd-bin, tar, pve-manager (>= 9.3.1), libpve-storage-perl (>= 9.1.24)
-Replaces: pve-restic
-Breaks: pve-restic (<< $VERSION)
 Section: admin
 Priority: optional
 License: AGPL-3.0-or-later

@@ -17,7 +17,7 @@ finish() {
 trap finish EXIT
 
 commit_ids() {
-  restic snapshots --no-lock --json --tag pve-restic,component:commit |
+  restic snapshots --no-lock --json --tag proxrest,component:commit |
     python3 -c 'import json,sys; print("\n".join(sorted(s["id"] for s in json.load(sys.stdin))))'
 }
 commit_ids > "$RESULTS/$NAME.before"

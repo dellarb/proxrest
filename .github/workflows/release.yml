@@ -94,9 +94,6 @@ jobs:
           dpkg-deb --info build/proxrest.deb | grep -qx " Version: ${VERSION}"
           test "$(dpkg-deb -f build/proxrest.deb Package)" = proxrest
           test "$(dpkg-deb -f build/proxrest.deb Architecture)" = all
-          test "$(dpkg-deb -f build/proxrest.deb Replaces)" = pve-restic
-          test "$(dpkg-deb -f build/proxrest.deb Breaks)" = "pve-restic (<< ${VERSION})"
-          test "$(readlink build/pkgroot/usr/sbin/pve-restic)" = proxrest
           dpkg-deb -c build/proxrest.deb | grep 'usr/lib/proxrest/fleecing' >/dev/null
           ( cd build && sha256sum --check --strict SHA256SUMS )
           test -s build/release-notes.md

@@ -13,7 +13,7 @@
 S=restic-valcache
 NAME=validation-cache
 REPO=/mnt/restic-local/valcache/repo
-CACHE=/var/cache/pve-restic/$S/catalogue
+CACHE=/var/cache/proxrest/$S/catalogue
 VM_RESTORE=9930
 CT_RESTORE=9931
 guard_id "$VM_RESTORE"; guard_id "$CT_RESTORE"
@@ -32,7 +32,7 @@ cleanup() {
   destroy_guest "$VM_RESTORE" >/dev/null 2>&1 || true
   destroy_guest "$CT_RESTORE" >/dev/null 2>&1 || true
   pvesm remove "$S" >/dev/null 2>&1 || true
-  rm -rf /mnt/restic-local/valcache "/var/cache/pve-restic/$S"
+  rm -rf /mnt/restic-local/valcache "/var/cache/proxrest/$S"
 }
 finish() {
   local status=$?
@@ -95,7 +95,7 @@ api_list() {
   curl -sk --max-time 180 -H "Authorization: PVEAPIToken=root@pam!$TOKEN_ID=$SECRET" \
     "https://127.0.0.1:8006/api2/json/nodes/$(hostname)/storage/$S/content?content=backup"
 }
-rm -rf "/var/cache/pve-restic/$S"
+rm -rf "/var/cache/proxrest/$S"
 api_list > "$WORK/api-cold.json"
 check "API listing returns both recovery points" \
   python3 -c 'import json,sys;sys.exit(0 if len(json.load(open(sys.argv[1]))["data"])==2 else 1)' "$WORK/api-cold.json"
@@ -109,7 +109,7 @@ journal_errors=$(journalctl -u pvedaemon -u pveproxy --since "-5min" --no-pager 
 check "the daemon logged no cache write failures" [ "$journal_errors" = 0 ]
 
 # ---- 3: loss of the cache has no functional consequence ----
-rm -rf "/var/cache/pve-restic/$S"
+rm -rf "/var/cache/proxrest/$S"
 traced "$WORK/cold" pvesm list "$S"
 check "cold listing validates every point (4 dumps)" [ "$(calls_of "$WORK/cold" dump)" = 4 ]
 check "cold listing equals the baseline" diff -q "$BASE" <(listing)
@@ -143,12 +143,12 @@ export RESTIC_CACHE_DIR=$WORK/restic-cache
 VMUUID=$(proxrest list "$S" --json | python3 -c 'import json,sys
 d=json.load(sys.stdin)
 print([p["uuid"] for p in d["points"] if p["type"]=="qemu"][0])')
-CFGSNAP=$(restic snapshots --json --no-lock --tag "pve-restic,backup:$VMUUID,component:config" | python3 -c 'import json,sys;print(json.load(sys.stdin)[0]["id"])')
+CFGSNAP=$(restic snapshots --json --no-lock --tag "proxrest,backup:$VMUUID,component:config" | python3 -c 'import json,sys;print(json.load(sys.stdin)[0]["id"])')
 before=$(entries)
 OLDVM=$(listing | awk '$1 ~ /backup\/qemu\//{print $1}' | tail -1)
 [ -n "$OLDVM" ] || bad "test setup: no VM volume ID"
 restic forget "$CFGSNAP" > "$WORK/forget-config.log" 2>&1
-[ "$(restic snapshots --json --no-lock --tag "pve-restic,backup:$VMUUID,component:config" | python3 -c 'import json,sys;print(len(json.load(sys.stdin)))')" = 0 ] || bad "test setup: component snapshot still present"
+[ "$(restic snapshots --json --no-lock --tag "proxrest,backup:$VMUUID,component:config" | python3 -c 'import json,sys;print(len(json.load(sys.stdin)))')" = 0 ] || bad "test setup: component snapshot still present"
 check "the entry still exists when the repository changes" [ "$(entries)" = "$before" ]
 check "a point whose component vanished is no longer listed (cache cannot resurrect it)" kind_absent qemu
 check "its obsolete cache entry was swept" [ "$(entries)" = 1 ]
@@ -167,10 +167,10 @@ traced "$WORK/restore-warm" qmrestore "$VMVOL" "$VM_RESTORE" --storage local-lvm
 check "restore with a warm cache still validates the point (dump >= 2)" [ "$(calls_of "$WORK/restore-warm" dump)" -ge 2 ]
 check "VM restored" qm config "$VM_RESTORE"
 destroy_guest "$VM_RESTORE"
-rm -rf "/var/cache/pve-restic/$S"
+rm -rf "/var/cache/proxrest/$S"
 qmrestore "$VMVOL" "$VM_RESTORE" --storage local-lvm > "$WORK/restore-vm-nocache.log" 2>&1
 check "VM restore succeeds with no cached state" qm config "$VM_RESTORE"
-rm -rf "/var/cache/pve-restic/$S"
+rm -rf "/var/cache/proxrest/$S"
 pct restore "$CT_RESTORE" "$CTVOL" --storage local-lvm --unprivileged 1 > "$WORK/restore-ct-nocache.log" 2>&1
 check "unprivileged CT restore succeeds with no cached state" pct config "$CT_RESTORE"
 destroy_guest "$VM_RESTORE"; destroy_guest "$CT_RESTORE"

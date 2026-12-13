@@ -3,10 +3,6 @@
 An ordinary Restic repository. ProxRest adds only standard snapshots and tags, so a stock `restic` binary can list,
 copy, check and extract everything it writes. Unrelated snapshots can live in the same repository and are ignored.
 
-The snapshot tag prefix and manifest `application` value remain `pve-restic` (the pre-rename package name):
-repositories written by earlier releases use it to recognise their recovery points, so the rename to `proxrest`
-does not change the on-repository format and no migration is needed.
-
 ## Recovery point layout
 
 One backup = N **component** snapshots + 1 **commit** snapshot, all sharing `backup:<uuid>`.
@@ -33,7 +29,7 @@ stock Restic copy or rewrite operations.
 ## Backup metadata
 
 Proxmox stores notes and the protected flag together in encrypted `/metadata.json` snapshots tagged
-`pve-restic,metadata-for:<backup-uuid>,metadata-revision:<number>`. Each record includes
+`proxrest,metadata-for:<backup-uuid>,metadata-revision:<number>`. Each record includes
 `schema` (currently 1), `backup_uuid`, `revision`, `notes` (string or null), and `protected` (0 or 1).
 The highest revision is current. Each change appends a complete new record, including on append-only
 repositories. Older backups start unprotected and fall back to the existing `/notes.json` revisions
@@ -45,13 +41,13 @@ before relying on protection. Direct Restic commands can bypass it. ProxRest rem
 and legacy notes revisions when it deletes an unprotected backup.
 
 When copying a single recovery point with Restic, use separate tag filters for
-`pve-restic,backup:<backup-uuid>`, `pve-restic,metadata-for:<backup-uuid>`, and
-`pve-restic,notes-for:<backup-uuid>` to carry all its records.
+`proxrest,backup:<backup-uuid>`, `proxrest,metadata-for:<backup-uuid>`, and
+`proxrest,notes-for:<backup-uuid>` to carry all its records.
 
 ## Tags
 
 ```
-pve-restic  schema:1  ns:<namespace>  type:qemu|lxc  vmid:<id>  guest:<identity>  backup:<uuid>
+proxrest  schema:1  ns:<namespace>  type:qemu|lxc  vmid:<id>  guest:<identity>  backup:<uuid>
 component:<name>  [name:<guest name>]  [extra tags]
 commit only:  time:<epoch>  parts:<c1>+<c2>+...
 ```
@@ -61,7 +57,7 @@ Values: `[A-Za-z0-9][A-Za-z0-9._-]{0,127}`; no escaping is needed because nothin
 
 ```json
 {
-  "application": "pve-restic", "schema": 1, "provider_version": "0.1.0~beta3",
+  "application": "proxrest", "schema": 1, "provider_version": "0.1.0~beta3",
   "backup_uuid": "ca09f099-b832-4d05-a439-3aae4bd681a4", "backup_time": 1796052083,
   "type": "qemu", "vmid": 101, "name": "web-vm", "source_node": "pve1", "namespace": "pve1",
   "guest_id": "6c19ceeb-a513-4e9b-a252-ba76976b4a5a", "guest_id_source": "smbios1-uuid",
@@ -85,9 +81,9 @@ No credentials are ever stored in manifests or tags.
 2. Find the recovery point and read its manifest. This example selects a VM with ID 101. For a container, use `type:lxc`.
 
    ```sh
-   restic snapshots --tag pve-restic,component:commit,type:qemu,vmid:101
+   restic snapshots --tag proxrest,component:commit,type:qemu,vmid:101
    restic dump COMMIT_ID /manifest.json
-   restic snapshots --tag pve-restic,backup:BACKUP_UUID
+   restic snapshots --tag proxrest,backup:BACKUP_UUID
    ```
 
    Use the manifest’s `backup_uuid` to list the components. Match each component by its tag and use the current snapshot IDs from that listing. Replace the uppercase placeholders in the examples with those values.

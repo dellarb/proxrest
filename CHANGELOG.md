@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Finish the `proxrest` naming throughout, with no compatibility shim for the former name. Snapshot tags, the
+  manifest `application` value, the host-config tag, the guest-ID marker and the runtime paths
+  (`/var/cache/proxrest`, `/run/proxrest`) now use the `proxrest` name, and the package carries no
+  `Replaces:`/`Breaks:` relationship or CLI alias for a former name. The former name was never deployed, so
+  no deployed repository, cache or recovery point can be stranded by the change; test repositories written
+  under it are superseded. The schema, storage type and credential locations are unchanged.
 - Explain the **Shared storage** checkbox where it is set. The storage option now has a label and help text in
   the Proxmox dialog saying what it actually does: it does not move or change backups, it withdraws automatic
   stale-restic-lock cleanup because a lock the plugin cannot see may belong to a node that is still backing up.
@@ -15,22 +21,16 @@
 
 ## 0.1.0~beta10
 
-- Rename the Debian package and CLI from `pve-restic` to `proxrest`, matching the ProxRest product name.
-  The package is now `proxrest` (documents under `/usr/share/doc/proxrest`), the CLI is `/usr/sbin/proxrest`
-  with its fleecing helper at `/usr/lib/proxrest/fleecing`, and release assets are `proxrest.deb` plus
-  `SHA256SUMS`. Installer, CLI help and operator-facing messages use the new name throughout.
-- Upgrading from a `pve-restic` package (up to `0.1.0~beta9`) replaces it rather than sitting beside it:
-  `proxrest` declares `Replaces: pve-restic` and `Breaks: pve-restic (<< <version>)`, so APT/dpkg remove the
-  old package cleanly — including its `/usr/share/doc/pve-restic` files and former CLI file — while files the
-  new package also ships (the Perl plugin, the compatibility symlink) are overwritten in place. A lightweight
-  `/usr/sbin/pve-restic` symlink to `proxrest` remains, so existing scripts and automation keep working.
-  Storage definitions, credentials, fleecing settings, repositories and recovery points are untouched.
-- Deliberately unchanged: the Perl namespaces (`PVE::Storage::Custom::ResticPlugin`), the Proxmox storage
-  type (`restic`), credential locations, and the runtime paths (`/var/cache/pve-restic`, `/run/pve-restic`).
-  The on-repository format is unchanged too — recovery points keep their `pve-restic` snapshot tags and the
-  manifest `application` value, so backups made by earlier releases remain discoverable and restorable with
-  no migration. The beta10 release assets must be published together with this installer change, so the
-  quick-install command keeps finding a `proxrest.deb` release.
+- The Debian package and CLI are `proxrest`, matching the ProxRest product name. The package ships its
+  documents under `/usr/share/doc/proxrest`, the CLI is `/usr/sbin/proxrest` with its fleecing helper at
+  `/usr/lib/proxrest/fleecing`, and release assets are `proxrest.deb` plus `SHA256SUMS`. Installer, CLI help
+  and operator-facing messages use the name throughout.
+- Naming throughout: the Perl namespaces (`PVE::Storage::Custom::ResticPlugin`), the Proxmox storage type
+  (`restic`) and credential locations are as they were, while snapshot tags, the manifest `application`
+  value and the runtime paths (`/var/cache/proxrest`, `/run/proxrest`) use the `proxrest` name.
+  Storage definitions, credentials, fleecing settings and repositories are untouched by an upgrade.
+- The beta10 release assets must be published together with this installer change, so the quick-install
+  command keeps finding a `proxrest.deb` release.
 
 ## 0.1.0~beta9
 
@@ -43,7 +43,7 @@
   not enable fleecing — read with PVE's own parser (`PVE::VZDump::read_vzdump_defaults`) — which acknowledges
   that per-job overrides are supported and may still apply. Installer and CLI messages no longer imply a
   node-wide default is mandatory. The improved installer, its unattended behaviour and APT lock handling,
-  and the `pve-restic fleecing list|configure` commands are unchanged. `0.1.0~beta9` supersedes the
+  and the `proxrest fleecing list|configure` commands are unchanged. `0.1.0~beta9` supersedes the
   unpublished `0.1.0~beta8` candidate, whose provider guard this removes.
 
 ## 0.1.0~beta8
@@ -54,7 +54,7 @@
   inside the transaction, holding `/var/lib/dpkg/lock-frontend`, so every later `apt-get` on the node waited
   behind it. The package now ships no debconf template and its `postinst` neither prompts nor talks to
   debconf. Fleecing is chosen afterwards, with no lock held: `install.sh` offers the eligible storages once
-  the install has finished, and `pve-restic fleecing list|configure <storage>` sets the node-wide default at
+  the install has finished, and `proxrest fleecing list|configure <storage>` sets the node-wide default at
   any later time. `install.sh` honours `DEBIAN_FRONTEND=noninteractive` throughout — package install and
   fleecing question alike, even when a terminal exists — reports an already-effective fleecing setting
   instead of mistaking it for "no eligible storage", and refuses a latest-published package that predates
@@ -62,13 +62,13 @@
   published before the updated quick-install flow is exposed).
 - A VM backup whose effective fleecing settings do not enable a storage fails before any data is streamed:
   Proxmox enforces the effective settings itself (the node-wide default in `/etc/vzdump.conf`, set by hand
-  or through Proxmox just as well as by `pve-restic fleecing configure`, replaced wholesale by a per-job
+  or through Proxmox just as well as by `proxrest fleecing configure`, replaced wholesale by a per-job
   fleecing setting — the job's **Fleecing Storage**, or `--fleecing` on the CLI — when one is given), and
   the provider, which `backup_init` does not inform about job options, warns early with the commands that
   set a node-wide default and never rejects. Container backups are unaffected, since fleecing is a QEMU
   feature. (The provider-side guard this section described for `0.1.0~beta8` was removed again in
   `0.1.0~beta9` above, before `beta8` was published.)
-- `pve-restic fleecing configure` can now change an existing node-wide default: without `--yes` it refuses
+- `proxrest fleecing configure` can now change an existing node-wide default: without `--yes` it refuses
   and leaves `/etc/vzdump.conf` untouched, with `--yes` it replaces the fleecing line. `fleecing list`
   always shows the eligible storages, configured or not.
 - `install.sh` now waits up to two minutes for a held APT lock (`DPkg::Lock::Timeout=120`) instead of failing, and

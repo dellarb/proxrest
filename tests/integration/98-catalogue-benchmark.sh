@@ -203,7 +203,7 @@ run_series() {
     local rep
     for rep in $(seq 1 "$REPEATS"); do
       # cold: remove the plugin's restic cache (metadata listing work is repeated)
-      rm -rf "/var/cache/pve-restic/$BENCH_STORE"
+      rm -rf "/var/cache/proxrest/$BENCH_STORE"
       RESTIC_COUNT_FILE=$OUT/$tag-r$rep-cold.count; export RESTIC_COUNT_FILE
       local line
       line=$(measure "$tag-r$rep-cold-native" pvesm list "$BENCH_STORE" --vmid "$GUEST")

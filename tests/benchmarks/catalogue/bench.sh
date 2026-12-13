@@ -6,7 +6,7 @@
 #   native-cold      `pvesm list` with the validation cache removed (restic's own cache kept)
 #   native-warm      `pvesm list` again, three repeats (validation cache populated)
 #   native-cold-all  same, validation cache AND restic's metadata cache removed (first-ever listing)
-#   mount-leftovers  entries left in /run/pve-restic after the listings (must be 0)
+#   mount-leftovers  entries left in /run/proxrest after the listings (must be 0)
 # Cold serial listings take ~1 s per point; set SKIP_COLD_AT=100 to skip it at that size.
 set -u
 KIND=${1:?backend}; OUT=${2:?outfile}
@@ -22,7 +22,7 @@ cleanup() {
   pvesm remove $STORE >/dev/null 2>&1
   [ -n "${SRV:-}" ] && kill "$SRV" 2>/dev/null
   tc qdisc del dev lo root >/dev/null 2>&1
-  rm -rf /var/cache/pve-restic/$STORE
+  rm -rf /var/cache/proxrest/$STORE
 }
 trap cleanup EXIT
 cleanup
@@ -51,7 +51,7 @@ for n in $SIZES; do
   python3 "$HERE/seed-points.py" $((n - have)) --first $((have + 1)) --jobs 3 || exit 1
   have=$n
   [ "$KIND" = rest-wan ] && tc qdisc add dev lo root netem delay ${WAN_MS}ms
-  rm -rf /var/cache/pve-restic/$STORE/catalogue
+  rm -rf /var/cache/proxrest/$STORE/catalogue
   if [ "$n" != "${SKIP_COLD_AT:-}" ]; then
     s=$(t pvesm list $STORE); rec native-cold "$s" "points listed on this run"
   else
@@ -59,11 +59,11 @@ for n in $SIZES; do
     pvesm list $STORE >/dev/null 2>&1
   fi
   for r in 1 2 3; do s=$(t pvesm list $STORE); rec native-warm "$s" "repeat $r"; done
-  c=$(ls /var/cache/pve-restic/$STORE/catalogue | wc -l)
+  c=$(ls /var/cache/proxrest/$STORE/catalogue | wc -l)
   rec cache-entries "$c" ""
   # first-ever listing on a host: the validation cache and restic's own metadata cache are both empty
-  rm -rf /var/cache/pve-restic/$STORE; mkdir -p /var/cache/pve-restic
+  rm -rf /var/cache/proxrest/$STORE; mkdir -p /var/cache/proxrest
   s=$(t pvesm list $STORE); rec native-cold-all "$s" ""
-  leftovers=$(ls /run/pve-restic 2>/dev/null | wc -l); rec mount-leftovers "$leftovers" ""
+  leftovers=$(ls /run/proxrest 2>/dev/null | wc -l); rec mount-leftovers "$leftovers" ""
   tc qdisc del dev lo root >/dev/null 2>&1
 done

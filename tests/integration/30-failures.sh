@@ -45,7 +45,7 @@ read -r P1 I1 _ <<<"$(points "$STORAGE")"
 if [ $KILLED = 0 ]; then record fail-ct-producer-killed FAIL "could not catch tar"
 elif grep -q 'exit=0' "$RESULTS/fail-ct-kill.log"; then record fail-ct-producer-killed FAIL "vzdump reported success"
 elif [ "$P1" != "$P0" ]; then record fail-ct-producer-killed FAIL "recovery point count changed $P0 -> $P1"
-else record fail-ct-producer-killed PASS "task failed: $(grep -m1 'ERROR: Backup' "$RESULTS/fail-ct-kill.log" | cut -c1-160); points unchanged; leftover restic procs: $(pgrep -xc restic || true); /run/pve-restic: $(ls /run/pve-restic | wc -l) entries"; fi
+else record fail-ct-producer-killed PASS "task failed: $(grep -m1 'ERROR: Backup' "$RESULTS/fail-ct-kill.log" | cut -c1-160); points unchanged; leftover restic procs: $(pgrep -xc restic || true); /run/proxrest: $(ls /run/proxrest | wc -l) entries"; fi
 
 # --- 3. local mount guard ---
 umount /mnt/restic-local
