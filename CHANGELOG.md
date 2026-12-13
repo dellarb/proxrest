@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+## 0.1.0~beta12
+
+- Fix the storage plugin failing to load on Proxmox VE 9.3.1 (`Error loading storage plugin
+  "PVE::Storage::Custom::ResticPlugin": duplicate property 'shared' - already defined in '<base>'`). The
+  beta11 build re-declared **Shared storage**, a property Proxmox already defines for every storage type, and
+  Proxmox answers a re-declaration by refusing the whole plugin: every `restic` section of
+  `/etc/pve/storage.cfg` was then skipped as an `unsupported type`, so the storage vanished from the UI and no
+  backup could run. The plugin no longer declares it; Proxmox's own **Shared** label and help text are shown
+  instead, and what the flag means for a restic repository (no automatic stale-lock cleanup) stays documented
+  in `docs/recovery.md`. A unit case now fails if a plugin property ever repeats a base Proxmox property again.
+- Fix the fleecing summary reporting a setting it had just written as ineffective. `packaging/fleecing` parsed
+  `fleecing:` values with `PVE::JSONSchema::parse_property_string`, but the `backup-fleecing` format is
+  registered by `PVE::VZDump::Common`, which the helper never loaded; the parser died on the unknown format and
+  every value looked ineffective. A fresh install therefore ended with `fleecing: enabled=1,storage=local-lvm`
+  in `/etc/vzdump.conf` and the summary saying node-wide fleecing is not configured, and `proxrest fleecing
+  setup` re-offered to replace a correct setting. The helper now loads that module, and the unit fixture only
+  accepts a fleecing value once the format has been registered, as on a real node.
 ## 0.1.0~beta11
 
 - Finish the `proxrest` naming throughout, with no compatibility shim for the former name. Snapshot tags, the

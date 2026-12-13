@@ -143,7 +143,7 @@ archive outside this repository, and this section only states what each piece of
 
 | Layer | Harness | Functional areas exercised |
 |---|---|---|
-| Offline unit suite | `tests/unit/` — 9 files, 100 cases, 444 assertions | Manifest and catalogue validation, retention and deletion outcomes, lock classification, TLS pin lifecycle, validation cache, safety and path guards, installer parsing, release tooling |
+| Offline unit suite | `tests/unit/` — 11 files, 125 cases, 598 assertions | Manifest and catalogue validation, retention and deletion outcomes, lock classification, TLS pin lifecycle, validation cache, safety and path guards, storage plugin schema, installer parsing, release tooling |
 | Integration suite | `tests/integration/` — 37 scripts | Guest round trips, failure injection, mount loss, cancellation, stale locks, retention, restore variants, firmware, hostile input, TLS, secrets, interruption gaps, packaging lifecycle, recovery drills, benchmarks |
 | Native web UI | `tests/gui/` — 4 helpers | Storage wizard (initialise, attach, error paths), VM and container restore from the **Restore** button, inventory grid and timing |
 | Harness self-tests | `tests/selftest-runner.sh`, `tests/selftest-assertions.sh` | That a failing fixture fails, that a missing record is an error, and that a crashed case cannot be reported as ok |

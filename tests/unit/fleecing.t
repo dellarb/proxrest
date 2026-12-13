@@ -38,6 +38,20 @@ sub fixture {
     my ($conf) = @_;
     my $dir = tempdir(CLEANUP => 1);
     mkdir "$dir/PVE" or die $!;
+    mkdir "$dir/PVE/VZDump" or die $!;
+    # The real 'backup-fleecing' format is registered by PVE::VZDump::Common, not by
+    # PVE::Storage; the helper must load that module or parsing every fleecing value fails.
+    write_file("$dir/PVE/VZDump/Common.pm", <<'PM');
+package PVE::VZDump::Common;
+use strict;
+use warnings;
+use PVE::JSONSchema;
+PVE::JSONSchema::register_format('backup-fleecing', {
+    enabled => { type => 'boolean', default => 0, optional => 1 },
+    storage => { type => 'string', optional => 1 },
+});
+1;
+PM
     write_file("$dir/PVE/Storage.pm", <<'PM');
 package PVE::Storage;
 use strict;
@@ -66,9 +80,18 @@ PM
 package PVE::JSONSchema;
 use strict;
 use warnings;
+
+# Only formats registered by a module that was actually loaded can be parsed, exactly
+# like the real module ('backup-fleecing' comes from PVE::VZDump::Common).
+our %FORMATS;
+sub register_format {
+    my ($name, $schema) = @_;
+    $FORMATS{$name} = $schema;
+    return $schema;
+}
 sub parse_property_string {
     my ($format, $value) = @_;
-    die "unknown format '$format'\n" if $format ne 'backup-fleecing';
+    die "unknown format '$format'\n" if !$FORMATS{$format};
     my %settings;
     for my $token (split(/,/, $value // '')) {
         $token =~ s/^\s+//;

@@ -5,6 +5,10 @@ use warnings;
 use PVE::JSONSchema;
 use PVE::Storage;
 use PVE::Tools;
+# PVE::VZDump::Common registers the 'backup-fleecing' property-string format. PVE::Storage
+# does not, and PVE::JSONSchema::parse_property_string dies on an unregistered format, which
+# would silently make every setting look ineffective.
+use PVE::VZDump::Common;
 
 # Test seam: unit tests point this at a fixture instead of the node's real config.
 my $path = $ENV{PROXREST_VZDUMP_CONF} // '/etc/vzdump.conf';
