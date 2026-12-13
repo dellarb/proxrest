@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.1.0~beta11
+
 - Finish the `proxrest` naming throughout, with no compatibility shim for the former name. Snapshot tags, the
   manifest `application` value, the host-config tag, the guest-ID marker and the runtime paths
   (`/var/cache/proxrest`, `/run/proxrest`) now use the `proxrest` name, and the package carries no
@@ -31,6 +33,9 @@
   remains Proxmox's: no provider-side guard is reintroduced.
 - Trim the README back to a one-line install. The unprivileged-container limitation stays, since ProxRest
   itself refuses those. Documentation only.
+- The beta11 release assets must be published together with this installer change, so the quick-install
+  command keeps finding a `proxrest.deb` release whose fleecing helper has the interactive setup the
+  installer calls.
 
 ## 0.1.0~beta10
 
