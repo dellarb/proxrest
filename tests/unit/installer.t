@@ -36,6 +36,10 @@ sub install_with {
     write_file("$dir/id", "#!/bin/sh\necho 0\n");
     write_file("$dir/apt-get", <<'SH');
 #!/bin/sh
+set -eu
+# Every call must wait for a held lock instead of failing on it.
+[ "$1" = -o ] && [ "$2" = DPkg::Lock::Timeout=120 ] || { echo "No lock wait: $*" >&2; exit 1; }
+shift 2
 case "$*" in
     update) touch "$FIXTURE_DIR/apt-called" ;;
     'install -y ./pve-restic.deb')
@@ -86,4 +90,19 @@ case 'rejects-bad-checksum-and-missing-release' => sub {
         isnt($status, 0, 'installer exits with an error');
         is($apt_called, 0, 'APT was never called');
     }
+};
+
+case 'held-apt-lock-explains-rerun-is-safe' => sub {
+    my $dir = tempdir(CLEANUP => 1);
+    local $ENV{PATH} = "$dir:$ENV{PATH}";
+    local $ENV{FIXTURE_DIR} = $dir;
+    write_file("$dir/id", "#!/bin/sh\necho 0\n");
+    write_file("$dir/apt-get", "#!/bin/sh\necho 'E: Could not get lock /var/lib/dpkg/lock-frontend' >&2\nexit 100\n");
+    chmod 0755, map { "$dir/$_" } qw(id apt-get);
+
+    my $output = `sh "$FindBin::Bin/../../install.sh" 2>&1`;
+    my $status = $? >> 8;
+    isnt($status, 0, 'installer exits with an error when APT cannot run');
+    like($output, qr/re-running this installer is safe/i,
+        'the failure tells the operator that re-running is safe');
 };

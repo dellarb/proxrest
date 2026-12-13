@@ -4,6 +4,13 @@ set -eu
 die() { printf '%s\n' "pve-restic: $*" >&2; exit 1; }
 download() { curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 "$@"; }
 
+# Another APT may hold the lock: a Proxmox node runs apt-daily/unattended-upgrades,
+# an admin session may be mid-install, and APT's own update can still be releasing
+# the lock. Wait up to two minutes, then explain instead of echoing APT's raw error.
+apt_get() {
+    apt-get -o DPkg::Lock::Timeout=120 "$@" || die 'APT could not run (see its message above). The package was verified but not installed; re-running this installer is safe.'
+}
+
 main() {
     [ "$(id -u)" = 0 ] || die 'Run this installer as root on the Proxmox node.'
 
@@ -51,11 +58,11 @@ PERL
     # Let APT read the verified package as its unprivileged download user.
     chmod 0711 "$workdir"
     chmod 0644 "$package"
-    apt-get update </dev/null
+    apt_get update </dev/null
     if [ "${DEBIAN_FRONTEND:-}" != noninteractive ] && ( : </dev/tty ) 2>/dev/null; then
-        apt-get install -y "./$package" </dev/tty
+        apt_get install -y "./$package" </dev/tty
     else
-        DEBIAN_FRONTEND=noninteractive apt-get install -y "./$package" </dev/null
+        DEBIAN_FRONTEND=noninteractive apt_get install -y "./$package" </dev/null
     fi
 }
 

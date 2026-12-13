@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `install.sh` now waits up to two minutes for a held APT lock (`DPkg::Lock::Timeout=120`) instead of failing, and
+  says so plainly when APT still cannot run, confirming that re-running the installer is safe. Previously a node
+  running `apt-daily`/`unattended-upgrades`, or the installer's own `apt-get update` still releasing the lock,
+  aborted the install with APT's raw `Could not get lock` error.
+
 ## 0.1.0~beta7
 
 - First release candidate qualification build. Repackages the `0.1.0~beta6` source with the documentation updates
