@@ -63,7 +63,10 @@ PERL
     if dpkg-deb -I "$package" templates >/dev/null 2>&1; then
         die 'The latest published package does not match this installer (it still asks its fleecing question during installation). The matching release has not been published yet; try again later.'
     fi
-    dpkg-deb -c "$package" | grep -q 'usr/lib/pve-restic/fleecing' ||
+    # No grep -q: it exits at the first match (line 5 of 34), closing the pipe
+    # so dpkg-deb reports its tar subprocess killed by SIGPIPE. Plain grep
+    # reads the whole listing.
+    dpkg-deb -c "$package" | grep 'usr/lib/pve-restic/fleecing' >/dev/null ||
         die 'The latest published package does not match this installer (it has no fleecing helper). The matching release has not been published yet; try again later.'
 
     # Unattended mode is honoured throughout, terminal or not: a caller that set

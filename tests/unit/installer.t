@@ -85,11 +85,21 @@ esac
 SH
     # The matching-package check: by default no debconf template member and a
     # payload carrying the fleecing helper; FAKE_TEMPLATES=1 flips the first.
+    # FAKE_LONG_LISTING=1: helper first, then >64KiB of filler (more than a pipe
+    # buffer), so a consumer leaving early SIGPIPEs the producer, which then
+    # reports it the way dpkg-deb reports its killed tar subprocess.
     write_file("$dir/dpkg-deb", <<'SH');
 #!/bin/sh
 case "$1" in
     -I) [ "${FAKE_TEMPLATES:-0}" = 1 ] && exit 0 || exit 1 ;;
-    -c) printf './usr/lib/pve-restic/fleecing\n'; exit 0 ;;
+    -c)
+        if [ "${FAKE_LONG_LISTING:-0}" = 1 ]; then
+            awk 'BEGIN { print "./usr/lib/pve-restic/fleecing"; for (i = 0; i < 5000; i++) print "./usr/share/doc/pve-restic/filler-" i }'
+            rc=$?
+            [ "$rc" -eq 0 ] || { printf '%s\n' 'dpkg-deb: error: tar subprocess was killed by signal (Broken pipe)' >&2; exit "$rc"; }
+        else
+            printf './usr/lib/pve-restic/fleecing\n'
+        fi ;;
     *) exit 1 ;;
 esac
 SH
@@ -146,6 +156,22 @@ case 'rejects-package-that-predates-the-installer' => sub {
     my ($status, $apt_called) = install_with({ templates => 1 }, $beta);
     isnt($status, 0, 'installer exits with an error for a package still shipping a debconf template');
     is($apt_called, 0, 'APT was never called');
+};
+
+# grep -q on the package listing used to close the pipe at the first match
+# (line 5 of 34), printing a SIGPIPE error on a successful install.
+case 'long-package-listing-consumed-without-broken-pipe' => sub {
+    my $dir = stub_dir();
+    local $ENV{PATH} = "$dir:$ENV{PATH}";
+    local $ENV{FIXTURE_DIR} = $dir;
+    local $ENV{FAKE_LONG_LISTING} = 1;
+    local $ENV{PVE_RESTIC_FLEECING_HELPER} = "$dir/no-helper";
+
+    my $output = `sh "$ROOT/install.sh" 2>&1`;
+    my $status = $? >> 8;
+    is($status, 0, 'installer succeeds when the fleecing helper is an early line of a long listing');
+    unlike($output, qr/Broken pipe/, 'consuming the listing prints no SIGPIPE error');
+    is(-e "$dir/apt-called" ? 1 : 0, 1, 'APT was called');
 };
 
 case 'held-apt-lock-explains-rerun-is-safe' => sub {
