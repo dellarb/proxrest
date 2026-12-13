@@ -7,6 +7,11 @@
   stale-restic-lock cleanup because a lock the plugin cannot see may belong to a node that is still backing up.
   `docs/recovery.md` states the same rule next to `proxrest unlock` and under *Shared repositories*.
   No configuration, storage or on-repository format change; storages already marked shared behave as before.
+- Trim the README back to a one-line install and no fleecing section. Fleecing is Proxmox's own setting in the
+  backup job's **Advanced** options, enforced by Proxmox in `archive_external`, with Proxmox's error when it is
+  missing; the provider never refuses and only logs a non-blocking warning naming
+  `proxrest fleecing list` and `proxrest fleecing configure`, so the README no longer restates any of it. The
+  unprivileged-container limitation stays, since ProxRest itself refuses those. Documentation only.
 
 ## 0.1.0~beta10
 
