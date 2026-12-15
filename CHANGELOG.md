@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.1.0~beta17
+
+- Explain a scheduled VM backup that fails with `cannot setup backup access without fleecing` while manual
+  backups work. Two job settings do that, and the package handled only the first: `proxrest fleecing jobs
+  --fix` (and its five-minute timer) clears a `fleecing 0` override written by Proxmox's own job dialog, but
+  a job that sets **no storage at all** was never noticed. Proxmox merges `/etc/vzdump.conf` for every key a
+  job leaves undefined, so such a job backs up to whatever node storage the default names - or, with no
+  default, to a node storage at all - and never to the restic storage. `proxrest fleecing jobs` now reports
+  it (exit 1) and `--fix` deliberately leaves it alone, since only the operator knows which storage the job
+  meant; set the storage in the job, Datacenter → Backup. The provider also names the responsible job in its
+  non-blocking warning: `backup_init` now reads `/etc/pve/jobs.cfg` through `PVE::VZDump::JobBase` and, for
+  QEMU only, warns which jobs that would start for this guest pin fleecing off (`fleecing 0`), with the
+  `proxrest fleecing jobs --fix` repair, in addition to its existing warning about a node-wide default that
+  enables no storage. It still never rejects, and an unreadable job file simply means no such hint.
+  The package's postinst also runs that repair service once at install or upgrade
+  (non-blocking, best effort), so an apt/dpkg upgrade - which, unlike the installer, has
+  had no other chance to clear a pinned-off override - does not wait for the timer's
+  first tick while a scheduled backup fails. No repository, storage or credential change.
+- Bump to `0.1.0~beta17`.
+
 ## 0.1.0~beta16
 
 - Offer the fleecing choice during installation again, with the recommended storage already selected so Enter

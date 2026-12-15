@@ -105,6 +105,10 @@ if [ "$1" = configure ]; then
   systemctl daemon-reload >/dev/null 2>&1 || true
   systemctl enable proxrest-jobs-repair.timer >/dev/null 2>&1 || true
   systemctl start proxrest-jobs-repair.timer >/dev/null 2>&1 || true
+  # Run the repair once now as well: an apt/dpkg upgrade (unlike the installer) has had
+  # no other chance to clear a pinned-off override, and the timer's first tick is minutes
+  # away - long enough for a scheduled backup to fail first. Non-blocking, best effort.
+  systemctl start --no-block proxrest-jobs-repair.service >/dev/null 2>&1 || true
 fi
 PI
 cat > "$ROOT/DEBIAN/prerm" <<'PR'

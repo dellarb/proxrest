@@ -266,12 +266,23 @@ sub job_fleecing {
     return fleecing_effective($value) ? 'effective' : 'blocked';
 }
 
+# A job that leaves 'storage' out is not a restic job at all: Proxmox then takes the
+# node-wide default from /etc/vzdump.conf, and with none set the job writes to a node
+# storage instead. It is reported - never repaired - because Proxmox's own job dialog
+# submits the Storage box on every save, so a restic job can only have got this way
+# through the CLI or a hand edit, and only the operator knows which storage was meant.
+sub storage_unset {
+    my ($job) = @_;
+    return $job->{type} eq 'vzdump' && !defined job_prop($job, 'storage');
+}
+
 sub blocked_jobs {
     my $raw = -e $jobs_path ? PVE::Tools::file_get_contents($jobs_path) : '';
     my ($lines, $jobs) = job_stanzas($raw);
     my $restic = restic_storages();
     my @blocked = grep { (job_fleecing($_, $restic) // '') eq 'blocked' } @$jobs;
-    return ($lines, \@blocked);
+    my @unset = grep { storage_unset($_) } @$jobs;
+    return ($lines, \@blocked, \@unset);
 }
 
 sub write_jobs {
@@ -305,8 +316,8 @@ if ($action eq 'jobs') {
         else { die "Expected jobs [--fix] [--quiet]\n" }
     }
 
-    my ($lines, $blocked) = blocked_jobs();
-    if (!@$blocked) {
+    my ($lines, $blocked, $unset) = blocked_jobs();
+    if (!@$blocked && !@$unset) {
         print "No backup job disables fleecing.\n" unless $quiet;
         exit 0;
     }
@@ -315,7 +326,21 @@ if ($action eq 'jobs') {
             printf "%s (storage %s): fleecing %s - Proxmox refuses VM backups for this job\n",
                 $job->{id}, job_prop($job, 'storage'), job_prop($job, 'fleecing');
         }
-        print "Clear the override, so the node-wide default applies: proxrest fleecing jobs --fix\n";
+        for my $job (@$unset) {
+            printf "%s: no storage set, so this job never writes to a restic storage - set the storage in the job\n",
+                $job->{id};
+        }
+        print "Clear the override, so the node-wide default applies: proxrest fleecing jobs --fix\n"
+            if @$blocked;
+        exit 1;
+    }
+    if (!@$blocked) {
+        for my $job (@$unset) {
+            printf "%s: no storage set - not repaired, only you know where this job should back up\n",
+                $job->{id};
+        }
+        print "Nothing here can be repaired safely: fix the job(s) above in the Proxmox UI.\n"
+            unless $quiet;
         exit 1;
     }
 
@@ -333,6 +358,14 @@ if ($action eq 'jobs') {
     write_jobs($updated);
     printf "Cleared the fleecing override on %d backup job(s): %s\n",
         scalar(@$blocked), join(', ', map { $_->{id} } @$blocked);
+    if (@$unset) {
+        for my $job (@$unset) {
+            printf "%s: no storage set - not repaired, only you know where this job should back up\n",
+                $job->{id};
+        }
+        print "Fix the job(s) above in the Proxmox UI.\n" unless $quiet;
+        exit 1;
+    }
     exit 0;
 }
 

@@ -21,7 +21,7 @@ use PVE::Storage::Custom::ResticPlugin::Restic;
 
 BEGIN { *RS:: = \*PVE::Storage::Custom::ResticPlugin::Restic:: }
 
-our $VERSION_STRING = '0.1.0~beta16';
+our $VERSION_STRING = '0.1.0~beta17';
 my $RUNDIR = '/run/proxrest';
 my $ID_MARKER = 'proxrest-guest-id';
 
@@ -32,27 +32,100 @@ my $ID_MARKER = 'proxrest-guest-id';
 # backup_vm streams anything when the effective settings do not enable a
 # fleecing storage. backup_init is not told the job options, so it cannot see
 # a per-job override and must not reject for lacking a node-wide default.
-# All that remains provider-side is this non-blocking hint when the node-wide
-# default alone does not enable fleecing, read with PVE's own parser
-# (PVE::VZDump::read_vzdump_defaults) rather than a second one here. It never
-# dies: if the native parse is unavailable there is simply no hint, and a
-# per-job override may still make the backup valid. Containers never use
-# fleecing and are unaffected.
-sub warn_if_no_node_fleecing_default {
-    my ($self) = @_;
-    my $fleecing = eval {
-        require PVE::VZDump;
-        PVE::VZDump::read_vzdump_defaults()->{fleecing};
+#
+# Both readings below come from PVE's own parsers - the node-wide default from
+# PVE::VZDump::read_vzdump_defaults, the job overrides from PVE::VZDump::JobBase,
+# which encodes a property string back to the text Proxmox stores - rather than
+# from a second parser here, so a value PVE considers effective is effective
+# here too. Nothing dies: if a native parse is unavailable the hint is simply
+# withheld.
+sub native_fleecing { return eval { require PVE::VZDump; PVE::VZDump::read_vzdump_defaults()->{fleecing} } }
+
+sub fleecing_enables_storage {
+    my ($fleecing) = @_;
+    return ref($fleecing) eq 'HASH'
+        && $fleecing->{enabled}
+        && defined $fleecing->{storage}
+        && length $fleecing->{storage};
+}
+
+# The vzdump backup jobs Proxmox would start for this guest, with the fleecing
+# override each one carries (undef: none, so the job inherits the node-wide default).
+# A job saved in Proxmox's own dialog carries 'fleecing 0' - the unticked Fleecing
+# checkbox is submitted on every save - and that replaces the node-wide default for
+# the job. Unreadable jobs are not guessed about and never make a backup fail.
+sub fleecing_jobs_for_guest {
+    my ($self, $vmid) = @_;
+    my $jobs = eval {
+        require PVE::VZDump::JobBase;
+        my $fn = '/etc/pve/jobs.cfg';
+        my $cfg = PVE::VZDump::JobBase->parse_config($fn, PVE::Tools::file_get_contents($fn), 1);
+        my @jobs;
+        for my $id (sort keys %{ $cfg->{ids} // {} }) {
+            my $job = $cfg->{ids}->{$id};
+            next if ($job->{type} // '') ne 'vzdump';
+            next if !job_matches_vmid($job->{vmid}, $vmid);
+            my $text = eval {
+                PVE::VZDump::JobBase->encode_value('vzdump', 'fleecing', $job->{fleecing});
+            };
+            # A missing override stays undef; a value PVE cannot parse is treated as
+            # enabling nothing, which is how Proxmox refuses for it as well.
+            push @jobs, { id => $id, fleecing => $text // $job->{fleecing} };
+        }
+        \@jobs;
     };
-    return if $@ || ref($fleecing) ne 'HASH';
-    return if $fleecing->{enabled} && defined $fleecing->{storage} && length $fleecing->{storage};
+    return $jobs || [];
+}
+
+# A job's 'vmid' is all jobs when empty, a comma-separated guest list, or a list
+# prefixed with '!' that names the guests to exclude.
+sub job_matches_vmid {
+    my ($spec, $vmid) = @_;
+    return 1 if !defined $spec || !length $spec || !defined $vmid;
+    return 1 if $spec eq "$vmid";
+    my $exclude = $spec =~ s/^!// ? 1 : 0;
+    my %ids = map { $_ => 1 } grep { m/^\d+$/ } split(m/[\s,;]+/, $spec);
+    my $in = $ids{$vmid} ? 1 : 0;
+    return $exclude ? !$in : $in;
+}
+
+# Non-blocking guidance for a VM backup Proxmox is about to refuse: name the setting
+# responsible - a job that pins fleecing off, or a node-wide default that does not
+# enable a fleecing storage - and the command that fixes it. Never rejects: a
+# per-job effective override or an unrecognised setting may still make it valid.
+sub warn_if_no_effective_fleecing {
+    my ($self, $vmid) = @_;
+    my @pinned = map { $_->{id} }
+        grep { defined $_->{fleecing} && !fleecing_enables_storage(native_fleecing_text($_->{fleecing})) }
+        @{ $self->fleecing_jobs_for_guest($vmid) };
+    if (@pinned) {
+        $self->log('warn', 'backup job(s) ' . join(', ', @pinned)
+            . ' pin fleecing off, which replaces the node-wide default for that job,'
+            . ' so Proxmox will refuse its VM backups before any data is streamed;'
+            . ' clear the override so the node-wide default applies: proxrest fleecing jobs --fix'
+            . ' (a timer in the package re-runs that repair every five minutes)');
+    }
+    my $fleecing = native_fleecing();
+    return if !defined $fleecing;
+    return if fleecing_enables_storage($fleecing);
     $self->log('warn', 'the node-wide fleecing default does not enable a fleecing storage'
+        . (@pinned ? ', so clearing those jobs\' overrides would leave nothing to inherit' : '',)
         . ' (a per-job fleecing override is supported and may still apply to this backup);'
         . ' to set the node-wide default run: proxrest fleecing list;'
         . ' proxrest fleecing configure <storage>.'
         . ' If the effective settings do not enable fleecing, Proxmox will refuse this backup'
         . ' before any data is streamed.');
     return;
+}
+
+# The override Proxmox stores ('0', 'enabled=1,storage=local-lvm', ...) parsed with
+# PVE's own parser. The job object already holds that value in parsed form here; a
+# value that is neither a hash nor text PVE accepts enables nothing, which is how
+# Proxmox refuses for it as well.
+sub native_fleecing_text {
+    my ($value) = @_;
+    return $value if ref($value) eq 'HASH';
+    return eval { PVE::VZDump::parse_fleecing({ fleecing => $value }) } // '';
 }
 
 sub new {
@@ -157,8 +230,8 @@ sub backup_init {
     my $conf = $config_class->load_config($vmid);
     RS::require_unprivileged_ct($vmid, $conf) if $vmtype eq 'lxc';
     # Fleecing guidance for QEMU only, and never blocking: PVE enforces the
-    # effective settings itself (see warn_if_no_node_fleecing_default).
-    $self->warn_if_no_node_fleecing_default() if $vmtype eq 'qemu';
+    # effective settings itself (see warn_if_no_effective_fleecing).
+    $self->warn_if_no_effective_fleecing($vmid) if $vmtype eq 'qemu';
     $b->{name} = $conf->{ $vmtype eq 'qemu' ? 'name' : 'hostname' };
     my $identity = $config_class->can('get_identity') && $config_class->get_identity($conf);
     if ($identity) {

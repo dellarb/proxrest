@@ -316,3 +316,73 @@ case 'backup-init-only-warns-about-the-node-fleecing-default' => sub {
         }
     }
 };
+
+# A job saved in Proxmox's own backup-job dialog carries 'fleecing 0' (the unticked
+# Fleecing checkbox is submitted on every save), which replaces the node-wide default
+# for that job: Proxmox then refuses its VM backups in archive_external before the
+# provider is asked for anything. That scheduled backup is the reported beta16
+# defect, so the provider's non-blocking hint names the job and its repair, and
+# still never rejects. A job's own effective override is left alone, and only jobs
+# that would start for this guest are named.
+case 'backup-init-names-a-job-that-pins-fleecing-off' => sub {
+    no warnings qw(once redefine);
+    local $INC{'PVE/QemuConfig.pm'} = 1;
+    local $INC{'PVE/VZDump/JobBase.pm'} = 1;
+    local *PVE::INotify::nodename = sub { 'node' };
+    local *PVE::QemuConfig::load_config = sub {
+        return { name => 'guest', smbios1 => 'uuid=11111111-1111-4111-8111-111111111111' };
+    };
+    local *PVE::Storage::Custom::ResticPlugin::Restic::local_session = sub { { mount => '/' } };
+
+    my $jobs = {
+        ids => {
+            'job-nightly' => { type => 'vzdump', fleecing => '0' },
+            'job-excluded' => { type => 'vzdump', vmid => '!100', fleecing => '0' },
+            'job-other-guest' => { type => 'vzdump', vmid => '200', fleecing => '0' },
+            'job-own-fleecing' => { type => 'vzdump', fleecing => { enabled => 1, storage => 'local-lvm' } },
+            'job-inherits' => { type => 'vzdump' },
+            'run-not-vzdump' => { type => 'run', fleecing => '0' },
+        },
+    };
+    local *PVE::VZDump::JobBase::parse_config = sub { return $jobs };
+    # Only a value PVE can encode is a text override - what jobs.cfg actually holds;
+    # an unencodable value is left to the parsed object, as Proxmox stores it too.
+    local *PVE::VZDump::JobBase::encode_value = sub {
+        return '0' if defined $_[3] && !ref($_[3]) && "$_[3]" eq '0';
+        die "no property string for $_[3]\n";
+    };
+    local *PVE::Tools::file_get_contents = sub { return "vzdump: job-nightly\n\tfleecing 0\n" };
+    local *PVE::VZDump::read_vzdump_defaults = sub { return { fleecing => { enabled => 1, storage => 'local-lvm' } } };
+    my $run_init = sub {
+        my @logs;
+        my $p = $P->new(undef, { 'restic-repo' => '/srv/restic' }, 'test', sub { push @logs, $_[1] });
+        my $ok = eval { $p->backup_init(100, 'qemu', 1); 1 };
+        return ($ok, $@, join(' ', @logs));
+    };
+
+    my ($ok, $err, $logs) = $run_init->();
+    ok($ok, 'a job pinning fleecing off never makes the provider reject') or note_t("backup_init died: $err");
+    like($logs, qr/backup job\(s\) job-nightly pin fleecing off/, 'the pinning job is named');
+    like($logs, qr/proxrest fleecing jobs --fix/, 'the repair command is named');
+    like($logs, qr/a timer in the package re-runs that repair/, 'the packaged repair timer is mentioned');
+    unlike($logs, qr/job-excluded|job-other-guest|job-own-fleecing|job-inherits|run-not-vzdump/,
+        'an excluding job, a job for another guest, a self-configured job, an inheriting job and a non-vzdump job are not named');
+    unlike($logs, qr/node-wide fleecing default does not enable/,
+        'with an effective node-wide default only the job override is reported');
+
+    local *PVE::VZDump::read_vzdump_defaults = sub { return { fleecing => { enabled => 0 } } };
+    ($ok, $err, $logs) = $run_init->();
+    ok($ok, 'still no rejection without a node-wide default');
+    like($logs, qr/nothing to inherit/, 'the two hints are joined: clearing the override would inherit nothing');
+    like($logs, qr/proxrest fleecing configure <storage>/, 'the node-wide command is still named');
+
+    local *PVE::VZDump::read_vzdump_defaults = sub { die "defaults unavailable\n" };
+    ($ok, $err, $logs) = $run_init->();
+    ok($ok, 'no rejection when the native defaults cannot be read');
+    like($logs, qr/backup job\(s\) job-nightly pin fleecing off/, 'the job hint survives an unreadable node-wide default');
+
+    local *PVE::VZDump::JobBase::parse_config = sub { die "unreadable\n" };
+    ($ok, $err, $logs) = $run_init->();
+    ok($ok, 'unreadable jobs never make a backup fail');
+    unlike($logs, qr/pin fleecing off/, 'and are not guessed about');
+};

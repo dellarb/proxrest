@@ -37,9 +37,11 @@ usage: proxrest <command> ...
                                     asking (the installer runs this itself, on a terminal or unattended)
   fleecing configure <storage> [--yes]  set the node-wide fleecing default in /etc/vzdump.conf
                                     (changing an existing setting requires --yes)
-  fleecing jobs [--fix]             report backup jobs that disable fleecing and can never back up a VM;
-                                    --fix clears their override so the node-wide default applies
-                                    (a timer re-runs this, so a job saved in the Proxmox UI heals itself)
+  fleecing jobs [--fix]             report backup jobs that can never back up a VM: one that disables
+                                    fleecing (the Proxmox job dialog ticks it off on every save), and one
+                                    that sets no storage at all; --fix clears a fleecing override so the
+                                    node-wide default applies (a timer re-runs this, so a job saved in the
+                                    Proxmox UI heals itself); a job with no storage is only reported
 EOF
     exit 2;
 }

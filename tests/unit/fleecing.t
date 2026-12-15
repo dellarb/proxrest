@@ -422,6 +422,10 @@ vzdump: backup-pbs-disabled
 	storage pbs
 	fleecing 0
 
+vzdump: backup-no-storage
+	schedule fri 03:00
+	mode snapshot
+
 run: some-other-job
 	schedule thu 03:00
 CFG
@@ -439,6 +443,8 @@ case 'jobs-reports-only-the-restic-jobs-that-disable-fleecing' => sub {
     is($rc, 1, 'a job that can never back up a VM makes the audit exit 1');
     like($out, qr/^backup-blocked \(storage resticrepo\): fleecing 0/m,
         'the blocked job is named with its storage and its setting');
+    like($out, qr/^backup-no-storage: no storage set, so this job never writes to a restic storage/m,
+        'a job that sets no storage is reported too: it never reaches a restic storage');
     unlike($out, qr/backup-inherits|backup-effective|backup-pbs-disabled|some-other-job/,
         'inheriting jobs, jobs with an effective override and non-restic jobs are not reported');
     like($out, qr/proxrest fleecing jobs --fix/, 'the repair command is named');
@@ -448,23 +454,35 @@ case 'jobs-reports-only-the-restic-jobs-that-disable-fleecing' => sub {
 case 'jobs-fix-clears-only-the-blocked-restic-override' => sub {
     my ($dir, $conf, $jobs) = fixture("fleecing: enabled=1,storage=local-lvm\n", $JOBS_FIXTURE);
     my ($rc, $out) = run_helper($dir, $conf, 'jobs', '--fix');
-    is($rc, 0, 'the repair succeeds') or note_t($out);
+    is($rc, 1, 'a job with no storage keeps the repair exit 1: it was not repaired')
+        or note_t($out);
     like($out, qr/Cleared the fleecing override on 1 backup job\(s\): backup-blocked/, 'the repaired job is named');
     my $after = slurp($jobs);
     is($after, after_repair($JOBS_FIXTURE),
         'only the blocked job loses its override; every other stanza stays byte for byte');
     like($after, qr/^\s*fleecing 0$/m, 'the non-restic job keeps its own fleecing choice');
+    like($out, qr/^backup-no-storage: no storage set - not repaired/m,
+        'a job with no storage is never repaired: only the operator knows the storage');
+    is((grep(1, $after =~ /^vzdump: backup-no-storage$/mg)), 1, 'and its stanza is still there');
 
-    my ($rc2, $out2) = run_helper($dir, $conf, 'jobs', '--fix');
-    is($rc2, 0, 'a second repair succeeds');
+    # Once the operator has set the storage, the repair is complete and quiet again.
+    write_file($jobs, $after);
+    my ($rc2, $out2) = run_helper($dir, $conf, 'jobs');
+    is($rc2, 1, 'the storage-less job is still reported');
+    my $settled = $after;
+    $settled =~ s/^(vzdump: backup-no-storage\n\tschedule fri 03:00\n)/$1\tstorage resticrepo\n/m;
+    write_file($jobs, $settled);
+    ($rc2, $out2) = run_helper($dir, $conf, 'jobs', '--fix');
+    is($rc2, 0, 'a second repair succeeds') or note_t($out2);
     like($out2, qr/No backup job disables fleecing/, 'a second repair has nothing left to do');
-    is(slurp($jobs), $after, 'the second repair writes nothing');
+    is(slurp($jobs), $settled, 'the second repair writes nothing');
 };
 
 case 'jobs-fix-establishes-the-node-default-first-when-there-is-none' => sub {
     my ($dir, $conf, $jobs) = fixture("bwlimit: 10240\n", $JOBS_FIXTURE);
     my ($rc, $out) = run_helper($dir, $conf, 'jobs', '--fix');
-    is($rc, 0, 'the repair succeeds') or note_t($out);
+    is($rc, 1, 'the repair reports the job it could not repair (no storage)')
+        or note_t($out);
     is(slurp($conf), "bwlimit: 10240\nfleecing: enabled=1,storage=local-lvm\n",
         'clearing an override is only done once there is a default for the job to inherit');
     is(slurp($jobs), after_repair($JOBS_FIXTURE), 'and the blocked override is cleared');
@@ -491,4 +509,20 @@ case 'jobs-is-quiet-on-a-node-without-blocked-jobs' => sub {
     ($rc, $out) = run_helper($dir2, $conf2, 'jobs');
     is($rc, 0, 'jobs that already enable fleecing are not a finding');
     is(slurp($jobs2), slurp($jobs2), 'the audit changes nothing');
+};
+
+# Proxmox merges /etc/vzdump.conf for every key the job leaves undefined, so a job with
+# no 'storage' backs up to whatever node storage the default names - never to a restic
+# storage. The audit reports it so the operator can set the storage in the UI; nothing
+# is written, because there is no storage a repair could safely choose.
+case 'jobs-fix-reports-only-a-storage-less-job-and-touches-nothing' => sub {
+    my $raw = "vzdump: backup-no-storage\n\tschedule fri 03:00\n\tmode snapshot\n";
+    my ($dir, $conf, $jobs) = fixture("fleecing: enabled=1,storage=local-lvm\n", $raw);
+    my ($rc, $out) = run_helper($dir, $conf, 'jobs', '--fix');
+    is($rc, 1, 'a job with no storage is not repaired silently') or note_t($out);
+    like($out, qr/^backup-no-storage: no storage set - not repaired/m, 'the job is named');
+    like($out, qr/only you know where this job should back up/, 'the operator is told why');
+    like($out, qr/fix the job\(s\) above in the Proxmox UI/i, 'the fix is pointing at the UI');
+    is(slurp($jobs), $raw, 'the job file is untouched');
+    is(slurp($conf), "fleecing: enabled=1,storage=local-lvm\n", 'the config is untouched');
 };
