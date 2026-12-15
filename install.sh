@@ -55,30 +55,6 @@ PERL
     actual_checksum=$(sha256sum "$package")
     [ "$(cat "$checksums")" = "$actual_checksum" ] || die 'The package checksum did not match.'
 
-    # An update must never silently become a downgrade: APT installs an older
-    # local package over a newer one without complaint, so a node running a
-    # newer source build would lose it to the latest published release. Compare
-    # the candidate with what is installed (when anything is) and say plainly
-    # which of the three shapes this run is.
-    candidate_version=$(dpkg-deb -f "$package" Version) ||
-        die 'Could not read the version of the downloaded package; nothing was installed.'
-    [ -n "$candidate_version" ] ||
-        die 'Could not read the version of the downloaded package; nothing was installed.'
-    installed_version=
-    installed_info=$(dpkg-query -W -f='${db:Status-Status} ${Version}' proxrest 2>/dev/null || true)
-    case "$installed_info" in
-        installed\ *) installed_version=${installed_info#installed } ;;
-    esac
-    if [ -n "$installed_version" ]; then
-        if dpkg --compare-versions "$installed_version" gt "$candidate_version"; then
-            die "proxrest $installed_version is already installed, which is newer than the latest published release ($tag, $candidate_version). Refusing to downgrade; install the specific newer package instead."
-        elif dpkg --compare-versions "$installed_version" lt "$candidate_version"; then
-            printf 'Updating proxrest %s to %s\n' "$installed_version" "$candidate_version"
-        else
-            printf 'proxrest %s is already installed; reinstalling the same version\n' "$candidate_version"
-        fi
-    fi
-
     # This installer and the package it installs change together: refuse a
     # published package that predates this installer (one that still ships a
     # debconf template, or lacks the fleecing helper the verification and the
@@ -106,6 +82,30 @@ PERL
     # helper that cannot answer it would leave the install unverified.
     grep 'storage-types' extracted/usr/lib/proxrest/fleecing >/dev/null ||
         die 'The latest published package does not match this installer (its fleecing helper cannot report the Proxmox storage registry, so the installation could not be verified). The matching release has not been published yet; try again later.'
+
+    # An update must never silently become a downgrade: APT installs an older
+    # local package over a newer one without complaint, so a node running a
+    # newer source build would lose it to the latest published release. Compare
+    # the candidate with what is installed (when anything is) and say plainly
+    # which of the three shapes this run is.
+    candidate_version=$(dpkg-deb -f "$package" Version) ||
+        die 'Could not read the version of the downloaded package; nothing was installed.'
+    [ -n "$candidate_version" ] ||
+        die 'Could not read the version of the downloaded package; nothing was installed.'
+    installed_version=
+    installed_info=$(dpkg-query -W -f='${db:Status-Status} ${Version}' proxrest 2>/dev/null || true)
+    case "$installed_info" in
+        installed\ *) installed_version=${installed_info#installed } ;;
+    esac
+    if [ -n "$installed_version" ]; then
+        if dpkg --compare-versions "$installed_version" gt "$candidate_version"; then
+            die "proxrest $installed_version is already installed, which is newer than the latest published release ($tag, $candidate_version). Refusing to downgrade; install the specific newer package instead."
+        elif dpkg --compare-versions "$installed_version" lt "$candidate_version"; then
+            printf 'Updating proxrest %s to %s\n' "$installed_version" "$candidate_version"
+        else
+            printf 'proxrest %s is already installed; reinstalling the same version\n' "$candidate_version"
+        fi
+    fi
 
     # Let APT read the verified package as its unprivileged download user.
     chmod 0711 "$workdir"
