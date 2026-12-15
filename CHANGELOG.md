@@ -32,6 +32,12 @@
   own fleecing choice, since there disabling it is legitimate. No repository, storage or credential changes.
 - Bump to `0.1.0~beta16`. `install.sh` now also requires the helper's `jobs` action before installing a published
   package: a package without it would leave every job saved in the UI broken.
+- Refuse to downgrade when updating. Re-running the installer never compared versions, and APT installs an older
+  local package over a newer one without complaint, so a node running a newer source-built proxrest would have
+  been silently downgraded to the latest published release. `install.sh` now reads the installed and candidate
+  versions before APT: a newer installed package is refused with both versions named, an older one is reported
+  as `Updating proxrest <old> to <new>`, and re-running over the same version says so (and still verifies the
+  plugin, decides fleecing and repairs backup jobs).
 - Trim the README back to a one-line install again, dropping the fleecing Limitation and the
   Advanced → Fleecing section that crept back in with the restored installer picker. The installer
   verifies the plugin registered and now decides fleecing at runtime, printing the commands to list or set it,

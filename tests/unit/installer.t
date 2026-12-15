@@ -91,7 +91,8 @@ SH
     write_file("$dir/dpkg-deb", <<'SH');
 #!/bin/sh
 case "$1" in
-    -I) [ "${FAKE_TEMPLATES:-0}" = 1 ] && exit 0 || exit 1 ;;
+    -f) printf '%s\n' "${FAKE_CANDIDATE_VERSION:-0.1.0~beta16}" ;;
+    -I) [ "${FAKE_TEMPLATES:-0}" = 1 ] && exit 0 || exit 1 ;; 
     -x)
         mkdir -p "$3/usr/lib/proxrest"
         if [ "${FAKE_OLD_PACKAGE:-0}" = 1 ]; then
@@ -174,7 +175,13 @@ printf '%s\n' "$*" >> "$FIXTURE_DIR/helper-calls"
 exit 2
 SH
     }
-    chmod 0755, map { "$dir/$_" } grep { -e "$dir/$_" } qw(curl id apt-get dpkg-deb helper);
+    # dpkg-query reports proxrest already installed only when a fixture says so.
+    write_file("$dir/dpkg-query", <<'SH');
+#!/bin/sh
+[ -n "${FAKE_INSTALLED_VERSION:-}" ] || exit 1
+printf 'installed %s\n' "$FAKE_INSTALLED_VERSION"
+SH
+    chmod 0755, map { "$dir/$_" } grep { -e "$dir/$_" } qw(curl id apt-get dpkg-deb dpkg-query helper);
     $ENV{FAKE_STORAGE_TYPES} = "dir\nlvm\nlvmthin\nrestic\nzfspool\n";
     return $dir;
 }
@@ -419,6 +426,41 @@ case 'no-eligible-storage-is-stated-instead-of-claiming-a-default' => sub {
     like($output, qr/Node-wide fleecing is not configured, so VM backups fail until it is/,
         'the summary states the consequence');
     like($output, qr/proxrest fleecing list/, 'the summary names the command that lists the choices');
+};
+
+# An update must never silently become a downgrade: APT installs an older local
+# package over a newer one without complaint, so re-running the installer on a
+# node with a newer (source-built) proxrest would lose it to the latest published
+# release. The installer compares versions before APT, refuses that shape, and
+# reports an update or a same-version reinstall for the other two.
+case 'update-never-downgrades-and-reports-its-shape' => sub {
+    my $run = sub {
+        my ($installed) = @_;
+        my $dir = stub_dir(helper => 1);
+        local $ENV{PATH} = "$dir:$ENV{PATH}";
+        local $ENV{FIXTURE_DIR} = $dir;
+        local $ENV{PROXREST_FLEECING_HELPER} = "$dir/helper";
+        local $ENV{FAKE_INSTALLED_VERSION} = $installed;
+        my $output = `sh "$ROOT/install.sh" 2>&1`;
+        return ($? >> 8, $output, -e "$dir/apt-called" ? 1 : 0);
+    };
+    my ($status, $output, $apt) = $run->('0.1.0~beta99');
+    isnt($status, 0, 'a newer installed package refuses the older published one');
+    is($apt, 0, 'APT was never called for the downgrade');
+    like($output, qr/0\.1\.0~beta99 is already installed, which is newer than the latest published release \(v1\.2\.4-beta1, 0\.1\.0~beta16\)\. Refusing to downgrade/,
+        'the refusal names the installed and candidate versions');
+
+    ($status, $output, $apt) = $run->('0.1.0~beta14');
+    is($status, 0, 'an older installed package updates to the published one');
+    is($apt, 1, 'APT installs the update');
+    like($output, qr/Updating proxrest 0\.1\.0~beta14 to 0\.1\.0~beta16/,
+        'the update is reported as an update');
+
+    ($status, $output, $apt) = $run->('0.1.0~beta16');
+    is($status, 0, 'the same version reinstalls');
+    is($apt, 1, 'APT reinstalls the same version (which reruns the postinst)');
+    like($output, qr/proxrest 0\.1\.0~beta16 is already installed; reinstalling the same version/,
+        'a same-version rerun says so instead of claiming an update');
 };
 
 case 'held-apt-lock-explains-rerun-is-safe' => sub {
