@@ -657,17 +657,137 @@ sub deactivate_storage { return 1 }
 sub activate_volume { return 1 }
 sub deactivate_volume { return 1 }
 
+# Count stored object bytes, not the logical guest sizes or referenced blobs.
+# REST v2 returns object sizes without downloading packs. Never follow redirects
+# (credentials belong to the configured endpoint) or bypass the existing TLS trust.
+sub rest_usage {
+    my ($storeid, $scfg) = @_;
+    require HTTP::Tiny;
+    require MIME::Base64;
+    require JSON;
+    my $base = RS::repo_location($scfg);
+    $base =~ s/^rest://;
+    die "invalid repository URL for usage query\n" if $base =~ /[?#]/;
+    $base =~ s!/*$!/!;
+    my $ca = RS::pinned_ca($scfg, $storeid);
+    my %headers = (Accept => 'application/vnd.x.restic.rest.v2');
+    if (defined($scfg->{username})) {
+        my $pw = PVE::Tools::file_read_firstline(RS::secret_path($storeid, 'rest-pw'));
+        die "REST password missing\n" if !defined($pw);
+        $headers{Authorization} = 'Basic ' . MIME::Base64::encode_base64(
+            "$scfg->{username}:$pw", '');
+    }
+    my $http = HTTP::Tiny->new(
+        verify_SSL => 1, max_redirect => 0, timeout => 3, max_size => 64 * 1024 * 1024,
+        default_headers => \%headers,
+        (defined($ca) ? (SSL_options => { SSL_ca_file => $ca }) : ()),
+    );
+    my $deadline = clock_gettime(CLOCK_MONOTONIC) + 5;
+    my $get = sub {
+        my ($path) = @_;
+        my $remaining = $deadline - clock_gettime(CLOCK_MONOTONIC);
+        die "repository usage query timed out\n" if $remaining <= 0;
+        $http->timeout($remaining < 3 ? $remaining : 3);
+        my $response = $http->get(RS::untaint($base . $path));
+        die "repository usage query failed\n" if !$response->{success};
+        return $response;
+    };
+    # Config is a tiny encrypted object; GET also works on servers that do not
+    # provide Content-Length on HEAD /config.
+    my $total = length($get->('config')->{content});
+    for my $type (qw(data index snapshots keys locks)) {
+        my $response = $get->("$type/");
+        $total += rest_listing_bytes($response);
+    }
+    return $total;
+}
+
+sub rest_listing_bytes {
+    my ($response) = @_;
+    require JSON;
+    die "repository does not support REST v2 size listings\n"
+        if ($response->{headers}->{'content-type'} // '') !~ m!^application/vnd\.x\.restic\.rest\.v2(?:\s*;|$)!i;
+    my $objects = JSON::decode_json($response->{content});
+    die "invalid REST size listing\n" if ref($objects) ne 'ARRAY';
+    my ($sum, %seen) = (0);
+    for my $object (@$objects) {
+        die "invalid REST size entry\n"
+            if ref($object) ne 'HASH' || ref($object->{name}) || ref($object->{size})
+            || ($object->{name} // '') !~ /\A[0-9a-f]{64}\z/
+            || ($object->{size} // '') !~ /\A[0-9]{1,18}\z/
+            || $seen{$object->{name}}++;
+        $sum += $object->{size};
+        die "repository usage too large\n" if $sum > 9_000_000_000_000_000_000;
+    }
+    return $sum;
+}
+
+sub local_usage {
+    my ($session) = @_;
+    require File::Find;
+    my $root = RS::fd_path($session->{anchor}) . '/.';
+    my $dev = (stat($session->{anchor}))[0];
+    my $deadline = clock_gettime(CLOCK_MONOTONIC) + 5;
+    my $sum = 0;
+    local $SIG{__WARN__} = sub { die $_[0] };
+    File::Find::find({ no_chdir => 1, wanted => sub {
+        die "repository usage scan timed out\n" if clock_gettime(CLOCK_MONOTONIC) > $deadline;
+        my @st = lstat($File::Find::name);
+        die "repository changed during usage scan\n" if !@st;
+        if ($st[0] != $dev) {
+            $File::Find::prune = 1;
+            return;
+        }
+        $sum += $st[7] if -f _;
+    } }, $root);
+    RS::recheck_local_session($session, 'while measuring repository usage');
+    return $sum;
+}
+
+# Shared best-effort cache for pvestatd and API workers. Usage is informational:
+# a failed/unsupported scan must not disable an otherwise reachable storage.
+my %usage_cache;
+sub repository_usage {
+    my ($storeid, $scfg, $session) = @_;
+    require Digest::SHA;
+    require JSON;
+    my $key = Digest::SHA::sha256_hex(join("\0", 'usage-v1', $storeid,
+        map { $scfg->{$_} // '' } qw(restic-repo restic-local-binding is_mountpoint username restic-fingerprint)));
+    my $dir = eval { RS::cache_dir($storeid, 1) };
+    my $path = defined($dir) ? "$dir/usage.json" : undef;
+    my $disk = defined($path) ? eval { RS::cache_read_file($path) } : undef;
+    for my $entry ($disk, $usage_cache{$storeid}) {
+        next if ref($entry) ne 'HASH' || ($entry->{key} // '') ne $key
+            || ref($entry->{at}) || ($entry->{at} // '') !~ /\A[0-9]+\z/
+            || time() < $entry->{at} || time() - $entry->{at} >= 300;
+        return $entry->{used} if !defined($entry->{used})
+            || (!ref($entry->{used}) && $entry->{used} =~ /\A[0-9]{1,19}\z/);
+    }
+    my $used = eval { $session ? local_usage($session) : rest_usage($storeid, $scfg) };
+    my $entry = { key => $key, at => time(), used => $used };
+    $usage_cache{$storeid} = $entry;
+    eval { PVE::Tools::file_set_contents($path, JSON::encode_json($entry), 0600) } if defined($path);
+    return $used;
+}
+
 sub status {
     my ($class, $storeid, $scfg, $cache) = @_;
     if (!RS::is_rest($scfg)) {
         my $session = eval { RS::check_mount_guard($scfg, $storeid) };
         return (0, 0, 0, 0) if !$session;
         my $res = PVE::Tools::df(RS::fd_path($session->{anchor}), 2);
-        return ($res->{total}, $res->{avail}, $res->{used}, 1);
+        my $used = repository_usage($storeid, $scfg, $session);
+        return (0, 0, 0, 1) if !defined($used);
+        # Only this repository's bytes count as used; unrelated filesystem
+        # allocations are not charged to it. Available space is real df space.
+        return ($used + $res->{avail}, $res->{avail}, $used, 1);
     }
-    # REST: no portable capacity query; report reachability only
     my $up = $class->check_connection($storeid, $scfg);
-    return (0, 0, 0, $up ? 1 : 0);
+    return (0, 0, 0, 0) if !$up;
+    # REST does not expose a portable capacity or free-space query. PVE
+    # accepts used independently of total and records it in storage RRD.
+    my $used = repository_usage($storeid, $scfg, undef);
+    return (0, 0, $used // 0, 1);
 }
 
 sub volume_resize { die "not supported on restic storage\n" }
