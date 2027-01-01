@@ -2,6 +2,11 @@
 
 ## 0.1.0~beta18
 
+- The storage status now reports the Restic repository's stored bytes as used. A local repository counts the
+  repository's own files (not the logical guest sizes or symlink targets); a REST repository sums the object
+  sizes from a REST v2 listing, with no packs downloaded. Usage is cached for five minutes and is informational
+  only: a failed or unsupported scan leaves a reachable storage active with zero used.
+
 - Restore a VM without choosing a target storage ("From backup configuration" in the restore dialog). The
   provider blanked the storage recorded for each disk, which makes Proxmox use the storage named `local`, so
   the restore failed on any node whose `local` holds no disk images. Each disk now returns to the storage it
