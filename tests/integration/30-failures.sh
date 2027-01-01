@@ -90,7 +90,7 @@ systemctl start rest-spike; trap - EXIT; sleep 1
   require_repo "$LOCALREST_REPO"
   S=restic-rest-append-test
   pvesm add restic "$S" --restic-repo "$RESTIC_REPOSITORY" --username "$RESTIC_REST_USERNAME" \
-    --namespace pve-dev --content backup --restic-append-only 1
+    --namespace "$(hostname)" --content backup --restic-append-only 1
   trap 'pvesm remove "$S"' EXIT
   proxrest set-secret "$S" repo < "$RESTIC_PASSWORD_FILE" >/dev/null
   proxrest set-secret "$S" rest < /etc/pve/priv/storage/restic-rest.rest-pw >/dev/null
