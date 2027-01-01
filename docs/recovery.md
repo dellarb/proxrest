@@ -26,6 +26,15 @@ Run maintenance commands as root on a node with the storage configured.
 
 Saving a changed password in the storage editor checks it against the repository. A password that is definitely wrong is refused and the previous settings stay. If the repository cannot be reached, the change is saved unverified and only the system log says so.
 
+## Damaged backup notifications
+
+Backups that are damaged or never finished are not listed in the **Backups** view. At the end of a backup job, ProxRest checks the storage and sends a Proxmox notification (severity `warning`, type `proxrest-damaged`) through your existing **Datacenter → Notifications** matchers and targets. Run `proxrest list <storage>` for details.
+
+- A backup is reported once, and again only if it recovers and then fails again. Nodes that share a repository each report it once.
+- An unfinished backup is reported once it is 24 hours old and no client holds a repository lock, so running backups are left alone.
+- The check runs only from backup jobs, not while you browse, and not when a job cannot reach the repository or is cancelled. A failed check or notification does not fail the job; a failed check is noted in the task log.
+- This is not an integrity check. A backup that validated earlier is not read again, so use `proxrest check` and restore drills to find damaged data.
+
 ## Repository locks
 
 A backup that finds the repository locked by another client waits up to 5 minutes, then fails and names the holder. **Remove** and notes or protection edits have a 50-second limit, so they wait for less.

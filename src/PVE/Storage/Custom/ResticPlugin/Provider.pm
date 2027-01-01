@@ -17,11 +17,12 @@ use PVE::INotify;
 use PVE::Storage::Common ();
 use PVE::Tools qw(run_command);
 
+use PVE::Storage::Custom::ResticPlugin::Damage;
 use PVE::Storage::Custom::ResticPlugin::Restic;
 
 BEGIN { *RS:: = \*PVE::Storage::Custom::ResticPlugin::Restic:: }
 
-our $VERSION_STRING = '0.1.0~beta19';
+our $VERSION_STRING = '0.1.0~beta20';
 my $RUNDIR = '/run/proxrest';
 my $ID_MARKER = 'proxrest-guest-id';
 
@@ -177,10 +178,26 @@ sub job_init {
     $self->log('info', "repository " . RS::repo_display($self->{scfg}) . " reachable");
     # a dead exclusive lock of our own would otherwise hold up every backup of this job
     $self->release_stale_locks();
+    $self->{job_ready} = 1;
     return;
 }
 
-sub job_cleanup { return }
+# Once per backup job, after every guest and its retention. PVE would mark the whole job failed if
+# this died, so only a cancellation may. Skipped when the job never reached the repository or was
+# cancelled.
+sub job_cleanup {
+    my ($self) = @_;
+    return if !$self->{job_ready} || $self->{interrupted};
+    eval {
+        PVE::Storage::Custom::ResticPlugin::Damage::report($self->{scfg}, $self->{storeid},
+            PVE::INotify::nodename(), sub { $self->log(@_) });
+    };
+    if (my $err = $@) {
+        die $err if RS::interrupted($err);
+        $self->log('warn', "damaged backup check skipped: " . ($err =~ s/\s+\z//r));
+    }
+    return;
+}
 
 # ---------------- per guest ----------------
 
@@ -741,6 +758,8 @@ sub backup_cleanup {
     my ($self, $vmid, $vmtype, $success, $info) = @_;
     my $b = $self->{backup};
     my $res = {};
+    # cancelling must not be followed by a repository scan in job_cleanup
+    $self->{interrupted} = 1 if !$success && RS::interrupted($info->{error});
 
     if (my $pid = delete $self->{ct_worker}) {
         if (waitpid($pid, WNOHANG) == 0) {

@@ -1131,6 +1131,7 @@ sub group_points {
                 snapshots => [map { $_->{snap}->{id} } @orphans],
                 newest => (sort map { $_->{snap}->{time} } @orphans)[-1],
                 tags => $orphans[0]->{tags},
+                members => scalar(@$members),
             };
             next;
         }
@@ -1597,9 +1598,9 @@ sub close {
 
 package PVE::Storage::Custom::ResticPlugin::Restic;
 
-# Returns ($valid_points, $rejected, $incomplete).
+# Returns ($valid_points, $rejected, $incomplete, $snapshots).
 # opts: namespace, vmid, type, uuid (filters); use_cache => 1 lets a previous successful validation
-# of exactly the same snapshots stand in for the read-back (inventory browsing only - never restore,
+# of exactly the same snapshots stand in for the read-back (browsing and the damage notice only - never restore,
 # retention or deletion). A successful validation always refreshes the cache.
 sub recovery_points {
     my ($scfg, $storeid, %opts) = @_;
@@ -1701,7 +1702,7 @@ sub recovery_points {
         $current{ cache_key($repo, $_) } = 1 for @$points;
         cache_sweep($dir, $repo, \%current, $opts{uuid});
     }
-    return (\@valid, $rejected, $incomplete);
+    return (\@valid, $rejected, $incomplete, $snaps);
 }
 
 sub find_point {

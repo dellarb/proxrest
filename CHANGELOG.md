@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.0~beta20
+
+- A backup job now sends a Proxmox notification when the repository holds damaged or unfinished backups that the
+  **Backups** view hides. Each set is reported once; browsing never notifies.
+
 ## 0.1.0~beta19
 
 - A backup waits up to 5 minutes for another client's repository lock instead of failing at once. **Remove** and

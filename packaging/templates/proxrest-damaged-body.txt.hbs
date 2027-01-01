@@ -1,0 +1,14 @@
+ProxRest found backups on storage '{{storage}}' that cannot be restored. They are not
+shown in the Proxmox Backups view.
+
+{{#each backups}}
+- {{this.id}}: {{this.status}} ({{this.detail}})
+{{/each}}
+{{#if more}}
+- and {{more}} more
+{{/if}}
+
+For details run on {{hostname}}:  proxrest list {{storage}}
+
+Check that the affected guests have a newer good backup. You are notified again only
+when another backup is affected.

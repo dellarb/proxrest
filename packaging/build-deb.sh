@@ -36,6 +36,9 @@ install -m 0644 src/PVE/Storage/Custom/ResticPlugin.pm "$ROOT/usr/share/perl5/PV
 install -m 0644 src/PVE/Storage/Custom/ResticPlugin/*.pm "$ROOT/usr/share/perl5/PVE/Storage/Custom/ResticPlugin/"
 install -m 0755 src/bin/proxrest "$ROOT/usr/sbin/proxrest"
 install -m 0755 packaging/fleecing "$ROOT/usr/lib/proxrest/fleecing"
+# Proxmox renders notifications only from its own template directory
+install -d "$ROOT/usr/share/pve-manager/templates/default"
+install -m 0644 packaging/templates/*.hbs "$ROOT/usr/share/pve-manager/templates/default/"
 # The periodic job repair: Proxmox's own backup-job dialog writes a per-job
 # fleecing override on every save, and a restic job with fleecing disabled can
 # never back up a VM, so the setting is repaired after the fact instead of
