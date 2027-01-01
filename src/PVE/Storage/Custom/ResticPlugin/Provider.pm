@@ -21,7 +21,7 @@ use PVE::Storage::Custom::ResticPlugin::Restic;
 
 BEGIN { *RS:: = \*PVE::Storage::Custom::ResticPlugin::Restic:: }
 
-our $VERSION_STRING = '0.1.0~beta17';
+our $VERSION_STRING = '0.1.0~beta18';
 my $RUNDIR = '/run/proxrest';
 my $ID_MARKER = 'proxrest-guest-id';
 
@@ -357,8 +357,8 @@ sub backup_stream {
     my ($code, $out, $err);
     eval { ($code, $out, $err) = $self->run_restic(\@args, input => $input, noerr => 1); 1 } or do {
         my $e = $@;
-        $self->log('info', "a component snapshot of this backup was published, but the backup is not"
-            . " committed: it stays hidden and only its data is reused (deduplication)");
+        $self->log('info', "component $component was not completed, so the backup is not committed: anything"
+            . " already uploaded stays hidden and is only reused for deduplication");
         $self->release_stale_locks();
         die $e;
     };
@@ -816,31 +816,6 @@ sub component_by_name {
     return $c;
 }
 
-# The configuration PVE restores a guest from.
-#
-# PVE builds the list of volumes a restore allocates from the '#qmdump#map' lines of the archived
-# configuration only: PVE::QemuServer::parse_backup_hints reads disk allocation from the map and
-# ignores the plain "scsi0:"-style lines for anything but cloud-init drives. The map must therefore
-# stay - a restore without it allocates no volume and copies the archived "scsi0:" line verbatim, so
-# the restored guest would point at the source guest's disks.
-#
-# What must not stay is the storage a map line names. PVE uses the requested target storage when one
-# is given ('--storage'), but an unqualified restore otherwise takes the map's storage - and for a
-# VM that lived on a storage such as 'local' that failed with "Content type 'images' is not available
-# on storage 'local'". Blanking the storage field of each VM map line leaves the allocation to PVE:
-# the target storage when one is requested, otherwise PVE's own default. The device and format fields
-# are kept, so the disk inventory and the restored disk format are unchanged.
-#
-# Containers are left alone: PVE reads their rootfs from the same map, and an empty storage field
-# would send that lookup through the same fallback rather than the storage the container lived on.
-sub restore_config {
-    my ($self, $volname, $raw) = @_;
-    my ($p) = $self->point_and_manifest($volname);
-    return $raw if $p->{type} eq 'lxc';
-    $raw =~ s/^#qmdump#map:([^:\n]+):([^:\n]+):[^:\n]*:/#qmdump#map:$1:$2::/mg;
-    return $raw;
-}
-
 sub archive_get_guest_config {
     my ($self, $volname) = @_;
     my ($p, $m) = $self->point_and_manifest($volname);
@@ -852,7 +827,7 @@ sub archive_get_guest_config {
         && $raw !~ m/\Q$ID_MARKER\E/) {
         $raw = "#$ID_MARKER $p->{guest}\n" . $raw;
     }
-    return $self->restore_config($volname, $raw);
+    return $raw;
 }
 
 sub archive_get_firewall_config {

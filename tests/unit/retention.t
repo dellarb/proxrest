@@ -53,7 +53,8 @@ sub reset_fixture {
 sub plugin_fns {
     my ($src) = @_;
     my $body = '';
-    for my $name (qw(with_backup_lock forget_point forget_unprotected_point prune_backups)) {
+    for my $name (qw(with_backup_lock forget_point forget_unprotected_point prune_backups free_image
+        cleanup_orphans)) {
         my ($sub) = $src =~ /^(sub \Q$name\E \{.*?^\}\n)/ms or die "cannot extract sub $name";
         $body .= $sub;
     }
@@ -175,7 +176,33 @@ case 'delete-command-failure-keeps-the-point' => sub {
     my $outcome = $PLUGIN->forget_point({}, 's', $point->{volname}, sub { push @log, "$_[0]: $_[1]" });
     is($outcome, 'preserved', 'a failed delete command preserves the recovery point');
     ok($PRESENT{ $point->{commit}->{id} }, 'the commit is still present');
-    like(join("\n", @log), qr/NOT deleted/, 'the failure is reported');
+    like(join("\n", @log), qr/NOT deleted \(restic forbidden\)/, 'the failure is reported with its reason');
+};
+
+# PVE ends the Remove task with OK unless free_image dies.
+case 'native-removal-fails-when-the-backup-was-not-removed' => sub {
+    no warnings 'redefine';
+    my $outcome;
+    local *PVE::Storage::Custom::ResticPlugin::forget_point = sub { return $outcome };
+    for my $case (['deleted', 1], ['partial', 1], ['preserved', 0, qr/was not removed/], ['uncertain', 0, qr/could not be verified/]) {
+        ($outcome, my ($ok, $why)) = @$case;
+        is(eval { $PLUGIN->free_image('s', {}, 'vol'); 1 } // 0, $ok, "$outcome is reported truthfully");
+        like($@, $why, "$outcome is explained") if $why;
+    }
+};
+
+case 'orphan-cleanup-requires-a-complete-listing' => sub {
+    no warnings 'redefine';
+    my @complete;
+    local *PVE::Storage::Custom::ResticPlugin::Restic::list_snapshots = sub {
+        push @complete, $_[3] ? 1 : 0;
+        die "incomplete restic snapshot listing\n" if $_[3];
+        return [];
+    };
+    reset_fixture();
+    ok(!eval { $PLUGIN->cleanup_orphans({}, 's', apply => 1, log => sub { }); 1 }, 'an incomplete listing stops the cleanup');
+    is_deeply(\@complete, [1], 'the first listing already has to be complete');
+    is(scalar(@FORGET_CALLS), 0, 'nothing is deleted');
 };
 
 case 'retention-marks-reflect-outcomes' => sub {

@@ -118,6 +118,46 @@ case 'mutations-refuse-an-incomplete-snapshot-listing' => sub {
     like($@, qr/incomplete restic snapshot listing/, 'the operator can distinguish an incomplete listing');
 };
 
+# Without its commit a complete point looks like an orphan, so orphan cleanup must ask for a complete listing.
+case 'incomplete-snapshot-listing-warns-or-is-refused-on-request' => sub {
+    no warnings 'redefine';
+    local *PVE::Storage::Custom::ResticPlugin::Restic::run = sub {
+        my (undef, undef, undef, %opts) = @_;
+        $opts{errfunc}->('Ignoring "snapshot-id": failed to load snapshot: invalid data returned');
+        return '[]';
+    };
+    my @warned;
+    local $SIG{__WARN__} = sub { push @warned, @_ };
+    is_deeply($R->can('list_snapshots')->({}, 'test'), [], 'browsing still works');
+    like("@warned", qr/backups may be missing/, 'but says the listing is incomplete');
+    ok(!eval { $R->can('list_snapshots')->({}, 'test', undef, 1); 1 }, 'a complete listing can be required');
+    like($@, qr/incomplete restic snapshot listing/, 'and the refusal is explained');
+};
+
+case 'rest-endpoint-parsing' => sub {
+    my $endpoint = sub { return join('|', $R->can('rest_endpoint')->({ 'restic-repo' => $_[0] })) };
+    is($endpoint->('rest:http://backup/r'), 'http|backup|80', 'HTTP default port');
+    is($endpoint->('rest:https://backup:8443/r'), 'https|backup|8443', 'explicit port');
+    is($endpoint->('rest:http://[fd00::1]:8000/r'), 'http|fd00::1|8000', 'IPv6 literal with a port');
+    is($endpoint->('rest:https://[fd00::1]/r'), 'https|fd00::1|443', 'IPv6 literal without a port');
+    is($endpoint->('/mnt/repo'), '', 'a local path has no endpoint');
+};
+
+case 'certificate-check-matches-addresses-as-addresses' => sub {
+    no warnings 'redefine';
+    my @cmd;
+    local *PVE::Tools::run_command = sub {
+        my ($cmd, %opts) = @_;
+        @cmd = @$cmd;
+        $opts{outfunc}->($_) for '-----BEGIN CERTIFICATE-----', 'x', '-----END CERTIFICATE-----', 'Verification: OK';
+    };
+    local *PVE::Storage::Custom::ResticPlugin::Restic::certificate_fingerprint = sub { 'fp' };
+    my $args = sub { $R->can('fetch_server_cert')->(@_); return "@cmd" };
+    like($args->('backup.lan', 443), qr/-connect backup\.lan:443 -servername backup\.lan -verify_hostname backup\.lan/, 'name');
+    like($args->('10.0.0.1', 443), qr/-connect 10\.0\.0\.1:443 -verify_ip 10\.0\.0\.1/, 'IPv4 address');
+    like($args->('fd00::1', 443), qr/-connect \[fd00::1\]:443 -verify_ip fd00::1/, 'IPv6 address');
+};
+
 case 'notes-revisions-stay-outside-backup-inventory' => sub {
     my @notes = map {
         my ($revision, $edit) = @$_;

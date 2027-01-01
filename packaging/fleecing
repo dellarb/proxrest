@@ -2,6 +2,7 @@
 use strict;
 use warnings;
 
+use PVE::Cluster;
 use PVE::JSONSchema;
 use PVE::Storage;
 use PVE::Storage::Plugin;
@@ -14,7 +15,6 @@ use PVE::VZDump::Common;
 # Test seams: unit tests point these at fixtures instead of the node's real files.
 my $path = $ENV{PROXREST_VZDUMP_CONF} // '/etc/vzdump.conf';
 my $jobs_path = $ENV{PROXREST_JOBS_CONF} // '/etc/pve/jobs.cfg';
-my $real_jobs_path = '/etc/pve/jobs.cfg';
 my $action = shift @ARGV // '';
 die "Expected list, configure, setup, status, jobs or storage-types\n"
     unless $action eq 'list' || $action eq 'configure' || $action eq 'setup' || $action eq 'status'
@@ -285,22 +285,21 @@ sub blocked_jobs {
     return ($lines, \@blocked, \@unset);
 }
 
-sub write_jobs {
-    my ($raw) = @_;
-    # Proxmox edits jobs.cfg under its own lock (PVE::VZDump::Plugin does the same
-    # for vzdump stanzas), so a repair cannot interleave with a save from the UI.
-    if ($jobs_path eq $real_jobs_path && eval { require PVE::Cluster; 1 }) {
-        my $err;
-        eval {
-            PVE::Cluster::cfs_lock_file('jobs.cfg', undef, sub {
-                PVE::Tools::file_set_contents($jobs_path, $raw);
-            });
-            1;
-        } or $err = $@;
-        die $err if $err;
-        return;
-    }
-    PVE::Tools::file_set_contents($jobs_path, $raw);
+# Clear the override of every blocked job and return those jobs. Read and write happen under
+# Proxmox's own lock for jobs.cfg: writing back a copy read earlier would undo a job the UI or
+# another node saved in between.
+sub clear_blocked_jobs {
+    my @cleared;
+    my $repair = sub {
+        my ($lines, $blocked) = blocked_jobs();
+        my %drop = map { $_->{line} => 1 } map { @{ $_->{props}->{fleecing} // [] } } @$blocked;
+        return if !%drop;
+        PVE::Tools::file_set_contents($jobs_path, join("\n", map { $lines->[$_] } grep { !$drop{$_} } 0 .. $#$lines));
+        @cleared = @$blocked;
+    };
+    PVE::Cluster::cfs_lock_file('jobs.cfg', undef, $repair);
+    die $@ if $@;   # cfs_lock_file reports failure only through $@
+    return @cleared;
 }
 
 # jobs [--fix] [--quiet]: report (exit 1) or clear the fleecing override of every
@@ -316,7 +315,9 @@ if ($action eq 'jobs') {
         else { die "Expected jobs [--fix] [--quiet]\n" }
     }
 
-    my ($lines, $blocked, $unset) = blocked_jobs();
+    my (undef, $blocked, $unset) = blocked_jobs();
+    # The repair service passes --quiet: a job it never repairs must not leave the unit failed.
+    @$unset = () if $quiet;
     if (!@$blocked && !@$unset) {
         print "No backup job disables fleecing.\n" unless $quiet;
         exit 0;
@@ -350,14 +351,9 @@ if ($action eq 'jobs') {
     # repair service runs unattended, so it never asks.
     exit 1 if !configure_default($quiet, 1);
 
-    my %drop;
-    for my $job (@$blocked) {
-        $drop{ $_->{line} } = 1 for @{ $job->{props}->{fleecing} // [] };
-    }
-    my $updated = join("\n", map { $lines->[$_] } grep { !$drop{$_} } 0 .. $#$lines);
-    write_jobs($updated);
+    my @cleared = clear_blocked_jobs();
     printf "Cleared the fleecing override on %d backup job(s): %s\n",
-        scalar(@$blocked), join(', ', map { $_->{id} } @$blocked);
+        scalar(@cleared), join(', ', map { $_->{id} } @cleared) if @cleared;
     if (@$unset) {
         for my $job (@$unset) {
             printf "%s: no storage set - not repaired, only you know where this job should back up\n",

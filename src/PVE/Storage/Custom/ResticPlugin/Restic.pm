@@ -162,10 +162,17 @@ sub pinned_ca {
 
 sub https_endpoint {
     my ($scfg) = @_;
-    my ($host, $port) = ($scfg->{'restic-repo'} // '') =~ m!^rest:https://(\[[^\]]+\]|[^/:\s]+)(?::(\d+))?!
-        or return;
+    my ($scheme, $host, $port) = rest_endpoint($scfg) or return;
+    return $scheme eq 'https' ? ($host, $port) : ();
+}
+
+# ($scheme, $host, $port) of a REST repository; an IPv6 literal is returned without its brackets.
+sub rest_endpoint {
+    my ($scfg) = @_;
+    my ($scheme, $host, $port) = ($scfg->{'restic-repo'} // '')
+        =~ m!^rest:(https?)://(\[[^\]]+\]|[^/:\s]+)(?::(\d+))?! or return;
     $host =~ s/^\[|\]$//g;
-    return ($host, $port // 443);
+    return ($scheme, $host, $port // ($scheme eq 'https' ? 443 : 80));
 }
 
 # Returns ($pem, $fingerprint, $trusted) for the presented leaf certificate. $trusted reports the
@@ -176,10 +183,13 @@ sub fetch_server_cert {
     ($port) = $port =~ m/^(\d+)$/ or die "invalid port\n";
     local $ENV{PATH} = '/usr/sbin:/usr/bin:/sbin:/bin';
     my ($out, $err) = ('', '');
+    # openssl matches an address only against IP subject names, and needs brackets around IPv6
+    my $is_ip = $host =~ m/:/ || $host =~ m/^\d+(?:\.\d+){3}$/;
+    my $connect = ($host =~ m/:/ ? "[$host]" : $host) . ":$port";
     # -verify_return_error makes openssl abort on an untrusted chain: the certificate is still
     # printed, so the fingerprint can be compared whatever the system trust store says.
-    eval { PVE::Tools::run_command(['openssl', 's_client', '-connect', "$host:$port", '-servername', $host,
-        '-verify_hostname', $host, '-showcerts'], input => '', timeout => 20,
+    eval { PVE::Tools::run_command(['openssl', 's_client', '-connect', $connect,
+        ($is_ip ? ('-verify_ip', $host) : ('-servername', $host, '-verify_hostname', $host)), '-showcerts'], input => '', timeout => 20,
         outfunc => sub { $out .= "$_[0]\n" }, errfunc => sub { $err .= "$_[0]\n" }, noerr => 1) };
     my ($pem) = $out =~ m/(-----BEGIN CERTIFICATE-----\n.*?-----END CERTIFICATE-----\n)/s;
     die "no TLS certificate received from $host:$port\n" if !$pem;
@@ -779,7 +789,7 @@ sub read_options {
 }
 
 sub list_snapshots {
-    my ($scfg, $storeid, $uuid) = @_;
+    my ($scfg, $storeid, $uuid, $complete) = @_;
     die "bad backup uuid\n" if defined($uuid) && $uuid !~ $UUID_RE;
     # Restic ORs repeated --tag options and ANDs tags in a single option.
     my @tags = defined($uuid)
@@ -791,8 +801,12 @@ sub list_snapshots {
     my $out = run($scfg, $storeid, ['snapshots', '--json', '--no-lock', read_options($scfg), map { ('--tag', $_) } @tags],
         timeout => 300, errfunc => sub { $snapshot_error //= $_[0] if $_[0] =~ /failed to load snapshot/i });
     # Restic skips unreadable snapshots with exit status 0, including ones whose tags it cannot see.
-    die "incomplete restic snapshot listing: $snapshot_error\n"
-        if defined($BACKUP_LOCK_DEADLINE) && defined($snapshot_error);
+    # A caller about to delete must not act on that: a point whose commit was skipped looks uncommitted.
+    if (defined($snapshot_error)) {
+        die "incomplete restic snapshot listing: $snapshot_error\n" if $complete || defined($BACKUP_LOCK_DEADLINE);
+        warn "proxrest: '$storeid': some snapshots could not be read, so backups may be missing from this"
+            . " listing: $snapshot_error\n";
+    }
     my $list = eval { decode_json($out) };
     die "unable to parse restic snapshot list: $@" if $@;
     die "unexpected restic snapshot list\n" if ref($list) ne 'ARRAY';

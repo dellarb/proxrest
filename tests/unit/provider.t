@@ -208,53 +208,17 @@ case 'restore-rejects-hostile-manifest-paths-and-roles' => sub {
     like($@, qr/no disk component/, 'refusal reason');
 };
 
-# PVE allocates the target volume of every restored VM disk from the '#qmdump#map' lines of the
-# configuration it is handed, and those name the storage the disk came from - so a map for a disk on
-# 'local' made PVE use 'local' instead of the requested target and refuse the restore with
-# "Content type 'images' is not available on storage 'local'". A VM restore must not see a map.
-# PVE builds the allocation list of a restore from the '#qmdump#map' lines only, so the map for a
-# VM must stay - without it no volume is allocated and the archived "scsi0:" line is copied
-# verbatim, which pointed the restored guest at the source guest's disks. The storage named in the
-# map is what must not survive: it made an unqualified restore use the source storage and refuse
-# with "Content type 'images' is not available on storage 'local'".
-case 'restore-config-blanks-vm-archive-disk-map-storage' => sub {
+# Without a target storage PVE allocates each VM disk on the storage its '#qmdump#map' line names, and
+# falls back to the literal storage 'local' when that field is empty - which holds no disk images on a
+# default install. The archived configuration must therefore reach PVE unchanged.
+case 'restore-hands-pve-the-archived-vm-config-unchanged' => sub {
+    no warnings 'redefine';
+    my $cfg = "name: vm\nscsi0: local-lvm:vm-100-disk-0,size=1G\n#qmdump#map:scsi0:drive-scsi0:local-lvm:raw:\n";
+    local *PVE::Storage::Custom::ResticPlugin::Restic::dump_file = sub { return $cfg };
     my $p = provider('enhanced');
-    $p->{restore_cache} = { 'backup/qemu/100/2026-01-01T00:00:00Z/u' => [{ type => 'qemu' }, {}] };
-    my $cfg = "name: vm\nscsi0: local:100/vm-100-disk-0.raw,size=1G\n"
-        . "#qmdump#map:scsi0:drive-scsi0:local:raw:\n#qmdump#map:scsi1:drive-scsi1:local-lvm:raw:\n";
-    my $got = $p->restore_config('backup/qemu/100/2026-01-01T00:00:00Z/u', $cfg);
-    is(
-        $got,
-        "name: vm\nscsi0: local:100/vm-100-disk-0.raw,size=1G\n"
-            . "#qmdump#map:scsi0:drive-scsi0::raw:\n#qmdump#map:scsi1:drive-scsi1::raw:\n",
-        'every VM map line keeps its device and format but names no storage'
-    );
-    is(scalar(() = $got =~ /^#qmdump#map:/mg), 2, 'both disk maps reach PVE, so both volumes are allocated');
-    unlike($got, qr/qmdump#map:scsi[01]:drive-scsi[01]:[^:\n]/, 'no map line names the source storage');
-    is(
-        join("\n", grep { m/^scsi/ } split(/\n/, $got)),
-        'scsi0: local:100/vm-100-disk-0.raw,size=1G',
-        'the disk inventory lines are unchanged'
-    );
-};
-
-# A map line without a storage field must still be blanked without losing the format field.
-case 'restore-config-normalises-map-lines-without-storage' => sub {
-    my $p = provider('enhanced');
-    $p->{restore_cache} = { 'backup/qemu/100/2026-01-01T00:00:00Z/u' => [{ type => 'qemu' }, {}] };
-    my $got = $p->restore_config('backup/qemu/100/2026-01-01T00:00:00Z/u',
-        "#qmdump#map:virtio0:drive-virtio0::qcow2:\n");
-    is($got, "#qmdump#map:virtio0:drive-virtio0::qcow2:\n", 'an already blank storage field is left as-is');
-};
-
-# Containers are the opposite case: PVE reads the rootfs of a restore from the map, including the
-# storage it names, so a container archive keeps its map untouched.
-case 'restore-config-keeps-container-rootfs-map' => sub {
-    my $p = provider('enhanced');
-    $p->{restore_cache} = { 'backup/lxc/100/2026-01-01T00:00:00Z/u' => [{ type => 'lxc' }, {}] };
-    my $cfg = "hostname: ct\nrootfs: local-lvm:vm-100-disk-0,size=1G\n#qmdump#map:rootfs:rootfs:local-lvm:\n";
-    is($p->restore_config('backup/lxc/100/2026-01-01T00:00:00Z/u', $cfg), $cfg,
-        'a container archive keeps its rootfs map');
+    $p->{restore_cache}{vol} = [{ type => 'qemu', components => { config => {} } },
+        { components => [{ name => 'config', file => '/qemu-server.conf' }] }];
+    is($p->archive_get_guest_config('vol'), $cfg, 'each disk keeps its source storage');
 };
 
 # Fleecing enforcement is Proxmox's, not the provider's: PVE merges the node

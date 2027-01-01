@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.1.0~beta18
+
+- Restore a VM without choosing a target storage ("From backup configuration" in the restore dialog). The
+  provider blanked the storage recorded for each disk, which makes Proxmox use the storage named `local`, so
+  the restore failed on any node whose `local` holds no disk images. Each disk now returns to the storage it
+  was backed up from, as with Proxmox's own backups.
+- `proxrest cleanup` refuses to run when Restic could not read every snapshot. An unreadable commit made a
+  complete backup look uncommitted, so its data could be selected for deletion. Browsing warns instead.
+- **Remove** in the Backups view now fails when the backup was not removed or that could not be verified.
+  The task used to end with OK. The log names the reason, such as another client's lock, which was left empty.
+- The backup job repair re-reads `jobs.cfg` under Proxmox's lock, so it can no longer undo a job saved at the
+  same moment, and it reports a lock it could not take. The repair service no longer ends in a failed state
+  because a job names no storage.
+- REST servers addressed by IPv6 literal work, and a certificate issued for an IP address is checked against
+  that address.
+- An interrupted component upload is no longer reported as published.
+
 ## 0.1.0~beta17
 
 - Explain a scheduled VM backup that fails with `cannot setup backup access without fleecing` while manual

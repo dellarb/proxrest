@@ -6,7 +6,7 @@ Have the repository location and Restic password ready. For REST, also have the 
 
 1. Install the package and follow [Set up storage](../README.md#set-up-storage) to add it. Verify the location points to the existing repository before clicking **Add**.
 2. Open the storage’s **Backups** view. It shows all namespaces by default. Use **Browse namespace** in the storage settings to narrow the list. The write namespace defaults to the node name.
-3. Select a recovery point and click **Restore**. For a drill, use a spare node and an unused VMID. Restore one VM and one container if you back up both.
+3. Select a recovery point and click **Restore**. Choose a target **Storage** if the replacement host has no storage with the original name; the default, **From backup configuration**, puts each disk back on the storage it came from. For a drill, use a spare node and an unused VMID. Restore one VM and one container if you back up both.
 4. Check the guest’s identity, storage, bridges, and mount mappings before booting it. Keep drill guests isolated from the production network. Confirm they boot and check their data.
 
 Reconnect external passthrough devices and any bind mounts or other resources excluded from the backup separately. For recovery with stock Restic, use the [manual extraction procedure](repository-format.md#manual-extraction-with-stock-restic).
@@ -25,6 +25,8 @@ Local storage added before automatic protection keeps its explicit **Is Mountpoi
 Run maintenance commands as root on a node with the storage configured.
 
 ## Retention and deletion
+
+Retention and **Remove** delete recovery points but do not free repository space. Run `proxrest prune <storage> --apply --yes` in a maintenance window to reclaim it, and watch free space: ProxRest does not schedule this.
 
 | Operation | When it deletes | Scope |
 |---|---|---|

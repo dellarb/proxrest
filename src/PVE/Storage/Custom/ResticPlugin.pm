@@ -399,6 +399,7 @@ sub forget_unprotected_point {
     };
 
     my $attempt = eval { RS::run($scfg, $storeid, ['forget', $commit_id]); 1 };
+    my $failure = $@;   # the listing below clears $@
     my $left = $present->();
     if (!$left) {
         $logfunc->('err', "recovery point $uuid: the repository could not be read back after the"
@@ -406,7 +407,7 @@ sub forget_unprotected_point {
         return 'uncertain';
     }
     if (grep { $_ eq $commit_id } @$left) {
-        my $why = $attempt ? 'the backend refused the removal' : ($@ =~ s/\s+\z//r);
+        my $why = $attempt ? 'the backend refused the removal' : ($failure =~ s/\s+\z//r);
         $logfunc->('err', "recovery point $uuid was NOT deleted ($why); the commit is still present,"
             . " the recovery point remains usable and its components were left untouched");
         return 'preserved';
@@ -444,7 +445,7 @@ sub cleanup_orphans {
     my $min_age = $o{min_age} // 86400;
     die "storage '$storeid' is append-only - cleanup disabled\n" if $o{apply} && $scfg->{'restic-append-only'};
     die "minimum age must be at least 3600 seconds\n" if $min_age < 3600;
-    my $snaps = RS::list_snapshots($scfg, $storeid);
+    my $snaps = RS::list_snapshots($scfg, $storeid, undef, 1);
     my (undef, undef, $incomplete) = RS::group_points($snaps);
     my ($old, $young) = RS::select_orphans($incomplete, $snaps, $o{now} // time(), $min_age);
     $log->('info', "orphan group $_->{uuid}: " . scalar(@{ $_->{snapshots} }) . " snapshot(s), newest $_->{newest} - eligible") for @$old;
@@ -456,7 +457,7 @@ sub cleanup_orphans {
     die "repository has " . scalar(@holders) . " lock holder(s); an active writer may own an incomplete group - not cleaning\n"
         if @holders;
     # re-list: a group that gained a commit meanwhile must never be touched
-    my $again = RS::list_snapshots($scfg, $storeid);
+    my $again = RS::list_snapshots($scfg, $storeid, undef, 1);
     my (undef, undef, $inc2) = RS::group_points($again);
     my %still = map { $_->{uuid} => 1 } @$inc2;
     my ($old2) = RS::select_orphans($inc2, $again, $o{now} // time(), $min_age);
@@ -550,7 +551,11 @@ sub export_recovery {
 
 sub free_image {
     my ($class, $storeid, $scfg, $volname, $isBase, $format) = @_;
-    $class->forget_point($scfg, $storeid, $volname);
+    # PVE reports the removal as successful unless this dies.
+    my $outcome = $class->forget_point($scfg, $storeid, $volname);
+    die "backup '$storeid:$volname' was not removed\n" if $outcome eq 'preserved';
+    die "backup '$storeid:$volname': removal could not be verified, check the repository before retrying\n"
+        if $outcome eq 'uncertain';
     return undef;
 }
 
@@ -633,9 +638,7 @@ sub prune_backups {
 sub check_connection {
     my ($class, $storeid, $scfg) = @_;
     if (RS::is_rest($scfg)) {
-        my ($host, $port) = $scfg->{'restic-repo'} =~ m!^rest:(?:https?)://([^/:]+|\[[^\]]+\])(?::(\d+))?!;
-        $port //= $scfg->{'restic-repo'} =~ m!^rest:https! ? 443 : 80;
-        $host =~ s/^\[|\]$//g;
+        my (undef, $host, $port) = RS::rest_endpoint($scfg);
         my $sock = IO::Socket::IP->new(PeerAddr => $host, PeerPort => $port, Timeout => 3);
         return 0 if !$sock;
         close($sock);

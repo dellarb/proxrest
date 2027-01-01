@@ -30,3 +30,15 @@ if ! qmrestore "$V" 9913 --storage local-lvm --force 1 --allow-identity-mismatch
   exit 1
 fi
 record restore-overwrite-guard PASS "existing-VMID and identity guards enforced; explicit override restored a stopped VM with matching data"
+
+# "From backup configuration": without a target storage every disk returns to the storage it came from.
+destroy_guest 9913
+disk_storages() { qm config "$1" | sed -n 's/^\(scsi[0-9]*\): \([^:]*\):.*/\1 \2/p'; }
+if qmrestore "$V" 9913 > "$RESULTS/restore-original-storage.log" 2>&1 \
+  && [ "$(disk_storages 9913)" = "$(disk_storages "$VM_SRC")" ] \
+  && [ "$(vm_disk_sum 9913 scsi1)" = "$(cat "$FIX/vm-scsi1.sha256")" ]; then
+  record restore-original-storage PASS "disks restored to their source storage with matching data"
+else
+  record restore-original-storage FAIL "see restore-original-storage.log"
+  exit 1
+fi

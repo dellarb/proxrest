@@ -65,6 +65,25 @@ our %TYPES = (restic => 1);
 sub private { return { plugins => { %TYPES } } }
 1;
 PM
+    # Like the real cfs_lock_file: an error from the lock or the code is only left in $@. FAKE_JOBS_SAVE
+    # stands for a job Proxmox saves just before the lock is granted.
+    write_file("$dir/PVE/Cluster.pm", <<'PM');
+package PVE::Cluster;
+use strict;
+use warnings;
+sub cfs_lock_file {
+    my ($file, $timeout, $code) = @_;
+    if ($ENV{FAKE_LOCK_BUSY}) { $@ = "cant lock file '$file' - got lock request timeout\n"; return }
+    if (my $save = $ENV{FAKE_JOBS_SAVE}) {
+        open(my $fh, '>>', $ENV{PROXREST_JOBS_CONF}) or die $!;
+        print {$fh} $save;
+        close($fh);
+    }
+    my $res = eval { $code->() };
+    return $res;
+}
+1;
+PM
     write_file("$dir/PVE/Storage.pm", <<'PM');
 package PVE::Storage;
 use strict;
@@ -525,4 +544,34 @@ case 'jobs-fix-reports-only-a-storage-less-job-and-touches-nothing' => sub {
     like($out, qr/fix the job\(s\) above in the Proxmox UI/i, 'the fix is pointing at the UI');
     is(slurp($jobs), $raw, 'the job file is untouched');
     is(slurp($conf), "fleecing: enabled=1,storage=local-lvm\n", 'the config is untouched');
+};
+
+# jobs.cfg is shared by the cluster and the UI: the repair must work on what is there once it holds the lock.
+case 'jobs-fix-keeps-a-job-saved-while-it-waited-for-the-lock' => sub {
+    my ($dir, $conf, $jobs) = fixture("fleecing: enabled=1,storage=local-lvm\n", $JOBS_FIXTURE);
+    my $saved = "\nvzdump: backup-new\n\tschedule sat 03:00\n\tstorage resticrepo\n\tfleecing 0\n";
+    local $ENV{FAKE_JOBS_SAVE} = $saved;
+    my ($rc, $out) = run_helper($dir, $conf, 'jobs', '--fix', '--quiet');
+    is($rc, 0, 'the repair succeeds') or note_t($out);
+    is(slurp($jobs), after_repair($JOBS_FIXTURE) . ($saved =~ s/\tfleecing 0\n//r),
+        'the job saved meanwhile survives and is repaired too');
+};
+
+case 'jobs-fix-reports-a-lock-it-could-not-take' => sub {
+    my ($dir, $conf, $jobs) = fixture("fleecing: enabled=1,storage=local-lvm\n", $JOBS_FIXTURE);
+    local $ENV{FAKE_LOCK_BUSY} = 1;
+    my ($rc, $out) = run_helper($dir, $conf, 'jobs', '--fix');
+    isnt($rc, 0, 'an unwritten repair is a failure');
+    like($out, qr/lock request timeout/, 'the reason is shown');
+    unlike($out, qr/Cleared/, 'and no repair is claimed');
+    is(slurp($jobs), $JOBS_FIXTURE, 'nothing was written');
+};
+
+# The five-minute service must not leave a failed unit on a node whose job simply names no storage.
+case 'repair-service-does-not-fail-over-a-storage-less-job' => sub {
+    my ($dir, $conf) = fixture("fleecing: enabled=1,storage=local-lvm\n",
+        "vzdump: backup-no-storage\n\tschedule fri 03:00\n");
+    my ($rc, $out) = run_helper($dir, $conf, 'jobs', '--fix', '--quiet');
+    is($rc, 0, 'nothing to repair is success for the service');
+    is($out, '', 'and it stays silent');
 };

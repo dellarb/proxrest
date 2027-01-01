@@ -33,8 +33,8 @@ fi
 RDUR=$(( $(date +%s) - START ))
 qm status "$TARGET" | grep -q stopped || { record "$NAME" FAIL "restored guest not stopped"; exit 1; }
 
-# Restore placement: the restored guest must own freshly allocated volumes named after the target. The
-# provider hands PVE a disk map whose storage field is blank, and PVE allocates from it; an archived
+# Restore placement: the restored guest must own freshly allocated volumes named after the target. PVE
+# allocates them from the archived disk map; an archived
 # "vm-<source>-disk-N" line copied verbatim makes the restored guest share the source guest's disks, and
 # qmrestore still reports success. Assert the config, the allocation, and that the source is untouched.
 qm config "$TARGET" > "$RESULTS/$NAME.restored.cfg"
