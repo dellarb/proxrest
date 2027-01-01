@@ -16,13 +16,17 @@ use PVE::Tools;
 use PVE::Storage::Custom::ResticPlugin::Restic;
 use PVE::Storage::Custom::ResticPlugin::Provider;
 
-use Fcntl qw(O_WRONLY O_CREAT O_EXCL O_NOFOLLOW);
+use Digest::SHA qw(sha256_hex);
+use Fcntl qw(:flock O_WRONLY O_CREAT O_EXCL O_NOFOLLOW);
 use File::Temp;
 use Time::HiRes qw(clock_gettime CLOCK_MONOTONIC);
 
 use base qw(PVE::Storage::Plugin);
 
 BEGIN { *RS:: = \*PVE::Storage::Custom::ResticPlugin::Restic:: }
+
+# storeid => { dirty => 0|1 } while a backup job runs in this process (see 'pending prune')
+my %job;
 
 sub api { return 17 }
 
@@ -373,12 +377,19 @@ sub update_volume_attribute {
 sub forget_point {
     my ($class, $scfg, $storeid, $volname, $logfunc) = @_;
     die "storage '$storeid' is append-only - deletion disabled\n" if $scfg->{'restic-append-only'};
-    return $class->with_backup_lock($volname, sub {
+    # read before deleting, so that nothing restic does stands between a removal and its marker
+    my ($marker) = prune_marker_paths($scfg, $storeid);
+    my $outcome = $class->with_backup_lock($volname, sub {
         my $p = RS::find_point($scfg, $storeid, $volname);
         die "cannot remove protected backup '$storeid:$volname'\n"
             if RS::read_protected($scfg, $storeid, $p);
         return $class->forget_unprotected_point($scfg, $storeid, $p, $logfunc);
     });
+    if ($outcome eq 'deleted' && !eval { write_prune_marker($marker); 1 }) {
+        ($logfunc // sub { warn "$_[1]\n" })->('warn', "could not queue a prune ($@); the space is reclaimed"
+            . " by a later one or by 'proxrest prune'");
+    }
+    return $outcome;
 }
 
 # Delete one logical recovery point, commit first.
@@ -444,7 +455,7 @@ sub forget_unprotected_point {
             . " The point itself is gone");
         return 'partial';
     }
-    $logfunc->('info', "removed component and any metadata snapshots; space is reclaimed by the next prune");
+    $logfunc->('info', "removed component and any metadata snapshots");
     return 'deleted';
 }
 
@@ -493,7 +504,13 @@ sub prune_repository {
     my ($class, $scfg, $storeid, %o) = @_;
     die "storage '$storeid' is append-only - prune disabled\n" if $scfg->{'restic-append-only'};
     my $out = sub { print "$_[0]\n" };
+    my %pending = map { my $token = read_prune_marker($_); defined($token) ? ($_ => $token) : () }
+        prune_marker_paths($scfg, $storeid);
     RS::run($scfg, $storeid, ['prune', $o{apply} ? () : '--dry-run'], outfunc => $out, errfunc => sub { print STDERR "$_[0]\n" });
+    return if !$o{apply};
+    for my $path (keys %pending) {
+        unlink $path if (read_prune_marker($path) // '') eq $pending{$path};
+    }
 }
 
 # ---------- optional host configuration backup and recovery export ----------
@@ -580,8 +597,8 @@ sub free_image {
 # never counted.
 #
 # vzdump runs retention inside the guest's backup task, so dying here would report a good backup as
-# failed: a real run ends in a task warning instead (cancellation excepted). A fully verified run is
-# followed by a prune.
+# failed: a real run ends in a task warning instead (cancellation excepted). Pruning waits for the
+# end of the backup job.
 sub prune_backups {
     my ($class, $scfg, $storeid, $keep, $vmid, $type, $dryrun, $logfunc) = @_;
     $logfunc //= sub { print "$_[1]\n" };
@@ -595,21 +612,21 @@ sub prune_backups {
     my ($res, $failed);
     if (!eval { ($res, $failed) = $class->apply_retention(@args, 0, $logfunc); 1 }) {
         die $@ if RS::interrupted($@);
+        $job{$storeid}{dirty} = 1 if $job{$storeid};
         task_warning($logfunc, "retention failed, nothing was pruned (existing backups are unaffected): "
             . ($@ =~ s/\s+\z//r));
         return [];
     }
     if ($failed) {
+        $job{$storeid}{dirty} = 1 if $job{$storeid};
         task_warning($logfunc, "retention could not remove $failed backup(s) (see above);"
             . " repository not pruned");
     } elsif ($scfg->{'restic-append-only'}) {
         if (grep { $_->{expired} } @$res) {
             task_warning($logfunc, "append-only storage: expired backups were kept and nothing was pruned");
-        } else {
-            $logfunc->('info', "append-only storage: repository not pruned");
         }
-    } else {
-        $class->prune_after_retention($scfg, $storeid, $logfunc);
+    } elsif (!$job{$storeid}) {
+        $class->run_pending_prune($scfg, $storeid, $logfunc);
     }
     delete $_->{expired} for @$res;
     return $res;
@@ -622,27 +639,85 @@ sub task_warning {
     eval { require PVE::RESTEnvironment; PVE::RESTEnvironment::log_warn("proxrest: $message") };
 }
 
+# ---------- pending prune ----------
+# A verified removal queues one prune per repository: a file under the state directory, so that it
+# survives a failed, skipped or killed prune. A backup job runs it once, from job_cleanup; any other
+# retention call is a whole operation of its own and runs it before returning.
+
+sub begin_job {
+    my ($class, $storeid) = @_;
+    $job{$storeid} = { dirty => 0 };
+}
+
+# $run: the job backed something up and was not cancelled. A job whose retention could not be
+# verified leaves the prune pending.
+sub end_job {
+    my ($class, $scfg, $storeid, $run, $logfunc) = @_;
+    my $state = delete $job{$storeid} or return;
+    $class->run_pending_prune($scfg, $storeid, $logfunc) if $run && !$state->{dirty};
+}
+
+# The repository ID lets storage aliases of one repository share a marker; the location is the
+# fallback while the ID cannot be read.
+sub prune_marker_paths {
+    my ($scfg, $storeid) = @_;
+    my $dir = "$RS::STATE_DIR/prune-pending";
+    my $id = RS::repo_identity($scfg, $storeid);
+    return ((defined($id) ? "$dir/$id" : ()), "$dir/location-" . sha256_hex($scfg->{'restic-repo'} // ''));
+}
+
+sub write_prune_marker {
+    my ($path) = @_;
+    mkdir $RS::STATE_DIR, 0700;
+    mkdir "$RS::STATE_DIR/prune-pending", 0700;
+    # a fresh token each time: a removal made while a prune runs must outlive that prune
+    PVE::Tools::file_set_contents($path, RS::new_uuid() . "\n", 0600);
+}
+
+sub read_prune_marker {
+    return -f $_[0] ? PVE::Tools::file_get_contents($_[0]) : undef;
+}
+
+sub run_pending_prune {
+    my ($class, $scfg, $storeid, $logfunc) = @_;
+    return if $scfg->{'restic-append-only'};
+    eval {
+        my @paths = prune_marker_paths($scfg, $storeid);
+        my %seen = map { my $token = read_prune_marker($_); defined($token) ? ($_ => $token) : () } @paths;
+        return if !%seen;
+        # two jobs on this node ending together: one prune is enough
+        open(my $lock, '>>', "$paths[0].lock") or die "cannot lock the pending prune: $!\n";
+        if (!flock($lock, LOCK_EX | LOCK_NB)) {
+            $logfunc->('info', "another task on this node is pruning the repository");
+            return;
+        }
+        return if !grep { -f $_ } keys %seen;    # it finished while we got here
+        # never prune a repository that cannot be read completely
+        RS::list_snapshots($scfg, $storeid, undef, 1);
+        $class->prune_now($scfg, $storeid, $logfunc);
+        for my $path (keys %seen) {
+            unlink $path if (read_prune_marker($path) // '') eq $seen{$path};
+        }
+    };
+    if (my $err = $@) {
+        die $err if RS::interrupted($err);
+        task_warning($logfunc, "prune failed, repository space was not (fully) reclaimed and the prune stays"
+            . " pending; the backups are unaffected: " . ($err =~ s/\s+\z//r));
+    }
+}
+
 # Repository-wide, but removes only data that no remaining snapshot (of any client) refers to; restic's
-# exclusive lock keeps it apart from running backups.
-sub prune_after_retention {
+# exclusive lock, waited for a bounded time, keeps it apart from backups on every node.
+sub prune_now {
     my ($class, $scfg, $storeid, $logfunc) = @_;
     $logfunc->('info', "pruning unreferenced data from the repository");
     my ($errors, @summary) = ('');
-    my $ok = eval {
-        RS::run($scfg, $storeid, ['prune'],
-            # copy each line first: $_[0] may alias a capture that the match below would clear
-            outfunc => sub { my $line = $_[0]; push @summary, $line if $line =~ /^(?:total prune|remaining):/ },
-            # restic carries on, and exits 0, when the backend refuses to delete a file
-            errfunc => sub { my $line = $_[0]; $errors ||= $line if $line =~ /(?:unable|failed) to (?:remove|delete)/i });
-        1;
-    };
-    my $error = $ok ? $errors : $@;
-    die $error if !$ok && RS::interrupted($error);
-    if (length($error)) {
-        task_warning($logfunc, "prune failed, repository space was not (fully) reclaimed; the backups are"
-            . " unaffected: " . ($error =~ s/\s+\z//r));
-        return;
-    }
+    RS::run($scfg, $storeid, ['prune'],
+        # copy each line first: $_[0] may alias a capture that the match below would clear
+        outfunc => sub { my $line = $_[0]; push @summary, $line if $line =~ /^(?:total prune|remaining):/ },
+        # restic carries on, and exits 0, when the backend refuses to delete a file
+        errfunc => sub { my $line = $_[0]; $errors ||= $line if $line =~ /(?:unable|failed) to (?:remove|delete)/i });
+    die "$errors\n" if length($errors);
     $logfunc->('info', $_) for @summary;
 }
 

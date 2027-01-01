@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.0~beta21
+
+- A backup job now prunes the repository once, after its last guest, instead of after every guest's retention.
+  Nothing is pruned when nothing was removed. A prune that fails or is skipped stays queued for a later job.
+
 ## 0.1.0~beta20
 
 - A backup job now sends a Proxmox notification when the repository holds damaged or unfinished backups that the

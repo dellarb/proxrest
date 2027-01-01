@@ -729,7 +729,7 @@ sub clear_stale_locks {
 # Cancellation must stay a failure of the task, never be downgraded to a warning.
 sub interrupted {
     my ($error) = @_;
-    return ($error // '') =~ /interrupted by signal|\(interrupted\)|received interrupt/;
+    return ($error // '') =~ /interrupted by signal|\(interrupted\)|\(exit 130\)|received interrupt/;
 }
 
 # A wrong password is refused when a changed one is saved. An unreachable repository is not proof

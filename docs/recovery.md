@@ -43,21 +43,29 @@ Restic leaves its lock behind when it is killed. ProxRest removes such a lock au
 
 ## Retention and deletion
 
-Each retention run that removes everything it selected then runs `restic prune`, which frees the space of any snapshot no longer in the repository. It never removes data that a remaining snapshot of any client or namespace uses. There is no separate prune schedule, and **Remove** by itself frees no space until the next prune.
+A verified removal queues one `restic prune` for the repository, which frees the space of snapshots no longer in it. It never removes data that a remaining snapshot of any client or namespace uses.
+
+- **Backup job:** the prune runs once, after the last guest and its retention, and before a `job-end` hook script. Your hook scripts are not changed. A job that removed nothing queues nothing.
+- **Prune** in the web UI or `pvesm prune-backups`: the prune runs at the end of that operation.
+- **Remove** or `proxrest forget`: the prune waits for the next backup job on this storage.
+
+The queued prune is kept in `/var/lib/proxrest` on the node that made the removal until a prune succeeds or `proxrest prune <storage> --apply --yes` runs. A later backup job on that storage retries it, if at least one guest is backed up and the job is not cancelled.
 
 Retention runs inside the backup task, so a problem there does not fail a finished backup. The task ends with a warning instead:
 
 - A snapshot could not be read: nothing is removed or pruned.
-- A backup could not be removed, for example because another client holds the repository: no prune.
-- Prune failed: the removals stand and the space is reclaimed by a later successful prune.
+- A backup could not be removed, for example because another client holds the repository: that job does not prune.
+- Prune failed or was refused: the removals stand and the prune stays queued.
 - Append-only storage: nothing is removed or pruned.
 
-Prune locks the whole repository while it runs. Backups from other nodes wait up to 5 minutes for it, so stagger schedules if your prunes take longer.
+A prune message from the end of a job is in the job's task log, not in a guest's log.
+
+Nodes do not coordinate. A job scheduled on all nodes runs once on each, so each node that removed backups prunes once. Prune locks the whole repository while it runs. Other nodes wait up to 5 minutes for it, so stagger schedules if your prunes take longer.
 
 | Operation | When it deletes | Scope |
 |---|---|---|
 | **Remove** in **Backups** or `proxrest forget <volid>` | Immediately on execution | One recovery point |
-| Native retention | When the policy runs. Use the PVE prune dry run first. | Recovery points for the guest, according to the keep policy, then unused data repository-wide |
+| Native retention | When the policy runs. Use the PVE prune dry run first. | Recovery points for the guest, according to the keep policy; unused data repository-wide when the job or operation ends |
 | `proxrest cleanup <storage> [--min-age-hours N]` | Preview by default. Use `--apply --yes` to delete. | Uncommitted groups whose snapshots all meet the age threshold. Default 24 hours, minimum 1. |
 | `proxrest prune <storage>` | Preview by default. Use `--apply --yes` to prune. | The whole repository, including unrelated snapshots and namespaces |
 

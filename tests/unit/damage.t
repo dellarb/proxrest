@@ -38,7 +38,9 @@ sub unfinished { my ($i, %o) = @_; return (snap($i, 'config', %o), snap($i, 'dis
     *{"${D}::send_notification"} = sub { die $send_error if $send_error; push @sent, $_[0] };
 }
 
-my $provider = $P->new(undef, {}, 'store', sub { push @logs, "@_" });
+my @ended;    # the run flag of every end_job call
+{ package StubPlugin; sub begin_job { } sub end_job { push @ended, $_[3] ? 1 : 0 } }
+my $provider = $P->new('StubPlugin', {}, 'store', sub { push @logs, "@_" });
 sub job { $provider->{job_ready} = 1; @logs = (); $provider->job_cleanup() }
 sub reset_repo {
     (@snaps, @locks, @sent, @logs) = ();
@@ -117,6 +119,31 @@ case 'no scan for a job that never started or was cancelled' => sub {
     $provider->backup_cleanup(100, 'qemu', 0, { error => "interrupted by signal\n" });
     $provider->job_cleanup();
     is($scans, 0, 'repository not read');
+};
+
+case 'the queued prune runs only for a job that backed something up and was not cancelled' => sub {
+    reset_repo();
+    my $run = sub {
+        my (@outcomes) = @_;    # one per guest: undef is success, otherwise the task error
+        my $p = $P->new('StubPlugin', {}, 'store', sub { });
+        @ended = ();
+        $p->{job_ready} = 1;
+        for my $error (@outcomes) {
+            $p->{backup} = { committed => 1 };
+            no warnings 'redefine';
+            local *PVE::Storage::Custom::ResticPlugin::Restic::recheck_local_session = sub { };
+            local *PVE::Storage::Custom::ResticPlugin::Restic::recovery_points = sub { ([], [], [], []) };
+            $p->backup_cleanup(100, 'qemu', defined($error) ? 0 : 1, { error => $error });
+        }
+        $p->job_cleanup();
+        $p->job_cleanup();    # PVE calls it again when something after it failed
+        return [@ended];
+    };
+    is_deeply($run->(undef, undef, undef), [1], 'several guests, one end of job');
+    is_deeply($run->("disk full\n", undef), [1], 'a failed guest does not block the others');
+    is_deeply($run->("disk full\n"), [0], 'nothing succeeded');
+    is_deeply($run->(undef, "interrupted by signal\n"), [0], 'cancelled');
+    is_deeply($run->(undef, "component 'disk-x': restic backup failed (exit 130): x\n"), [0], 'cancelled inside restic');
 };
 
 1;

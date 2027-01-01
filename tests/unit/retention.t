@@ -10,8 +10,17 @@ use warnings;
 use FindBin;
 use lib "$FindBin::Bin/../support";
 use ProxTest;
+use File::Temp;
 
 use PVE::Storage::Custom::ResticPlugin::Restic;
+
+my $STATE = File::Temp->newdir;
+$PVE::Storage::Custom::ResticPlugin::Restic::STATE_DIR = "$STATE";
+{
+    no warnings 'redefine';
+    *PVE::Storage::Custom::ResticPlugin::Restic::repo_identity = sub { 'e' x 64 };
+}
+sub pending { return -f "$STATE/prune-pending/" . ('e' x 64) ? 1 : 0 }
 my $PLUGIN = 'PVE::Storage::Custom::ResticPlugin';
 
 BEGIN {
@@ -39,6 +48,7 @@ sub make_point {
 }
 
 sub reset_fixture {
+    unlink glob("$STATE/prune-pending/*");
     @POINTS = (
         make_point('11111111-1111-4111-8111-111111111111', $COMMIT_A, 100),
         make_point('22222222-2222-4222-8222-222222222222', $COMMIT_B, 200),
@@ -55,13 +65,15 @@ sub plugin_fns {
     my $body = '';
     for my $name (qw(with_backup_lock forget_point forget_unprotected_point prune_backups free_image
         cleanup_orphans apply_retention task_warning
-        prune_after_retention)) {
+        begin_job end_job prune_marker_paths write_prune_marker read_prune_marker run_pending_prune
+        prune_now)) {
         my ($sub) = $src =~ /^(sub \Q$name\E \{.*?^\}\n)/ms or die "cannot extract sub $name";
         $body .= $sub;
     }
     my $code = "package $PLUGIN;\nuse strict;\nuse warnings;\nuse PVE::INotify;\nuse PVE::Storage::Custom::ResticPlugin::Restic;\n"
         . "BEGIN { *RS:: = \\*PVE::Storage::Custom::ResticPlugin::Restic:: }\n"
         . "use Time::HiRes qw(clock_gettime CLOCK_MONOTONIC);\n"
+        . "use Digest::SHA qw(sha256_hex);\nuse Fcntl qw(:flock);\nmy %job;\n"
         . "sub cluster_lock_storage { return \$_[4]->(); }\n"
         . "sub PVE::Storage::prune_mark_backup_group { my (\$entries) = \@_; \$entries->[-1]{mark} //= 'keep'; \$entries->[0]{mark} //= 'remove'; return; }\n"
         . "$body\n1;\n";
@@ -313,77 +325,193 @@ sub reset_fixture_labels {
 }
 
 
-# Real retention run over the fake repository; returns ($list, \@commands, $log).
-sub retention_run {
-    my ($scfg, %o) = @_;
+# A fake repository behind the real retention, queueing and prune code. Calls its body with the list of
+# restic commands and the log; %o makes removals or the prune misbehave.
+sub with_repository {
+    my ($o, $body) = @_;
     my (@commands, @log);
+    reset_fixture() if !$o->{keep_state};
+    base_defaults();
     no warnings 'redefine';
-    local *PVE::Storage::Custom::ResticPlugin::Restic::clear_stale_locks = sub { 0 };
     local *PVE::Storage::Custom::ResticPlugin::Restic::run = sub {
         my (undef, undef, $args, %opts) = @_;
         push @commands, $args->[0];
         if ($args->[0] eq 'prune') {
-            die "$o{prune_dies}\n" if $o{prune_dies};
-            $opts{errfunc}->($o{prune_stderr}) if $o{prune_stderr};
-        } elsif (!$o{refuse}) {
-            delete $PRESENT{$_} for @{ $args }[ 1 .. $#$args ];
+            die "$o->{prune_dies}\n" if $o->{prune_dies};
+            $opts{errfunc}->($o->{prune_stderr}) if $o->{prune_stderr};
+        } elsif (!$o->{refuse}) {
+            delete $PRESENT{$_} for @{$args}[1 .. $#$args];
         }
         return (0, '', '');
     };
-    my $list = $PLUGIN->prune_backups({ namespace => 'h1', %$scfg }, 's', { 'keep-last' => 1 }, undef, undef, 0,
-        sub { push @log, "$_[0]: $_[1]" });
-    return ($list, \@commands, join("\n", @log));
-}
-
-case 'prune-follows-a-verified-retention-run' => sub {
-    reset_fixture();
-    base_defaults();
-    my (undef, $commands) = retention_run({});
-    is($commands->[-1], 'prune', 'prune runs last');
-};
-
-case 'no-prune-after-an-unverified-removal' => sub {
-    reset_fixture();
-    base_defaults();
-    my (undef, $commands, $log) = retention_run({}, refuse => 1);
-    ok(!(grep { $_ eq 'prune' } @$commands), 'no prune');
-    like($log, qr/warn: retention could not remove 1 backup/, 'visible warning');
-};
-
-case 'unreadable-listing-warns-and-neither-deletes-nor-prunes' => sub {
-    reset_fixture();
-    base_defaults();
-    no warnings 'redefine';
-    local *PVE::Storage::Custom::ResticPlugin::Restic::recovery_points = sub {
-        my (undef, undef, %opts) = @_;
-        ok($opts{complete}, 'retention demands a complete listing');
-        die "incomplete restic snapshot listing\n";
+    local *PVE::Storage::Custom::ResticPlugin::Restic::list_snapshots = do {
+        my $inner = \&PVE::Storage::Custom::ResticPlugin::Restic::list_snapshots;
+        sub {
+            return $inner->(@_) if defined($_[2]);
+            die "incomplete restic snapshot listing\n" if $o->{incomplete};
+            return [];
+        };
     };
-    my ($list, $commands, $log) = retention_run({});
-    is_deeply([$list, $commands], [[], []], 'nothing happens and the backup task does not die');
-    like($log, qr/warn: retention failed, nothing was pruned/, 'visible warning');
+    $body->(\@commands, sub { push @log, "$_[0]: $_[1]" }, \@log);
+}
+sub retain {
+    my ($log, %scfg) = @_;
+    return $PLUGIN->prune_backups({ namespace => 'h1', %scfg }, 's', { 'keep-last' => 1 }, undef, undef, 0, $log);
+}
+sub prunes { return scalar grep { $_ eq 'prune' } @{ $_[0] } }
+
+case 'a-job-prunes-once-after-all-guests' => sub {
+    with_repository({}, sub {
+        my ($commands, $log) = @_;
+        $PLUGIN->begin_job('s');
+        for my $guest (1 .. 3) {
+            %PRESENT = map { $_ => 1 } map { ($_->{commit}{id}, map { $_->{id} } values %{ $_->{components} }) } @POINTS;
+            retain($log);
+        }
+        is(prunes($commands), 0, 'no prune during the guests');
+        ok(pending(), 'the prune is queued');
+        $PLUGIN->end_job({}, 's', 1, $log);
+        is(prunes($commands), 1, 'exactly one prune');
+        is($commands->[-1], 'prune', 'at the end');
+        ok(!pending(), 'marker cleared');
+        $PLUGIN->end_job({}, 's', 1, $log);
+        is(prunes($commands), 1, 'a second job_cleanup does nothing');
+    });
 };
 
-case 'failed-prune-is-a-warning' => sub {
-    for my $how ([prune_dies => 'repository is already locked'], [prune_stderr => 'unable to remove <data/ab> from the repository']) {
-        reset_fixture();
-        base_defaults();
-        my ($list, undef, $log) = retention_run({}, @$how);
-        is($list->[0]{mark}, 'remove', 'the removal still counts');
-        like($log, qr/warn: prune failed, repository space was not/, "$how->[0] is reported");
+case 'no-removal-means-no-prune' => sub {
+    with_repository({}, sub {
+        my ($commands, $log) = @_;
+        no warnings 'redefine';
+        local *PVE::Storage::prune_mark_backup_group = sub { $_->{mark} = 'keep' for @{ $_[0] } };
+        $PLUGIN->begin_job('s');
+        retain($log);
+        $PLUGIN->end_job({}, 's', 1, $log);
+        retain($log);
+        is_deeply($commands, [], 'nothing removed, nothing queued, no prune in or outside a job');
+    });
+};
+
+case 'a-maintenance-run-outside-a-job-prunes-when-it-ends' => sub {
+    with_repository({}, sub {
+        my ($commands, $log) = @_;
+        retain($log);
+        is(prunes($commands), 1, 'one prune');
+        ok(!pending(), 'nothing left pending');
+    });
+};
+
+case 'a-manual-removal-is-queued-for-the-next-job' => sub {
+    with_repository({}, sub {
+        my ($commands, $log) = @_;
+        $PLUGIN->forget_point({}, 's', $POINTS[0]{volname}, $log);
+        is(prunes($commands), 0, 'no immediate prune');
+        $PLUGIN->begin_job('s');
+        $PLUGIN->end_job({}, 's', 1, $log);
+        is(prunes($commands), 1, 'run by the job');
+    });
+};
+
+case 'failed-or-skipped-prune-stays-pending-and-is-retried' => sub {
+    for my $how ([prune_dies => 'repository is already locked'], [incomplete => 1],
+        [prune_stderr => 'unable to remove <data/ab> from the repository']) {
+        with_repository({ @$how }, sub {
+            my ($commands, $log, $text) = @_;
+            $PLUGIN->begin_job('s');
+            retain($log);
+            $PLUGIN->end_job({}, 's', 1, $log);
+            ok(pending(), "$how->[0]: still pending");
+            like("@$text", qr/warn: prune failed.*stays pending/, 'warned, without dying');
+            is(prunes($commands), 0, 'an unreadable repository is never pruned') if $how->[0] eq 'incomplete';
+        });
+        with_repository({ keep_state => 1 }, sub {
+            my ($commands, $log) = @_;
+            $PLUGIN->begin_job('s');
+            $PLUGIN->end_job({}, 's', 1, $log);
+            is(prunes($commands), 1, 'the next job retries without any new removal');
+            ok(!pending(), 'and clears it');
+        });
     }
 };
 
-case 'append-only-is-never-pruned' => sub {
-    reset_fixture();
-    base_defaults();
-    my (undef, $commands, $log) = retention_run({ 'restic-append-only' => 1 });
-    is_deeply($commands, [], 'no write at all');
-    like($log, qr/warn: append-only storage: expired backups were kept/, 'visible warning');
+case 'unverified-retention-blocks-the-job-prune' => sub {
+    with_repository({}, sub {
+        my ($commands, $log) = @_;
+        $PLUGIN->begin_job('s');
+        retain($log);
+        no warnings 'redefine';
+        local *PVE::Storage::Custom::ResticPlugin::Restic::recovery_points = sub { die "incomplete listing\n" };
+        retain($log);
+        $PLUGIN->end_job({}, 's', 1, $log);
+        is(prunes($commands), 0, 'one uncertain guest is enough to wait');
+        ok(pending(), 'the earlier removal stays queued');
+    });
+    with_repository({ refuse => 1 }, sub {
+        my ($commands, $log) = @_;
+        retain($log);
+        is(prunes($commands), 0, 'no prune after an unverified removal');
+        ok(!pending(), 'and none queued');
+    });
 };
 
-case 'cancellation-is-not-downgraded' => sub {
-    reset_fixture();
-    base_defaults();
-    ok(!eval { retention_run({}, prune_dies => 'restic prune failed (interrupted): x'); 1 }, 'the task still fails');
+case 'a-cancelled-or-fruitless-job-leaves-the-prune-pending' => sub {
+    with_repository({}, sub {
+        my ($commands, $log) = @_;
+        $PLUGIN->begin_job('s');
+        retain($log);
+        $PLUGIN->end_job({}, 's', 0, $log);
+        is(prunes($commands), 0, 'no prune');
+        ok(pending(), 'still pending');
+    });
+};
+
+case 'another-local-task-pruning-is-not-doubled' => sub {
+    require Fcntl;
+    with_repository({}, sub {
+        my ($commands, $log) = @_;
+        $PLUGIN->begin_job('s');
+        retain($log);
+        open(my $lock, '>>', "$STATE/prune-pending/" . ('e' x 64) . '.lock') or die $!;
+        flock($lock, Fcntl::LOCK_EX()) or die $!;
+        $PLUGIN->end_job({}, 's', 1, $log);
+        is(prunes($commands), 0, 'skipped');
+        ok(pending(), 'left for the holder, or the next job');
+    });
+};
+
+case 'a-removal-made-during-a-prune-stays-queued' => sub {
+    with_repository({}, sub {
+        my ($commands, $log) = @_;
+        $PLUGIN->begin_job('s');
+        retain($log);
+        no warnings 'redefine';
+        local *PVE::Storage::Custom::ResticPlugin::prune_now = sub {
+            open(my $fh, '>', "$STATE/prune-pending/" . ('e' x 64)) or die $!;
+            print $fh "newer\n";
+        };
+        $PLUGIN->end_job({}, 's', 1, $log);
+        ok(pending(), 'the newer token survives');
+    });
+};
+
+case 'append-only-is-never-pruned' => sub {
+    with_repository({}, sub {
+        my ($commands, $log, $text) = @_;
+        PVE::Storage::Custom::ResticPlugin::write_prune_marker("$STATE/prune-pending/" . ('e' x 64));
+        $PLUGIN->begin_job('s');
+        retain($log, 'restic-append-only' => 1);
+        $PLUGIN->end_job({ 'restic-append-only' => 1 }, 's', 1, $log);
+        is_deeply($commands, [], 'no write at all, even with a marker left over');
+        like("@$text", qr/warn: append-only storage: expired backups were kept/, 'visible warning');
+    });
+};
+
+case 'cancellation-during-the-prune-fails-the-job' => sub {
+    with_repository({ prune_dies => 'restic prune failed (interrupted): x' }, sub {
+        my ($commands, $log) = @_;
+        $PLUGIN->begin_job('s');
+        retain($log);
+        ok(!eval { $PLUGIN->end_job({}, 's', 1, $log); 1 }, 'not downgraded to a warning');
+        ok(pending(), 'still pending');
+    });
 };

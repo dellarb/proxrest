@@ -22,7 +22,7 @@ use PVE::Storage::Custom::ResticPlugin::Restic;
 
 BEGIN { *RS:: = \*PVE::Storage::Custom::ResticPlugin::Restic:: }
 
-our $VERSION_STRING = '0.1.0~beta20';
+our $VERSION_STRING = '0.1.0~beta21';
 my $RUNDIR = '/run/proxrest';
 my $ID_MARKER = 'proxrest-guest-id';
 
@@ -179,18 +179,23 @@ sub job_init {
     # a dead exclusive lock of our own would otherwise hold up every backup of this job
     $self->release_stale_locks();
     $self->{job_ready} = 1;
+    $self->{storage_plugin}->begin_job($self->{storeid});
     return;
 }
 
-# Once per backup job, after every guest and its retention. PVE would mark the whole job failed if
-# this died, so only a cancellation may. Skipped when the job never reached the repository or was
-# cancelled.
+# Once per backup job, after every guest and its retention, and before a job-end hook script. PVE
+# marks the whole job failed if this dies, so only a cancellation may; PVE then calls it again.
 sub job_cleanup {
     my ($self) = @_;
-    return if !$self->{job_ready} || $self->{interrupted};
+    return if !delete $self->{job_ready};
+    my $log = sub { $self->log(@_) };
+    # the prune all removals of this job have been waiting for
+    $self->{storage_plugin}->end_job($self->{scfg}, $self->{storeid},
+        $self->{backed_up} && !$self->{interrupted}, $log);
+    return if $self->{interrupted};    # cancelling must not be followed by a repository scan
     eval {
         PVE::Storage::Custom::ResticPlugin::Damage::report($self->{scfg}, $self->{storeid},
-            PVE::INotify::nodename(), sub { $self->log(@_) });
+            PVE::INotify::nodename(), $log);
     };
     if (my $err = $@) {
         die $err if RS::interrupted($err);
@@ -758,7 +763,7 @@ sub backup_cleanup {
     my ($self, $vmid, $vmtype, $success, $info) = @_;
     my $b = $self->{backup};
     my $res = {};
-    # cancelling must not be followed by a repository scan in job_cleanup
+    # a cancelled job neither prunes nor scans in job_cleanup
     $self->{interrupted} = 1 if !$success && RS::interrupted($info->{error});
 
     if (my $pid = delete $self->{ct_worker}) {
@@ -787,6 +792,7 @@ sub backup_cleanup {
             if !$b || !$b->{committed};
         RS::recheck_local_session($b->{session}, "while finishing the backup");
         $res->{stats} = { 'archive-size' => $b->{total} // 0 };
+        $self->{backed_up} = 1;
     } elsif ($b) {
         if (!$b->{commit_published}) {
             # the commit may have landed while its command was interrupted: ask the repository

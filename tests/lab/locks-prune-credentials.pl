@@ -158,9 +158,9 @@ sub later { my ($sec, $code) = @_; my $pid = fork() // die; if (!$pid) { sleep $
 # ---------- a recovery point through the provider's real upload and commit path ----------
 my $n = 0;
 sub make_point {
-    my ($st, $ns, $guest) = @_;
+    my ($st, $ns, $guest, $job) = @_;    # $job: the provider of a running backup job
     my ($scfg, $id) = @$st;
-    my $provider = PVE::Storage::Custom::ResticPlugin::Provider->new($P, $scfg, $id, sub { });
+    my $provider = $job // PVE::Storage::Custom::ResticPlugin::Provider->new($P, $scfg, $id, sub { });
     my $start = 1_700_000_000 + ++$n * 100;
     $provider->{backup} = { uuid => $RS->can('new_uuid')->(), vmid => 100, type => 'qemu', start => $start,
         ns => $ns, node => 'n1', guest => $guest, guest_source => 'smbios1-uuid', extra_tags => [],
@@ -173,7 +173,9 @@ sub make_point {
         { extra => { device => 'drive-scsi0' } });
     $provider->backup_config_components("name: g\n#qmdump#map:scsi0:drive-scsi0:local:raw:\n");
     $provider->commit();
-    return $provider->{backup}->{uuid};
+    my $uuid = $provider->{backup}->{uuid};
+    $provider->backup_cleanup(100, 'qemu', 1, {}) if $job;
+    return $uuid;
 }
 sub points { my ($p) = $RS->can('recovery_points')->(@{ $_[0] }); return [sort map { $_->{uuid} } @$p] }
 sub repo_bytes { my ($dir) = @_; my $sum = 0; require File::Find;
@@ -297,7 +299,10 @@ case 'append-only-server-without-the-flag' => sub {
     my ($id) = rs($rest, 'snapshots', '--no-lock', '--json', '--path', "$T/junk") =~ /"id":"([0-9a-f]{64})"/;
     unlink("$T/rest/r/snapshots/$id") or die "fixture: $!";
     my @log;
-    $P->prune_after_retention(@$rest, sub { push @log, "@_" });
+    $P->begin_job($rest->[1]);    # a job keeps prune_now apart from the queue
+    ok(!eval { $P->prune_now(@$rest, sub { }); 1 }, 'a refused prune is an error although restic may exit 0');
+    push @log, "warn prune failed $@" if $@;
+    $P->end_job(@$rest, 0, sub { });
     like(join("\n", @log), qr/warn prune failed/, 'a refused prune is reported although restic may exit 0')
         or note_t(join("\n", @log));
 };
@@ -311,6 +316,58 @@ case 'unreadable-repository-data-fails-prune-not-the-backup' => sub {
     my ($list, $log) = retain($local, 1);
     like($log, qr/warn: prune failed/, 'reported as a warning');
     ok((grep { ($_->{mark} // '') eq 'remove' } @$list), 'the verified removal is still reported');
+};
+
+# ---------- the job lifecycle, as vzdump drives the provider ----------
+sub run_job {
+    my ($st, $guests, %o) = @_;
+    my @log;
+    my $log = sub { push @log, "$_[0]: $_[1]" };
+    my $job = PVE::Storage::Custom::ResticPlugin::Provider->new($P, @$st, $log);
+    $job->job_init(time());
+    for my $guest (@$guests) {
+        make_point($st, 'job', $guest, $job);
+        $P->prune_backups({ %{ $st->[0] }, namespace => 'job' }, $st->[1], { 'keep-last' => 1 }, 100, 'qemu', 0, $log);
+    }
+    my $during = grep { /pruning unreferenced/ } @log;
+    $o{before_cleanup}->() if $o{before_cleanup};
+    $job->job_cleanup();
+    return ($during, scalar(grep { /pruning unreferenced/ } @log), join("\n", @log));
+}
+sub pending { return scalar grep { !/\.lock$/ } glob("$T/state/prune-pending/*") }
+
+case 'one-prune-for-a-multi-guest-job' => sub {
+    unlink glob("$T/state/prune-pending/*");
+    mkdir "$T/repo2";
+    my $st = storage('job', { 'restic-repo' => "$T/repo2", namespace => 'job' }, 'repo-pw-1');
+    my ($during, $total) = run_job($st, [qw(a b c)]);
+    is($total, 0, 'first backups expire nothing, so no prune');
+    my $before = repo_bytes("$T/repo2");
+    ($during, $total) = run_job($st, [qw(a b c)]);
+    is($during, 0, 'no prune while guests run');
+    is($total, 1, 'one prune at job end for three removals');
+    cmp_ok(repo_bytes("$T/repo2"), '<', $before * 1.2, 'the replaced data was reclaimed');
+    ok(!pending(), 'nothing left queued');
+
+    # another node holds the repository when the job ends
+    my $h;
+    local $PVE::Storage::Custom::ResticPlugin::Restic::LOCK_WAIT = 20;
+    ($during, $total, my $log) = run_job($st, [qw(a)], before_cleanup => sub {
+        $h = holder($st, 'pve2');
+        $PVE::Storage::Custom::ResticPlugin::Restic::LOCK_WAIT = 3;
+    });
+    like($log, qr/warn: prune failed.*stays pending.*failed to lock repository/s, 'bounded wait, then a warning');
+    ok(pending(), 'still queued');
+    is(scalar(locks($st)), 1, "the other node's lock is untouched");
+    finish($h);
+    $PVE::Storage::Custom::ResticPlugin::Restic::LOCK_WAIT = 20;
+    my $job = PVE::Storage::Custom::ResticPlugin::Provider->new($P, @$st, sub { });
+    $job->job_init(time());
+    make_point($st, 'job', 'd', $job);
+    $job->job_cleanup();
+    ok(!pending(), 'the next job ran the queued prune');
+    rs($st, 'check', '--read-data');
+    pass('restic check --read-data is clean');
 };
 
 case 'saved-password-change' => sub {
