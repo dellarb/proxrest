@@ -265,7 +265,7 @@ assert_grep "^$JOB " "$ART/jobs-report.log" \
   || { record "$NAME" FAIL "the job audit does not name $JOB: $(tail -5 "$ART/jobs-report.log")"; exit 1; }
 proxrest fleecing jobs --fix > "$ART/jobs-fix.log" 2>&1 \
   || { record "$NAME" FAIL "the job repair failed: $(tail -2 "$ART/jobs-fix.log")"; exit 1; }
-assert_grep "Cleared the fleecing override on 1 backup job(s): $JOB" "$ART/jobs-fix.log" \
+assert_grep "Cleared the fleecing override on 1 backup job\(s\): $JOB" "$ART/jobs-fix.log" \
   || { record "$NAME" FAIL "the repair did not report clearing $JOB: $(tail -5 "$ART/jobs-fix.log")"; exit 1; }
 if awk -v id="$JOB" '/^vzdump:/{j = ($2 == id)} j && /^[[:space:]]*fleecing[[:space:]]/{found = 1} END {exit !found}' "$JOBS_CFG"; then
   record "$NAME" FAIL "the repair left $JOB's fleecing override in place"; exit 1
