@@ -54,7 +54,8 @@ sub plugin_fns {
     my ($src) = @_;
     my $body = '';
     for my $name (qw(with_backup_lock forget_point forget_unprotected_point prune_backups free_image
-        cleanup_orphans)) {
+        cleanup_orphans apply_retention task_warning
+        prune_after_retention)) {
         my ($sub) = $src =~ /^(sub \Q$name\E \{.*?^\}\n)/ms or die "cannot extract sub $name";
         $body .= $sub;
     }
@@ -275,12 +276,13 @@ case 'retention-rechecks-protection-under-backup-lock' => sub {
     my $list = $PLUGIN->prune_backups({ namespace => 'h1' }, 's', { 'keep-last' => 1 }, undef, undef, 0, sub { });
     is($locked, 1, 'retention rechecks even when the initial catalogue could be read');
     is($list->[0]{mark}, 'keep', 'an unreadable current state keeps the backup');
-    is(scalar(@FORGET_CALLS), 0, 'no delete was attempted');
+    is(scalar(grep { $_->[0] eq 'forget' } @FORGET_CALLS), 0, 'no delete was attempted');
 };
 
 
 sub base_defaults {
     no warnings 'redefine';
+    *PVE::Storage::Custom::ResticPlugin::Restic::clear_stale_locks = sub { 0 };
     *PVE::Storage::Custom::ResticPlugin::Restic::recovery_points = sub {
         my (undef, undef, %opts) = @_;
         return [[], []] if defined($opts{uuid});
@@ -310,3 +312,78 @@ sub reset_fixture_labels {
     ($LIST_ERROR, $FORGET_ERROR) = (undef, undef);
 }
 
+
+# Real retention run over the fake repository; returns ($list, \@commands, $log).
+sub retention_run {
+    my ($scfg, %o) = @_;
+    my (@commands, @log);
+    no warnings 'redefine';
+    local *PVE::Storage::Custom::ResticPlugin::Restic::clear_stale_locks = sub { 0 };
+    local *PVE::Storage::Custom::ResticPlugin::Restic::run = sub {
+        my (undef, undef, $args, %opts) = @_;
+        push @commands, $args->[0];
+        if ($args->[0] eq 'prune') {
+            die "$o{prune_dies}\n" if $o{prune_dies};
+            $opts{errfunc}->($o{prune_stderr}) if $o{prune_stderr};
+        } elsif (!$o{refuse}) {
+            delete $PRESENT{$_} for @{ $args }[ 1 .. $#$args ];
+        }
+        return (0, '', '');
+    };
+    my $list = $PLUGIN->prune_backups({ namespace => 'h1', %$scfg }, 's', { 'keep-last' => 1 }, undef, undef, 0,
+        sub { push @log, "$_[0]: $_[1]" });
+    return ($list, \@commands, join("\n", @log));
+}
+
+case 'prune-follows-a-verified-retention-run' => sub {
+    reset_fixture();
+    base_defaults();
+    my (undef, $commands) = retention_run({});
+    is($commands->[-1], 'prune', 'prune runs last');
+};
+
+case 'no-prune-after-an-unverified-removal' => sub {
+    reset_fixture();
+    base_defaults();
+    my (undef, $commands, $log) = retention_run({}, refuse => 1);
+    ok(!(grep { $_ eq 'prune' } @$commands), 'no prune');
+    like($log, qr/warn: retention could not remove 1 backup/, 'visible warning');
+};
+
+case 'unreadable-listing-warns-and-neither-deletes-nor-prunes' => sub {
+    reset_fixture();
+    base_defaults();
+    no warnings 'redefine';
+    local *PVE::Storage::Custom::ResticPlugin::Restic::recovery_points = sub {
+        my (undef, undef, %opts) = @_;
+        ok($opts{complete}, 'retention demands a complete listing');
+        die "incomplete restic snapshot listing\n";
+    };
+    my ($list, $commands, $log) = retention_run({});
+    is_deeply([$list, $commands], [[], []], 'nothing happens and the backup task does not die');
+    like($log, qr/warn: retention failed, nothing was pruned/, 'visible warning');
+};
+
+case 'failed-prune-is-a-warning' => sub {
+    for my $how ([prune_dies => 'repository is already locked'], [prune_stderr => 'unable to remove <data/ab> from the repository']) {
+        reset_fixture();
+        base_defaults();
+        my ($list, undef, $log) = retention_run({}, @$how);
+        is($list->[0]{mark}, 'remove', 'the removal still counts');
+        like($log, qr/warn: prune failed, repository space was not/, "$how->[0] is reported");
+    }
+};
+
+case 'append-only-is-never-pruned' => sub {
+    reset_fixture();
+    base_defaults();
+    my (undef, $commands, $log) = retention_run({ 'restic-append-only' => 1 });
+    is_deeply($commands, [], 'no write at all');
+    like($log, qr/warn: append-only storage: expired backups were kept/, 'visible warning');
+};
+
+case 'cancellation-is-not-downgraded' => sub {
+    reset_fixture();
+    base_defaults();
+    ok(!eval { retention_run({}, prune_dies => 'restic prune failed (interrupted): x'); 1 }, 'the task still fails');
+};

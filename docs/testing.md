@@ -144,7 +144,8 @@ archive outside this repository, and this section only states what each piece of
 
 | Layer | Harness | Functional areas exercised |
 |---|---|---|
-| Offline unit suite | `tests/unit/` — 11 files, 130 cases, 621 assertions | Manifest and catalogue validation, retention and deletion outcomes, lock classification, TLS pin lifecycle, validation cache, safety and path guards, storage plugin schema, installer parsing including the post-install check on the storage registry, release tooling |
+| Offline unit suite | `tests/unit/` — 12 files, 157 cases, 726 assertions | Manifest and catalogue validation, retention and deletion outcomes, lock classification, TLS pin lifecycle, validation cache, safety and path guards, storage plugin schema, installer parsing including the post-install check on the storage registry, release tooling |
+| Real-restic fixtures | `tests/lab/locks-prune-credentials.pl` | Lock waiting, stale-lock ownership, prune after retention, prune failure reporting, saved-password checks, against restic 0.18 and an append-only REST server without a PVE host |
 | Integration suite | `tests/integration/` — 37 scripts | Guest round trips, failure injection, mount loss, cancellation, stale locks, retention, restore variants, firmware, hostile input, TLS, secrets, interruption gaps, packaging lifecycle, recovery drills, benchmarks |
 | Native web UI | `tests/gui/` — 4 helpers | Storage wizard (initialise, attach, error paths), VM and container restore from the **Restore** button, inventory grid and timing |
 | Harness self-tests | `tests/selftest-runner.sh`, `tests/selftest-assertions.sh` | That a failing fixture fails, that a missing record is an error, and that a crashed case cannot be reported as ok |
@@ -188,8 +189,8 @@ How dedupe and timings are measured and stated is defined in
 
 These are scope limits, stated so they are not mistaken for guarantees:
 
-- **One node.** Cross-host maintenance, two writers sharing a repository, clock skew and remote-lock staleness are not
-  exercised. The exclusive-access contract in [recovery](recovery.md) applies instead.
+- **One node.** Two real nodes sharing a repository, cross-host maintenance and clock skew are not exercised. Lock
+  contention and foreign locks are simulated on one machine by `tests/lab/`.
 - **PVE 9.3.1 only.** Proxmox VE 8.x and Debian 12 are not supported by the package.
 - **Privileged containers.** Backup is refused and native restore is blocked upstream, so privileged containers are
   out of scope.

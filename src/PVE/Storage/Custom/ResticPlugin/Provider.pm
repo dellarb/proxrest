@@ -21,7 +21,7 @@ use PVE::Storage::Custom::ResticPlugin::Restic;
 
 BEGIN { *RS:: = \*PVE::Storage::Custom::ResticPlugin::Restic:: }
 
-our $VERSION_STRING = '0.1.0~beta18';
+our $VERSION_STRING = '0.1.0~beta19';
 my $RUNDIR = '/run/proxrest';
 my $ID_MARKER = 'proxrest-guest-id';
 
@@ -175,6 +175,8 @@ sub job_init {
     die "restic repository: wrong password\n" if $state eq 'wrong-password';
     die "restic repository unavailable: " . ($detail // $state) . "\n" if $state ne 'ok';
     $self->log('info', "repository " . RS::repo_display($self->{scfg}) . " reachable");
+    # a dead exclusive lock of our own would otherwise hold up every backup of this job
+    $self->release_stale_locks();
     return;
 }
 
@@ -871,7 +873,8 @@ sub start_mount {
             open(STDOUT, '>', "$priv/mount.log");
             open(STDERR, '>&', \*STDOUT);
             $ENV{PATH} = '/usr/sbin:/usr/bin:/sbin:/bin';
-            exec(map { RS::untaint($_) } ($RS::RESTIC, 'mount', '--allow-other', '--tag', "$RS::APP_TAG,backup:$p->{uuid}", $mnt))
+            exec(map { RS::untaint($_) } RS::lock_owner_command($RS::RESTIC, 'mount', '--allow-other',
+                    '--retry-lock', '100s', '--tag', "$RS::APP_TAG,backup:$p->{uuid}", $mnt))
                 or die "exec failed: $!\n";
         };
         POSIX::_exit(255);

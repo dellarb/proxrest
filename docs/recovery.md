@@ -20,18 +20,35 @@ Local storage added before automatic protection keeps its explicit **Is Mountpoi
 - `proxrest status <storage>` authenticates to the repository and reports `ok`, `absent`, `wrong-password`, `locked`, or `unavailable`.
 - `proxrest check <storage>` checks the whole repository. Add `--read-data-subset=N%` to verify a sample of the stored data. Use a restore drill to verify that a guest boots.
 - `proxrest list <storage> [--json] [--cached]` lists recovery points and reports rejected or incomplete groups. Use `--cached` to browse the same way as the **Backups** view.
-- `proxrest unlock <storage>` removes stale locks only. Automatic cleanup during a backup covers only a local, non-append-only repository whose locks are all known stale; ProxRest never clears locks on `rest:` (network) or append-only repositories, and never when the storage has **Shared storage** set. Leftover locks are reported and left for you: run `proxrest unlock <storage>` once you have confirmed no backup is running.
+- `proxrest unlock <storage>` removes this node's dead locks, then runs `restic unlock`, which also removes **any** host's lock older than 30 minutes. Run it only after confirming no client is using the repository.
 
 Run maintenance commands as root on a node with the storage configured.
 
+Saving a changed password in the storage editor checks it against the repository. A password that is definitely wrong is refused and the previous settings stay. If the repository cannot be reached, the change is saved unverified and only the system log says so.
+
+## Repository locks
+
+A backup that finds the repository locked by another client waits up to 5 minutes, then fails and names the holder. **Remove** and notes or protection edits have a 50-second limit, so they wait for less.
+
+Restic leaves its lock behind when it is killed. ProxRest removes such a lock automatically only when it can prove this node took it and the process is gone, including after a reboot. This also applies to REST, append-only and shared storage. Any other lock is left in place and the task log says so: another host's, one from ProxRest beta18 or earlier, one from a manual `restic` command, or one whose process ID is in use again. Once you have confirmed that nothing is using the repository, run `proxrest unlock <storage>`. It removes a fresh lock only if it was taken under this node's plain hostname and its process is gone; other unproven locks must be at least 30 minutes old.
+
 ## Retention and deletion
 
-Retention and **Remove** delete recovery points but do not free repository space. Run `proxrest prune <storage> --apply --yes` in a maintenance window to reclaim it, and watch free space: ProxRest does not schedule this.
+Each retention run that removes everything it selected then runs `restic prune`, which frees the space of any snapshot no longer in the repository. It never removes data that a remaining snapshot of any client or namespace uses. There is no separate prune schedule, and **Remove** by itself frees no space until the next prune.
+
+Retention runs inside the backup task, so a problem there does not fail a finished backup. The task ends with a warning instead:
+
+- A snapshot could not be read: nothing is removed or pruned.
+- A backup could not be removed, for example because another client holds the repository: no prune.
+- Prune failed: the removals stand and the space is reclaimed by a later successful prune.
+- Append-only storage: nothing is removed or pruned.
+
+Prune locks the whole repository while it runs. Backups from other nodes wait up to 5 minutes for it, so stagger schedules if your prunes take longer.
 
 | Operation | When it deletes | Scope |
 |---|---|---|
 | **Remove** in **Backups** or `proxrest forget <volid>` | Immediately on execution | One recovery point |
-| Native retention | When the policy runs. Use the PVE prune dry run first. | Recovery points for the guest, according to the keep policy |
+| Native retention | When the policy runs. Use the PVE prune dry run first. | Recovery points for the guest, according to the keep policy, then unused data repository-wide |
 | `proxrest cleanup <storage> [--min-age-hours N]` | Preview by default. Use `--apply --yes` to delete. | Uncommitted groups whose snapshots all meet the age threshold. Default 24 hours, minimum 1. |
 | `proxrest prune <storage>` | Preview by default. Use `--apply --yes` to prune. | The whole repository, including unrelated snapshots and namespaces |
 
@@ -41,9 +58,9 @@ Append-only storage disables deletion and destructive maintenance through the pl
 
 Every writer with the repository password can read all guest data and publish recovery points that look genuine. Use separate repositories and passwords for hosts or tenants that need isolation. Treat restored guest configuration from shared repositories as trusted only when you trust every writer.
 
-Use an exclusive access window for orphan cleanup, repository-wide prune, and external destructive maintenance. A Restic lock covers one command, and a guest backup spans several. An empty lock list and old orphans can coexist with an active backup.
+Use an exclusive access window for orphan cleanup and external destructive maintenance. A Restic lock covers one command, and a guest backup spans several. An empty lock list and old orphans can coexist with an active backup.
 
-Set **Shared storage** on every storage whose repository another Proxmox node or cluster can reach. It does not change what ProxRest stores; it withdraws automatic stale-lock cleanup, because a lock the plugin cannot see may belong to a node that is still backing up. Leave it empty when this node is the only writer.
+Nodes may back up to one repository with retention enabled. Lock handling does not depend on the **Shared storage** setting.
 
 1. Pause all backup schedules and manual writers. Finish or cancel active jobs and let restores finish.
 2. Restrict repository access to the maintenance operator for the entire operation.

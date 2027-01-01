@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.0~beta19
+
+- A backup waits up to 5 minutes for another client's repository lock instead of failing at once. **Remove** and
+  metadata edits wait within their existing 50-second limit.
+- Retention problems no longer mark a finished backup as failed; the task ends with a warning.
+- Retention now runs `restic prune` after every run in which all selected removals were verified, so space is
+  reclaimed without a separate schedule. It skips this when a snapshot is unreadable or the storage is append-only.
+- Dead repository locks are removed automatically only when this node provably took them, now also on REST,
+  append-only and shared storage. ProxRest no longer runs `restic unlock` by itself. Locks left by beta18 or
+  earlier need `proxrest unlock <storage>`.
+- Saving a wrong repository password or REST credential is refused. An unreachable repository can still be saved.
+
 ## 0.1.0~beta18
 
 - The storage status now reports the Restic repository's stored bytes as used. A local repository counts the

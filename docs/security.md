@@ -31,8 +31,9 @@ It is not ransomware protection on its own. Do not assume a UI toggle creates on
 - ProxRest refuses destructive maintenance through the plugin, but it cannot vouch for what a different client with the
   same credentials does to the repository.
 
-Keep the privileged maintenance credentials off the backup clients. Retention and prune belong on a trusted
-maintenance machine, used deliberately.
+With a retention policy on a storage that may delete, the Proxmox node itself removes old recovery points and prunes
+the repository. If backup clients must not be able to delete, use an append-only server and run retention and prune
+from a trusted maintenance machine.
 
 ## Credentials
 

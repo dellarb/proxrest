@@ -2,8 +2,8 @@
 # Repository locks after interrupted backups (disposable loopback repository).
 #   A  graceful interrupt: vzdump's process group gets SIGTERM while restic holds the lock;
 #      restic must release it itself and nothing may be left behind.
-#   B  killed restic (SIGKILL): the lock it leaves is stale; the plugin must report it and remove
-#      it with `restic unlock`, and say so in the task log.
+#   B  killed restic (SIGKILL): the lock it leaves is stale; the plugin must prove it took it, delete
+#      that lock and say so in the task log.
 #   C  active lock: while a live restic holds the lock, `restic unlock` must leave it in place.
 # A test that never sees its lock holder is INCONCLUSIVE (recorded as FAIL), never a pass.
 . "$(dirname "$0")/lib.sh"
@@ -63,7 +63,7 @@ if wait_for_lock; then
   RP=$(backup_pid)
   kill -KILL "$RP" 2>/dev/null || true
   wait "$P" 2>/dev/null || true
-  if grep -q 'removed [0-9]* stale repository lock' "$RESULTS/$NAME.B.log" && [ "$(lock_count)" = 0 ]; then
+  if grep -q 'removed stale repository lock' "$RESULTS/$NAME.B.log" && [ "$(lock_count)" = 0 ]; then
     record "$NAME-B" PASS "stale lock reported and removed by the plugin"
   else
     record "$NAME-B" FAIL "stale lock not handled: locks=$(lock_count) $("${RS[@]}" list locks 2>/dev/null | head -1); log: $(grep -i 'lock' "$RESULTS/$NAME.B.log" | tail -3 | tr '\n' ' ')"

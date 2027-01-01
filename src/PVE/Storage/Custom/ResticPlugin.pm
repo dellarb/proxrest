@@ -238,6 +238,8 @@ sub on_update_hook_full {
     # (never silently accepted) when the presented certificate does not match, which keeps the
     # previous pin. If this fails for a network reason, the edit still succeeds (an unreachable
     # server must not block an unrelated edit); activation re-verifies the pin (check_tls_trust).
+    my $pin = RS::pin_path($storeid);
+    my $old_pin = -f $pin ? PVE::Tools::file_get_contents($pin) : undef;
     my $refused;
     eval { apply_tls_trust($storeid, $effective, 1); 1 } or $refused = $@;
     if ($refused) {
@@ -248,6 +250,15 @@ sub on_update_hook_full {
             or die $refused;
         warn "proxrest: $storeid: " . ($refused =~ s/\s+\z//r)
             . " (saved; the certificate is re-verified on activation)\n";
+    }
+    if (exists($changed->{username}) || (grep { $_ eq 'username' } @{ $delete // [] }) || grep { length($secrets->{$_} // '') } qw(restic-password password)) {
+        if (!eval { RS::verify_credentials($effective, $storeid, $secrets); 1 }) {
+            my $error = $@;
+            # the refused edit must not leave new trust material behind either
+            if (defined($old_pin)) { PVE::Tools::file_set_contents($pin, $old_pin, 0600, 1) }
+            else { unlink $pin }
+            die $error;
+        }
     }
     RS::set_secret($storeid, 'restic-pw', $secrets->{'restic-password'})
         if exists($secrets->{'restic-password'});
@@ -400,6 +411,7 @@ sub forget_unprotected_point {
 
     my $attempt = eval { RS::run($scfg, $storeid, ['forget', $commit_id]); 1 };
     my $failure = $@;   # the listing below clears $@
+    die $failure if !$attempt && RS::interrupted($failure);
     my $left = $present->();
     if (!$left) {
         $logfunc->('err', "recovery point $uuid: the repository could not be read back after the"
@@ -416,6 +428,7 @@ sub forget_unprotected_point {
 
     if (@$left) {
         eval { RS::run($scfg, $storeid, ['forget', @$left]) };
+        die $@ if RS::interrupted($@);
         $logfunc->('warn', "component or metadata removal command failed: " . ($@ =~ s/\s+\z//r)) if $@;
     }
     $left = $present->();
@@ -428,11 +441,10 @@ sub forget_unprotected_point {
     if (@remaining) {
         $logfunc->('warn', "recovery point $uuid: commit removed, but " . scalar(@remaining)
             . " component or metadata snapshot(s) remain (orphaned, hidden): component cleanup was incomplete."
-            . " The point itself is gone; run 'restic prune' manually to reclaim space");
+            . " The point itself is gone");
         return 'partial';
     }
-    $logfunc->('info', "removed component and any metadata snapshots; run 'restic prune'"
-        . " manually to reclaim space");
+    $logfunc->('info', "removed component and any metadata snapshots; space is reclaimed by the next prune");
     return 'deleted';
 }
 
@@ -501,7 +513,7 @@ sub host_config_args {
     my ($class, $scfg, $inventory) = @_;
     my $ns = $scfg->{namespace} // PVE::INotify::nodename();
     my @paths = ((grep { -e $_ } @HOST_CONFIG_PATHS), $inventory);
-    return ('backup', '--tag', join(',', 'proxrest-host', 'type:host-config', "ns:$ns"),
+    return ('backup', '--host', PVE::INotify::nodename(), '--tag', join(',', 'proxrest-host', 'type:host-config', "ns:$ns"),
         (map { ('--exclude', $_) } @HOST_CONFIG_EXCLUDES), @paths);
 }
 
@@ -566,12 +578,83 @@ sub free_image {
 #           preserved, the outcome is uncertain, or the storage is append-only)
 # Components left behind by an incomplete deletion are not recovery points: they stay hidden and are
 # never counted.
+#
+# vzdump runs retention inside the guest's backup task, so dying here would report a good backup as
+# failed: a real run ends in a task warning instead (cancellation excepted). A fully verified run is
+# followed by a prune.
 sub prune_backups {
     my ($class, $scfg, $storeid, $keep, $vmid, $type, $dryrun, $logfunc) = @_;
     $logfunc //= sub { print "$_[1]\n" };
+    my @args = ($scfg, $storeid, $keep, $vmid, $type);
+    return ($class->apply_retention(@args, 1, $logfunc))[0] if $dryrun;
+
+    eval { RS::clear_stale_locks($scfg, $storeid, $logfunc) };
+    die $@ if RS::interrupted($@);
+    $logfunc->('warn', "lock check skipped: " . ($@ =~ s/\s+\z//r)) if $@;
+
+    my ($res, $failed);
+    if (!eval { ($res, $failed) = $class->apply_retention(@args, 0, $logfunc); 1 }) {
+        die $@ if RS::interrupted($@);
+        task_warning($logfunc, "retention failed, nothing was pruned (existing backups are unaffected): "
+            . ($@ =~ s/\s+\z//r));
+        return [];
+    }
+    if ($failed) {
+        task_warning($logfunc, "retention could not remove $failed backup(s) (see above);"
+            . " repository not pruned");
+    } elsif ($scfg->{'restic-append-only'}) {
+        if (grep { $_->{expired} } @$res) {
+            task_warning($logfunc, "append-only storage: expired backups were kept and nothing was pruned");
+        } else {
+            $logfunc->('info', "append-only storage: repository not pruned");
+        }
+    } else {
+        $class->prune_after_retention($scfg, $storeid, $logfunc);
+    }
+    delete $_->{expired} for @$res;
+    return $res;
+}
+
+# A warning that also marks the PVE task (TASK WARNINGS) where that is available.
+sub task_warning {
+    my ($logfunc, $message) = @_;
+    $logfunc->('warn', $message);
+    eval { require PVE::RESTEnvironment; PVE::RESTEnvironment::log_warn("proxrest: $message") };
+}
+
+# Repository-wide, but removes only data that no remaining snapshot (of any client) refers to; restic's
+# exclusive lock keeps it apart from running backups.
+sub prune_after_retention {
+    my ($class, $scfg, $storeid, $logfunc) = @_;
+    $logfunc->('info', "pruning unreferenced data from the repository");
+    my ($errors, @summary) = ('');
+    my $ok = eval {
+        RS::run($scfg, $storeid, ['prune'],
+            # copy each line first: $_[0] may alias a capture that the match below would clear
+            outfunc => sub { my $line = $_[0]; push @summary, $line if $line =~ /^(?:total prune|remaining):/ },
+            # restic carries on, and exits 0, when the backend refuses to delete a file
+            errfunc => sub { my $line = $_[0]; $errors ||= $line if $line =~ /(?:unable|failed) to (?:remove|delete)/i });
+        1;
+    };
+    my $error = $ok ? $errors : $@;
+    die $error if !$ok && RS::interrupted($error);
+    if (length($error)) {
+        task_warning($logfunc, "prune failed, repository space was not (fully) reclaimed; the backups are"
+            . " unaffected: " . ($error =~ s/\s+\z//r));
+        return;
+    }
+    $logfunc->('info', $_) for @summary;
+}
+
+# ($entries, $number_of_removals_that_did_not_fully_succeed)
+sub apply_retention {
+    my ($class, $scfg, $storeid, $keep, $vmid, $type, $dryrun, $logfunc) = @_;
+    my $failed = 0;
 
     my $ns = $scfg->{namespace} // PVE::INotify::nodename();
-    my ($points) = RS::recovery_points($scfg, $storeid, namespace => $ns, vmid => $vmid, type => $type);
+    # deleting (and then pruning) requires every snapshot to have been readable
+    my ($points) = RS::recovery_points($scfg, $storeid, namespace => $ns, vmid => $vmid, type => $type,
+        complete => !$dryrun);
 
     # A guest can retain its identity when restored to a different VMID.
     my %groups;
@@ -610,10 +693,12 @@ sub prune_backups {
                 } elsif ($scfg->{'restic-append-only'}) {
                     $logfunc->('warn', "append-only: not removing $e->{volid}");
                     $mark = 'keep';
+                    $e->{expired} = 1;
                 } else {
                     my (undef, $volname) = split(/:/, $e->{volid}, 2);
                     my $outcome = eval { $class->forget_point($scfg, $storeid, $volname, $logfunc) };
                     if (my $err = $@) {
+                        die $err if RS::interrupted($err);
                         $outcome = 'uncertain';
                         $logfunc->('err', "removing $e->{volid} failed: " . ($err =~ s/\s+\z//r));
                     }
@@ -623,6 +708,7 @@ sub prune_backups {
                     } else {
                         $logfunc->('warn', "$e->{volid}: not counted as pruned - $why{$outcome}");
                         $mark = 'keep';
+                        $failed++;
                     }
                 }
             }
@@ -630,7 +716,7 @@ sub prune_backups {
             push @$res, $e;
         }
     }
-    return $res;
+    return ($res, $failed);
 }
 
 # ---------- storage state ----------
@@ -665,26 +751,8 @@ sub deactivate_volume { return 1 }
 # (credentials belong to the configured endpoint) or bypass the existing TLS trust.
 sub rest_usage {
     my ($storeid, $scfg) = @_;
-    require HTTP::Tiny;
-    require MIME::Base64;
     require JSON;
-    my $base = RS::repo_location($scfg);
-    $base =~ s/^rest://;
-    die "invalid repository URL for usage query\n" if $base =~ /[?#]/;
-    $base =~ s!/*$!/!;
-    my $ca = RS::pinned_ca($scfg, $storeid);
-    my %headers = (Accept => 'application/vnd.x.restic.rest.v2');
-    if (defined($scfg->{username})) {
-        my $pw = PVE::Tools::file_read_firstline(RS::secret_path($storeid, 'rest-pw'));
-        die "REST password missing\n" if !defined($pw);
-        $headers{Authorization} = 'Basic ' . MIME::Base64::encode_base64(
-            "$scfg->{username}:$pw", '');
-    }
-    my $http = HTTP::Tiny->new(
-        verify_SSL => 1, max_redirect => 0, timeout => 3, max_size => 64 * 1024 * 1024,
-        default_headers => \%headers,
-        (defined($ca) ? (SSL_options => { SSL_ca_file => $ca }) : ()),
-    );
+    my ($http, $base) = RS::rest_client($scfg, $storeid, timeout => 3, max_size => 64 * 1024 * 1024);
     my $deadline = clock_gettime(CLOCK_MONOTONIC) + 5;
     my $get = sub {
         my ($path) = @_;

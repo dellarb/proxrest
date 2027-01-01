@@ -23,6 +23,13 @@ our $APP_TAG = 'proxrest';
 our $SCHEMA = 1;
 our $RESTIC = '/usr/bin/restic';
 our $BACKUP_LOCK_DEADLINE;
+# How long a command waits for another client's repository lock (restic --retry-lock; only lock
+# conflicts are retried). A shorter command or delete-operation timeout shortens it.
+our $LOCK_WAIT = 300;
+my $LOCK_WAIT_MARGIN = 15;    # left for the command itself before its timeout kills it
+our $UNSHARE = '/usr/bin/unshare';
+our $STATE_DIR = '/var/lib/proxrest';
+our $BOOT_ID_FILE = '/proc/sys/kernel/random/boot_id';
 
 # restic exit codes (restic >= 0.17)
 our %EXIT = (
@@ -491,6 +498,12 @@ sub run {
         die "backup operation timed out while holding the Proxmox cluster lock\n" if $remaining <= 0;
         $rc{timeout} = $remaining if !$rc{timeout} || $rc{timeout} > $remaining;
     }
+    if (takes_lock($args)) {
+        my $wait = $LOCK_WAIT;
+        $wait = $rc{timeout} - $LOCK_WAIT_MARGIN if $rc{timeout} && $rc{timeout} - $LOCK_WAIT_MARGIN < $wait;
+        push @cmd, '--retry-lock', int($wait) . 's' if $wait >= 1;
+        @cmd = lock_owner_command(@cmd);
+    }
     eval { run_command(\@cmd, %rc) };
     if (my $e = $@) {
         if ($e =~ m/\bfailed: exit code (\d+)$/m || $e =~ m/^exit code (\d+)$/m) {
@@ -501,7 +514,7 @@ sub run {
     }
     recheck_local_session($session, "while running restic", $opts{setup_session});
     # exit 11: name the holders so the operator can see what blocks the repository
-    $err .= lock_summary($scfg, $storeid) if $code == 11 && !$opts{noerr} && $args->[0] ne 'unlock';
+    $err .= lock_summary($scfg, $storeid) if $code == 11 && $args->[0] ne 'unlock';
     if ($code != 0 && !$opts{noerr}) {
         my $why = $EXIT{$code} // "exit code $code";
         my $tail = $err;
@@ -513,104 +526,237 @@ sub run {
 }
 
 # ---------- repository locks ----------
-# restic records each lock holder as JSON (hostname, pid, time, exclusive). Holders are classified
-# here for reporting; the plugin removes locks only through `restic unlock` (never --remove-all).
+# restic records each lock holder as JSON (hostname, pid, time, exclusive) and never removes a dead one
+# on its own. `restic unlock` is not safe to run automatically: it also removes any other host's lock
+# that looks older than 30 minutes, and two hosts may share a hostname. So every lock-taking restic
+# command runs in a private UTS namespace whose hostname carries this machine's random boot ID, and only
+# a lock bearing it is ever removed automatically, by deleting that one lock object.
 #
-# Native `restic unlock` removes every lock restic itself considers stale:
-#   - recorded by THIS host and the recorded PID is no longer running, or
-#   - not refreshed for more than 30 minutes (restic refreshes held locks every 5 minutes). For a lock
-#     recorded by another host this age rule is the only test: its PID cannot be checked, so a live but
-#     stalled or clock-skewed remote holder can be judged stale and removed.
-# The classes below are the plugin's view, narrower than restic's:
-#   stale   same host, PID no longer running
-#   active  same host, PID running
-#   remote  recorded by another host (state unknown to us)
-#   unknown unreadable or without a usable PID
-# Because `restic unlock` also applies the remote age rule, the plugin runs it automatically only when
-# every observed holder is `stale` and the repository is private and local (see clear_stale_locks).
-# Anything else is reported and left to the operator.
+#   stale       taken by this machine and its process is gone (or taken before its last reboot)
+#   active      its process is running here (a reused PID also counts: the lock is then kept)
+#   unverified  same hostname but no proof this machine took it
+#   remote      recorded by another host
+#   unknown     unreadable or without a usable PID
+sub takes_lock {
+    my ($args) = @_;
+    return $args->[0] =~ /\A(?:backup|forget|prune|check)\z/ && !grep { $_ eq '--no-lock' } @$args;
+}
+
+sub boot_id {
+    open(my $fh, '<', $BOOT_ID_FILE) or return undef;
+    my $id = <$fh> // '';
+    $id =~ s/[-\s]//g;
+    return $id =~ /\A([0-9a-f]{32})\z/ ? $1 : undef;
+}
+
+sub lock_hostname {
+    my $boot = boot_id() // return undef;
+    my ($node) = hostname() =~ /\A([A-Za-z0-9._-]{1,27})/ or return undef;
+    return "$node.prx-$boot";    # at most 64 characters, the kernel's hostname limit
+}
+
+# Boot IDs this machine has tagged locks with: a lock from an earlier one cannot have a live holder.
+sub known_boots {
+    open(my $fh, '<', "$STATE_DIR/boot-ids") or return {};
+    return { map { /\A([0-9a-f]{32})$/ ? ($1 => 1) : () } <$fh> };
+}
+
+sub record_boot {
+    my $boot = boot_id() // return;
+    return if known_boots()->{$boot};
+    mkdir $STATE_DIR, 0700;
+    open(my $fh, '>>', "$STATE_DIR/boot-ids") or return;
+    print $fh "$boot\n";
+    close($fh);
+}
+
+my $can_tag;
+sub can_tag_locks {
+    $can_tag //= ($> == 0 && -x $UNSHARE
+        && eval { run_command([$UNSHARE, '--uts', '/bin/true'], quiet => 1); 1 }) ? 1 : 0;
+    return $can_tag;
+}
+
+# unshare and sh both exec, so restic keeps the process ID that signals and timeouts are sent to.
+# Without a namespace the command still runs; its lock is then left to the operator.
+sub lock_owner_command {
+    my (@cmd) = @_;
+    my $name = lock_hostname();
+    return @cmd if !defined($name) || !can_tag_locks();
+    record_boot();
+    return (map { untaint($_) } ($UNSHARE, '--uts', '/bin/sh', '-c', 'hostname "$1"; shift; exec "$@"',
+        'proxrest-restic', $name, @cmd));
+}
+
 sub classify_lock {
-    my ($lock, $localhost, $alive) = @_;
-    return 'remote' if ($lock->{hostname} // '') ne $localhost;
-    return 'unknown' if !defined($lock->{pid}) || $lock->{pid} !~ m/^\d+$/;
-    return $alive->($lock->{pid}) ? 'active' : 'stale';
+    my ($lock, $localhost, $alive, $own, $boots) = @_;
+    my $host = $lock->{hostname} // '';
+    my $pid = $lock->{pid} // '';
+    if (defined($own) && $host eq $own) {
+        return 'unknown' if $pid !~ /\A[1-9]\d*\z/;
+        return $alive->($pid) ? 'active' : 'stale';
+    }
+    return 'stale' if $host =~ /\.prx-([0-9a-f]{32})\z/ && $boots && $boots->{$1}
+        && defined($own) && index($own, ".prx-$1") < 0;
+    return 'remote' if $host ne $localhost;
+    return 'unknown' if $pid !~ /\A[1-9]\d*\z/;
+    return $alive->($pid) ? 'active' : 'unverified';
 }
 
 sub pid_alive {
     my ($pid) = @_;
     # tainted input (lock JSON, /proc): kill() refuses it under -T, so untaint digits only
-    ($pid) = ($pid // '') =~ /^(\d+)$/ or return 0;
-    return 1 if kill(0, $pid) || $!{EPERM};
-    return 0;
+    ($pid) = ($pid // '') =~ /^([1-9]\d*)$/ or return 0;
+    return 0 if !kill(0, $pid) && !$!{EPERM};
+    # a killed, not yet reaped process holds nothing
+    open(my $fh, '<', "/proc/$pid/stat") or return 1;
+    return (<$fh> // '') =~ /\) Z / ? 0 : 1;
 }
 
 sub lock_holders {
     my ($scfg, $storeid) = @_;
     my $ids = run($scfg, $storeid, ['list', 'locks', '--no-lock'], timeout => 60);
+    my ($own, $boots) = (lock_hostname(), known_boots());
     my @holders;
     for my $id (split(/\n/, $ids)) {
         die "invalid repository lock ID\n" if $id !~ /\A[0-9a-f]{64}\z/;
         my $raw = eval { run($scfg, $storeid, ['cat', 'lock', '--no-lock', $id], noerr => 1, timeout => 60) };
         my $lock = defined($raw) ? eval { decode_json($raw) } : undef;
         my $entry = ref($lock) eq 'HASH' ? $lock : {};
-        my $state = ref($lock) eq 'HASH' ? classify_lock($lock, hostname(), \&pid_alive) : 'unknown';
+        my $state = ref($lock) eq 'HASH'
+            ? classify_lock($lock, hostname(), \&pid_alive, $own, $boots) : 'unknown';
         push @holders, { %$entry, id => $id, state => $state };
     }
     return @holders;
+}
+
+sub describe_lock {
+    my ($h) = @_;
+    return sprintf("lock %s: %s%s, pid %s on %s since %s", substr($h->{id}, 0, 8), $h->{state},
+        $h->{exclusive} ? ' (exclusive)' : '', $h->{pid} // '?', $h->{hostname} // '?', $h->{time} // '?');
 }
 
 # One line per holder, for error messages (ids shortened, no credentials involved).
 sub lock_summary {
     my ($scfg, $storeid) = @_;
     my @h = eval { lock_holders($scfg, $storeid) };
-    return join('', map {
-        sprintf("\n  lock %s: %s%s, pid %s on %s since %s", substr($_->{id}, 0, 8), $_->{state},
-            $_->{exclusive} ? ' (exclusive)' : '', $_->{pid} // '?', $_->{hostname} // '?', $_->{time} // '?')
-    } @h);
+    return join('', map { "\n  " . describe_lock($_) } @h);
 }
 
-# Report every holder. Run `restic unlock` automatically only for a private local repository where
-# all observed holders are known stale; then re-list and log success only if every one of those lock
-# IDs is really gone. Returns the number of stale locks removed and verified, else 0.
+# HTTP client for a REST repository, with the storage's credentials and TLS trust. Never follows
+# redirects: the credentials belong to the configured endpoint.
+sub rest_client {
+    my ($scfg, $storeid, %args) = @_;
+    require HTTP::Tiny;
+    require MIME::Base64;
+    my $base = repo_location($scfg);
+    $base =~ s/^rest://;
+    die "invalid repository URL for a REST query\n" if $base =~ /[?#]/;
+    $base =~ s!/*$!/!;
+    my $ca = pinned_ca($scfg, $storeid);
+    my %headers = (Accept => 'application/vnd.x.restic.rest.v2');
+    if (defined($scfg->{username})) {
+        my $pw = file_read_firstline(secret_path($storeid, 'rest-pw'));
+        die "REST password missing\n" if !defined($pw);
+        $headers{Authorization} = 'Basic ' . MIME::Base64::encode_base64("$scfg->{username}:$pw", '');
+    }
+    my $http = HTTP::Tiny->new(verify_SSL => 1, max_redirect => 0, default_headers => \%headers,
+        (defined($ca) ? (SSL_options => { SSL_ca_file => $ca }) : ()), %args);
+    return ($http, $base);
+}
+
+# Delete exactly one lock object. Append-only REST servers permit this for locks.
+sub remove_lock {
+    my ($scfg, $storeid, $id) = @_;
+    ($id) = $id =~ /\A([0-9a-f]{64})\z/ or die "invalid repository lock ID\n";
+    if (is_rest($scfg)) {
+        my ($http, $base) = rest_client($scfg, $storeid, timeout => 10);
+        my $res = $http->delete(untaint("${base}locks/$id"));
+        die "REST server refused to delete the lock ($res->{status})\n"
+            if !$res->{success} && $res->{status} != 404;
+        return;
+    }
+    my $session = local_session($scfg, $storeid);
+    unlink(fd_path($session->{anchor}) . "/locks/$id") or $! == ENOENT
+        or die "cannot delete the lock: $!\n";
+    recheck_local_session($session, 'while deleting a lock');
+}
+
+# Remove the locks this machine provably left behind; report every other holder and leave it alone.
+# Success is claimed only for locks verified absent afterwards. Returns that number.
 # $logfunc->(level, message).
 sub clear_stale_locks {
     my ($scfg, $storeid, $logfunc) = @_;
     my @holders = lock_holders($scfg, $storeid);
+    my @stale;
     for my $h (@holders) {
-        $logfunc->($h->{state} eq 'stale' ? 'warn' : 'info', sprintf(
-            "repository lock %s: %s%s by pid %s on %s since %s", substr($h->{id}, 0, 8), $h->{state},
-            $h->{exclusive} ? ' (exclusive)' : '', $h->{pid} // '?', $h->{hostname} // '?', $h->{time} // '?'));
+        if ($h->{state} eq 'stale') {
+            push @stale, $h;
+        } elsif ($h->{state} eq 'active') {
+            $logfunc->('info', 'repository ' . describe_lock($h));
+        } else {
+            $logfunc->('warn', 'repository ' . describe_lock($h) . ' - left in place, ownership cannot be'
+                . " proven. Once no client is using the repository, run 'proxrest unlock $storeid'");
+        }
     }
-    my @stale = grep { $_->{state} eq 'stale' } @holders;
     return 0 if !@stale;
-    if (is_rest($scfg) || $scfg->{shared} || $scfg->{'restic-append-only'} || @stale != @holders) {
-        $logfunc->('warn', 'stale locks left for operator review; verify repository-wide quiescence before unlock');
-        return 0;
+    my %failed;
+    for my $h (@stale) {
+        next if eval { remove_lock($scfg, $storeid, $h->{id}); 1 };
+        $failed{ $h->{id} } = $@ =~ s/\s+\z//r;
     }
-    my %stale_ids = map { $_->{id} => 1 } @stale;
-    my ($code, undef, $err) = eval { run($scfg, $storeid, ['unlock'], noerr => 1, timeout => 120) };
-    if (!defined($code) || $code != 0) {
-        my $why = $err // $@ // '';
-        $why =~ s/\s+$//;
-        $why = (split(/\n/, $why))[-1] // '';
-        $logfunc->('err', "stale repository lock(s) not removed ($why); an operator with delete access must run 'restic unlock'");
-        return 0;
-    }
-    # exit 0 is not proof: confirm against the repository before claiming success
-    my @left = eval { grep { $stale_ids{$_->{id}} } lock_holders($scfg, $storeid) };
+    # a delete reporting success is not proof: confirm against the repository before claiming it
+    my %left = eval { map { $_->{id} => 1 } lock_holders($scfg, $storeid) };
     if (my $e = $@) {
-        $e =~ s/\s+$//;
-        $logfunc->('err', "restic unlock exited 0 but removal could not be verified ($e); check the repository locks");
+        $logfunc->('err', 'stale lock removal could not be verified (' . ($e =~ s/\s+\z//r)
+            . '); check the repository locks');
         return 0;
     }
-    if (@left) {
-        $logfunc->('err', sprintf("restic unlock exited 0 but %d of %d stale lock(s) remain (%s); not reporting success",
-            scalar(@left), scalar(@stale), join(', ', map { substr($_->{id}, 0, 8) } @left)));
-        return 0;
+    my $removed = 0;
+    for my $h (@stale) {
+        if ($left{ $h->{id} }) {
+            $logfunc->('err', 'stale repository ' . describe_lock($h) . ' was not removed ('
+                . ($failed{ $h->{id} } // 'still listed') . ')');
+        } else {
+            $logfunc->('warn', 'removed stale repository ' . describe_lock($h)
+                . ', left by an interrupted process on this host (verified absent)');
+            $removed++;
+        }
     }
-    $logfunc->('warn', sprintf("removed %d stale repository lock(s) left by an interrupted process (verified absent)",
-        scalar(@stale)));
-    return scalar(@stale);
+    return $removed;
+}
+
+# Cancellation must stay a failure of the task, never be downgraded to a warning.
+sub interrupted {
+    my ($error) = @_;
+    return ($error // '') =~ /interrupted by signal|\(interrupted\)|received interrupt/;
+}
+
+# A wrong password is refused when a changed one is saved. An unreachable repository is not proof
+# of anything and may be saved.
+sub verify_credentials {
+    my ($scfg, $storeid, $secrets) = @_;
+    my $stored = sub {
+        my $path = secret_path($storeid, $_[0]);
+        return -f $path ? file_read_firstline($path) : undef;
+    };
+    my $pw = exists($secrets->{'restic-password'}) ? $secrets->{'restic-password'} : $stored->('restic-pw');
+    return if !length($pw // '');
+    my $rest = exists($secrets->{password}) ? $secrets->{password} : $stored->('rest-pw');
+    die "passwords must not contain newlines or NUL bytes\n" if grep { /[\r\n\0]/ } $pw, $rest // '';
+    my $tmp = File::Temp->new(TMPDIR => 1, TEMPLATE => 'proxrest-XXXXXX');
+    print {$tmp} "$pw\n" or die "could not write temporary repository password\n";
+    close($tmp) or die "could not close temporary repository password\n";
+
+    my ($state, $detail) = probe($scfg, $storeid, timeout => 8,
+        credentials => { file => $tmp->filename, rest => $rest });
+    return if $state eq 'ok';
+    die "The Restic repository password is incorrect. The previous settings were kept.\n"
+        if $state eq 'wrong-password';
+    die "The REST server rejected the username or password. The previous settings were kept.\n"
+        if ($detail // '') =~ /\b(?:401 Unauthorized|403 Forbidden)\b/;
+    warn "proxrest: $storeid: the new credentials could not be verified (repository $state); saved anyway\n";
+    return;
 }
 
 # Probe the repository and classify the result. Never initializes anything.
@@ -887,7 +1033,7 @@ sub write_metadata {
         if length(encode_json({ backup_uuid => $uuid, notes => $data->{notes} })) > 65536;
     my $input = encode_json({ schema => 1, backup_uuid => $uuid, revision => $revision,
         notes => $data->{notes}, protected => 0 + $data->{protected} });
-    run($scfg, $storeid, ['backup', '--stdin', '--stdin-filename', $METADATA_FILE,
+    run($scfg, $storeid, ['backup', '--stdin', '--stdin-filename', $METADATA_FILE, '--host', hostname(),
         '--tag', "$APP_TAG,metadata-for:$uuid,metadata-revision:$revision"], input => $input, timeout => 300);
     return;
 }
@@ -1457,7 +1603,7 @@ package PVE::Storage::Custom::ResticPlugin::Restic;
 # retention or deletion). A successful validation always refreshes the cache.
 sub recovery_points {
     my ($scfg, $storeid, %opts) = @_;
-    my $snaps = list_snapshots($scfg, $storeid, $opts{uuid});
+    my $snaps = list_snapshots($scfg, $storeid, $opts{uuid}, $opts{complete});
     my ($points, $rejected, $incomplete) = group_points($snaps);
 
     my ($repo, $dir, %current, $store_failure);

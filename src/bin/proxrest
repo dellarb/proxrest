@@ -123,6 +123,9 @@ if ($cmd eq 'status') {
         errfunc => sub { print STDERR "$_[0]\n" });
 } elsif ($cmd eq 'unlock') {
     my ($scfg, $storeid) = storage(shift @ARGV);
+    # this machine's own dead locks first: restic sees their tagged hostname as another host
+    eval { RS::clear_stale_locks($scfg, $storeid, sub { print "$_[1]\n" }) };
+    warn $@ if $@;
     RS::run($scfg, $storeid, ['unlock'], outfunc => sub { print "$_[0]\n" },
         errfunc => sub { print STDERR "$_[0]\n" });
 } elsif ($cmd eq 'cleanup' || $cmd eq 'prune') {
