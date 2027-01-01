@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.0~beta22
+
+- The repository usage cache is no longer written into the directory that holds the validation cache's one entry per
+  recovery point; it lives beside that directory.
+
 ## 0.1.0~beta21
 
 - A backup job now prunes the repository once, after its last guest, instead of after every guest's retention.

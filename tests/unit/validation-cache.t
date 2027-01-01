@@ -265,6 +265,16 @@ case 'temporary-file-sweep' => sub {
     ok(-e $young, 'recent temporary file (a concurrent writer) kept');
 };
 
+# The repository usage cache was once written into this directory by mistake; an upgrade must clear it.
+case 'old-usage-cache-file-is-swept' => sub {
+    reset_repo(); add_point(1);
+    rp(use_cache => 1);
+    open(my $f, '>', "$dir/usage.json") or die; print {$f} '{"key":"x"}'; close $f;
+    rp(use_cache => 1);
+    ok(!-e "$dir/usage.json", 'leftover usage cache removed from the catalogue directory');
+    is(scalar(@{[entries()]}), 1, 'the recovery point entry is untouched');
+};
+
 # pvedaemon and vzdump run under `perl -T`; restic output is tainted there. Entries written from tainted
 # snapshot IDs once failed with "Insecure dependency in rename" - which only appeared in the real daemon.
 case 'writes-under-taint-mode' => sub {

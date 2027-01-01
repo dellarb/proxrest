@@ -58,7 +58,7 @@ case 'local-repository-bytes-not-logical-size' => sub {
 case 'status-and-cache' => sub {
     no warnings 'redefine';
     my $dir = tempdir(CLEANUP => 1);
-    local *PVE::Storage::Custom::ResticPlugin::Restic::cache_dir = sub { $dir };
+    local *PVE::Storage::Custom::ResticPlugin::Restic::usage_cache_file = sub { "$dir/usage.json" };
     my $calls = 0;
     local *PVE::Storage::Custom::ResticPlugin::rest_usage = sub { ++$calls; return 123456 };
     local *PVE::Storage::Custom::ResticPlugin::check_connection = sub { 1 };
@@ -74,4 +74,16 @@ case 'status-and-cache' => sub {
     is_deeply([$P->status('usage-test', $scfg, {})], [0, 0, 0, 1], 'usage failure leaves reachable storage active');
     local *PVE::Storage::Custom::ResticPlugin::check_connection = sub { 0 };
     is_deeply([$P->status('usage-test', $scfg, {})], [0, 0, 0, 0], 'unreachable storage stays inactive');
+};
+
+case 'usage-cache-outside-the-catalogue-directory' => sub {
+    my $root = tempdir(CLEANUP => 1);
+    local $PVE::Storage::Custom::ResticPlugin::Restic::CACHE_ROOT = $root;
+    my $file = $R->can('usage_cache_file')->('usage-store');
+    is($file, "$root/usage-store/usage.json", 'the usage cache lives beside the catalogue directory');
+    my $dir = $R->can('cache_dir')->('usage-store', 1);
+    is($dir, "$root/usage-store/catalogue", 'catalogue directory unchanged');
+    my @entries = glob("$dir/*.json");
+    ok(@entries == 0, 'the usage cache is not a catalogue entry');
+    is($R->can('usage_cache_file')->('bad/id'), undef, 'unusable store id has no usage cache');
 };

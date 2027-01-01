@@ -1282,6 +1282,27 @@ sub cache_dir {
     return $trusted->($dir) ? $dir : undef;
 }
 
+# A cache file kept beside the catalogue directory, never inside it: the catalogue's contents are
+# one entry per validated recovery point (the validation-cache harness counts them). The store's
+# own directory (0700 root) is created when missing; undef when it cannot be trusted.
+sub usage_cache_file {
+    my ($storeid) = @_;
+    return undef if ($storeid // '') !~ /\A([A-Za-z0-9][A-Za-z0-9._-]*)\z/;
+    my $parent = "$CACHE_ROOT/$1";
+    my $trusted = sub {
+        my @st = lstat($_[0]) or return 0;
+        return S_ISDIR($st[2]) && $st[4] == $> && !($st[2] & 0077);
+    };
+    if (!$trusted->($parent)) {
+        return undef if -e $parent || -l $parent;
+        my $old = umask(0077);
+        my $ok = mkdir($parent, 0700);
+        umask($old);
+        return undef if !$ok && !$trusted->($parent);
+    }
+    return $trusted->($parent) ? "$parent/usage.json" : undef;
+}
+
 # Read one entry file safely; undef on any irregularity.
 sub cache_read_file {
     my ($path) = @_;
@@ -1356,6 +1377,11 @@ sub cache_sweep {
         opendir(my $dh, $dir) or return;
         for my $name (readdir($dh)) {
             my $path;
+            if ($name eq 'usage.json') {
+                # left in the catalogue directory by earlier versions; the usage cache lives beside it now
+                unlink("$dir/usage.json");
+                next;
+            }
             if ($name =~ /\A(\.tmp\.[0-9]+\.[0-9]+)\z/) {
                 my $f = "$dir/$1";
                 my $mtime = (lstat($f))[9];

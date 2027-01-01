@@ -899,8 +899,7 @@ sub repository_usage {
     require JSON;
     my $key = Digest::SHA::sha256_hex(join("\0", 'usage-v1', $storeid,
         map { $scfg->{$_} // '' } qw(restic-repo restic-local-binding is_mountpoint username restic-fingerprint)));
-    my $dir = eval { RS::cache_dir($storeid, 1) };
-    my $path = defined($dir) ? "$dir/usage.json" : undef;
+    my $path = eval { RS::usage_cache_file($storeid) };
     my $disk = defined($path) ? eval { RS::cache_read_file($path) } : undef;
     for my $entry ($disk, $usage_cache{$storeid}) {
         next if ref($entry) ne 'HASH' || ($entry->{key} // '') ne $key
